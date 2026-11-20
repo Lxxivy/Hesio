@@ -1,0 +1,346 @@
+/* Hesio 设计令牌 —— 多风格主题
+   默认主题「工单板」(ledger)：蓝图纸 + 工单存根，冷灰蓝中性阶梯，
+   一个钢青强调色只出现在「需要你动手」的地方；语义色只用于状态，不参与装饰。
+   其他风格只覆盖颜色层，形状/间距/字体/动效全站一致，切换主题不改布局。
+   切换方式：<html data-theme="paper">，见 src/composables/theme.js */
+
+:root {
+  /* 圆角：控件 8，卡片 12，面板 14 */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 12px;
+  --r-2xl: 14px;
+  --r-pill: 999px;
+
+  /* 间距刻度（4 的倍数） */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* 布局 */
+  --sidebar-w: 240px;
+  --topbar-h: 60px;
+
+  /* 字体 */
+  --font-sans: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei",
+    system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "JetBrains Mono",
+    Consolas, monospace;
+
+  /* 动效：一条曲线，两档时长 */
+  --ease: cubic-bezier(0.2, 0.6, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur-slow: 220ms;
+}
+
+/* ── 1. 工单板 ledger（默认）：冷灰蓝深色，钢青强调 ───────────────── */
+:root,
+:root[data-theme="ledger"] {
+  color-scheme: dark;
+  --bg-page: #0d0f13;
+  --bg-shell: #111318;
+  --bg-card: #171a20;
+  --bg-card-2: #1e222a;
+  --bg-sunken: #0a0c0f;
+  --bg-hover: #ffffff05;
+  --line: #262a32;
+  --line-2: #343941;
+  --txt: #e9ecf1;
+  --txt-2: #98a0ac;
+  --txt-3: #6a7280;
+  --txt-inverse: #0d0f13;
+  --brand: #8ba4d0;
+  --brand-hover: #a3b8dc;
+  --brand-soft: #1a212e;
+  --btn-solid: #e6e9ef;
+  --btn-solid-hover: #f4f6fa;
+  --st-todo-fg: #8e96a3;
+  --st-todo-bg: #1b1e25;
+  --st-doing-fg: #d9a441;
+  --st-doing-bg: #241f11;
+  --st-review-fg: #8ba4d0;
+  --st-review-bg: #191f2b;
+  --st-done-fg: #5cc08c;
+  --st-done-bg: #131f19;
+  --st-block-fg: #d9706a;
+  --st-block-bg: #231618;
+  --st-draft-fg: #7c8492;
+  --st-draft-bg: #191c22;
+  --st-ms-fg: #98a0ac;
+  --st-ms-bg: #191c22;
+  --st-dec-fg: #a49eac;
+  --st-dec-bg: #1c1b21;
+  --hairline: #ffffff05;
+  --hairline-strong: #ffffff14;
+  --overlay: #05070bd9;
+  --warn-bg: #1d1417;
+  --warn-line: #4a2a2b;
+  --warn-fg: #e2b1ae;
+  --ok-bg: #101c15;
+  --ok-line: #2f6b48;
+  --ok-fg: #7fc79c;
+  --info-bg: #141922;
+  --info-line: #2e3a4e;
+  --info-fg: #a7b3c6;
+  --type-issue: #c98a86;
+  --type-dec: #9d97a6;
+  --canvas: #0b0d11;
+  --grid-dot: #ffffff07;
+  --edge-line: #38414f;
+  --edge-line-strong: #5c6c8c;
+  --track-todo: #2c4370;
+  --track-doing: #5b4519;
+  --track-review: #443a70;
+  --shadow-card: none;
+  --shadow-pop: 0 16px 40px #00000066;
+}
+
+/* ── 2. 纸张 paper：暖白纸面 + 墨黑字 + 铜色强调 ─────────────────── */
+:root[data-theme="paper"] {
+  color-scheme: light;
+  --bg-page: #f3f1ec;
+  --bg-shell: #eae6dd;
+  --bg-card: #fbfaf6;
+  --bg-card-2: #f0ece3;
+  --bg-sunken: #e6e1d6;
+  --bg-hover: #00000006;
+  --line: #d9d3c6;
+  --line-2: #c4bcab;
+  --txt: #1b1d22;
+  --txt-2: #5b5f68;
+  --txt-3: #8b8f98;
+  --txt-inverse: #fbfaf6;
+  --brand: #3f6b8f;
+  --brand-hover: #2f5573;
+  --brand-soft: #e2e8ee;
+  --btn-solid: #1b1d22;
+  --btn-solid-hover: #33363d;
+  --st-todo-fg: #767a84;
+  --st-todo-bg: #eeeae1;
+  --st-doing-fg: #9c6a17;
+  --st-doing-bg: #f7ecd9;
+  --st-review-fg: #3f6b8f;
+  --st-review-bg: #e4ebf2;
+  --st-done-fg: #2f7d59;
+  --st-done-bg: #e2efe8;
+  --st-block-fg: #ab4a44;
+  --st-block-bg: #f7e3e1;
+  --st-draft-fg: #8b8f98;
+  --st-draft-bg: #ecebe6;
+  --st-ms-fg: #6b7280;
+  --st-ms-bg: #ecebe6;
+  --st-dec-fg: #6f5f7a;
+  --st-dec-bg: #eee8f2;
+  --hairline: #0000000a;
+  --hairline-strong: #00000014;
+  --overlay: #1b1d2280;
+  --warn-bg: #f9e9e6;
+  --warn-line: #e0b8b2;
+  --warn-fg: #8f3f39;
+  --ok-bg: #e6f2ea;
+  --ok-line: #b6d8c4;
+  --ok-fg: #2f7d59;
+  --info-bg: #e9eef5;
+  --info-line: #c3d2e3;
+  --info-fg: #35597a;
+  --type-issue: #a34a44;
+  --type-dec: #6f5f7a;
+  --canvas: #efece4;
+  --grid-dot: #00000012;
+  --edge-line: #c9c4b8;
+  --edge-line-strong: #a9a294;
+  --track-todo: #cdd6e2;
+  --track-doing: #e5cfa8;
+  --track-review: #c9d8e7;
+  --shadow-card: 0 1px 2px #1b1d220a;
+  --shadow-pop: 0 16px 40px #1b1d2226;
+}
+
+/* ── 3. 蓝图 blueprint：深海军蓝 + 图纸网格 + 天青强调 ───────────── */
+:root[data-theme="blueprint"] {
+  color-scheme: dark;
+  --bg-page: #071426;
+  --bg-shell: #0a1b30;
+  --bg-card: #0d1f36;
+  --bg-card-2: #122945;
+  --bg-sunken: #05101d;
+  --bg-hover: #7fd8ff08;
+  --line: #1b3452;
+  --line-2: #26456a;
+  --txt: #e6f0fa;
+  --txt-2: #9db4cc;
+  --txt-3: #6c87a3;
+  --txt-inverse: #071426;
+  --brand: #6fb3e0;
+  --brand-hover: #8ec8ee;
+  --brand-soft: #0f2a45;
+  --btn-solid: #d8e8f5;
+  --btn-solid-hover: #eaf4fc;
+  --st-todo-fg: #8aa3ba;
+  --st-todo-bg: #12293f;
+  --st-doing-fg: #e2b34a;
+  --st-doing-bg: #2c2411;
+  --st-review-fg: #6fb3e0;
+  --st-review-bg: #122c44;
+  --st-done-fg: #55c39a;
+  --st-done-bg: #0f2c24;
+  --st-block-fg: #e07a72;
+  --st-block-bg: #301619;
+  --st-draft-fg: #7c95ad;
+  --st-draft-bg: #132639;
+  --st-ms-fg: #9db4cc;
+  --st-ms-bg: #132639;
+  --st-dec-fg: #b49ec9;
+  --st-dec-bg: #241f33;
+  --hairline: #9fd4ff0a;
+  --hairline-strong: #9fd4ff1a;
+  --overlay: #030b14cc;
+  --warn-bg: #2a1316;
+  --warn-line: #5c2a2c;
+  --warn-fg: #eaa29a;
+  --ok-bg: #0c2420;
+  --ok-line: #2c6a58;
+  --ok-fg: #7ed3b0;
+  --info-bg: #0d2138;
+  --info-line: #26456a;
+  --info-fg: #a8c4de;
+  --type-issue: #e09a94;
+  --type-dec: #b9a8c9;
+  --canvas: #061120;
+  --grid-dot: #7fd8ff16;
+  --edge-line: #24446b;
+  --edge-line-strong: #3a6699;
+  --track-todo: #1f4a78;
+  --track-doing: #6a5320;
+  --track-review: #3a3670;
+  --shadow-card: none;
+  --shadow-pop: 0 16px 40px #0000008c;
+}
+
+/* ── 4. 冷雾 mist：中性浅灰 + 靛蓝强调（产品化、偏 SaaS） ───────── */
+:root[data-theme="mist"] {
+  color-scheme: light;
+  --bg-page: #f4f6f9;
+  --bg-shell: #ffffff;
+  --bg-card: #ffffff;
+  --bg-card-2: #f0f3f8;
+  --bg-sunken: #eceff5;
+  --bg-hover: #1b24400a;
+  --line: #dfe3ea;
+  --line-2: #c8cedb;
+  --txt: #12161f;
+  --txt-2: #5b6473;
+  --txt-3: #8a92a2;
+  --txt-inverse: #ffffff;
+  --brand: #3d5bb5;
+  --brand-hover: #2f478f;
+  --brand-soft: #e8ecf8;
+  --btn-solid: #1b2440;
+  --btn-solid-hover: #2b3757;
+  --st-todo-fg: #6b7280;
+  --st-todo-bg: #eef0f4;
+  --st-doing-fg: #96650f;
+  --st-doing-bg: #fbf0d9;
+  --st-review-fg: #3d5bb5;
+  --st-review-bg: #e8ecf8;
+  --st-done-fg: #22795a;
+  --st-done-bg: #e3f2ec;
+  --st-block-fg: #b03a36;
+  --st-block-bg: #fbe7e6;
+  --st-draft-fg: #8a92a2;
+  --st-draft-bg: #eef0f4;
+  --st-ms-fg: #64748b;
+  --st-ms-bg: #eef0f4;
+  --st-dec-fg: #63548a;
+  --st-dec-bg: #efeaf7;
+  --hairline: #1b244008;
+  --hairline-strong: #1b244014;
+  --overlay: #12161f66;
+  --warn-bg: #fbe7e6;
+  --warn-line: #edbfbc;
+  --warn-fg: #8e3733;
+  --ok-bg: #e3f2ec;
+  --ok-line: #b7dccd;
+  --ok-fg: #22795a;
+  --info-bg: #e9eefb;
+  --info-line: #c6d2f0;
+  --info-fg: #33447a;
+  --type-issue: #a8443f;
+  --type-dec: #63548a;
+  --canvas: #eef1f7;
+  --grid-dot: #1b244010;
+  --edge-line: #c8cedb;
+  --edge-line-strong: #9aa3b5;
+  --track-todo: #c7d2ea;
+  --track-doing: #eddbb4;
+  --track-review: #ccd6f0;
+  --shadow-card: 0 1px 2px #1b24400a, 0 1px 3px #1b24400a;
+  --shadow-pop: 0 16px 40px #1b24401f;
+}
+
+/* ── 5. 高对比 contrast：纯黑 + 荧光黄，无障碍优先 ───────────────── */
+:root[data-theme="contrast"] {
+  color-scheme: dark;
+  --bg-page: #000000;
+  --bg-shell: #0a0a0a;
+  --bg-card: #0d0d0d;
+  --bg-card-2: #171717;
+  --bg-sunken: #000000;
+  --bg-hover: #ffffff0f;
+  --line: #333333;
+  --line-2: #555555;
+  --txt: #ffffff;
+  --txt-2: #cccccc;
+  --txt-3: #909090;
+  --txt-inverse: #000000;
+  --brand: #ffe14d;
+  --brand-hover: #fff07a;
+  --brand-soft: #2a2508;
+  --btn-solid: #ffe14d;
+  --btn-solid-hover: #fff07a;
+  --st-todo-fg: #cccccc;
+  --st-todo-bg: #151515;
+  --st-doing-fg: #ffe14d;
+  --st-doing-bg: #2a2508;
+  --st-review-fg: #7fd1ff;
+  --st-review-bg: #08222e;
+  --st-done-fg: #4dff88;
+  --st-done-bg: #062a12;
+  --st-block-fg: #ff5a5a;
+  --st-block-bg: #2e0808;
+  --st-draft-fg: #909090;
+  --st-draft-bg: #151515;
+  --st-ms-fg: #cccccc;
+  --st-ms-bg: #151515;
+  --st-dec-fg: #d9a6ff;
+  --st-dec-bg: #221030;
+  --hairline: #ffffff14;
+  --hairline-strong: #ffffff24;
+  --overlay: #000000e6;
+  --warn-bg: #2e0808;
+  --warn-line: #ff5a5a;
+  --warn-fg: #ff9a9a;
+  --ok-bg: #062a12;
+  --ok-line: #4dff88;
+  --ok-fg: #7dffae;
+  --info-bg: #08222e;
+  --info-line: #7fd1ff;
+  --info-fg: #a9e6ff;
+  --type-issue: #ff9a9a;
+  --type-dec: #d9a6ff;
+  --canvas: #000000;
+  --grid-dot: #ffffff14;
+  --edge-line: #444444;
+  --edge-line-strong: #777777;
+  --track-todo: #3d4a63;
+  --track-doing: #6b5316;
+  --track-review: #3a3670;
+  --shadow-card: none;
+  --shadow-pop: 0 16px 40px #000000b3;
+}

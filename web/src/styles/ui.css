@@ -1,0 +1,329 @@
+/* ---------- 复用型 UI 原子（视图层共用） ---------- */
+
+/* 状态标记：低饱和底色 + 同色文字，大小统一 */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-sm);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pill--todo { color: var(--st-todo-fg); background: var(--st-todo-bg); }
+.pill--doing { color: var(--st-doing-fg); background: var(--st-doing-bg); }
+.pill--review { color: var(--st-review-fg); background: var(--st-review-bg); }
+.pill--done { color: var(--st-done-fg); background: var(--st-done-bg); }
+.pill--block { color: var(--st-block-fg); background: var(--st-block-bg); }
+.pill--draft { color: var(--st-draft-fg); background: var(--st-draft-bg); }
+.pill--ms { color: var(--st-ms-fg); background: var(--st-ms-bg); }
+.pill--dec { color: var(--st-dec-fg); background: var(--st-dec-bg); }
+.pill--open { color: var(--st-doing-fg); background: var(--st-doing-bg); }
+.pill--closed { color: var(--st-draft-fg); background: var(--st-draft-bg); }
+.pill--pending { color: var(--st-review-fg); background: var(--st-review-bg); }
+.pill--recheck { color: var(--st-doing-fg); background: var(--st-doing-bg); }
+.pill--approved { color: var(--st-done-fg); background: var(--st-done-bg); }
+.pill--rejected { color: var(--st-block-fg); background: var(--st-block-bg); }
+
+.pill--line {
+  background: transparent;
+  border: 1px solid var(--line-2);
+  color: var(--txt-2);
+}
+
+/* 页面骨架 */
+.page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 24px 32px 32px;
+  gap: 24px;
+  overflow: hidden;
+}
+
+.page--scroll {
+  overflow-y: auto;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  flex: 0 0 auto;
+}
+
+.page-title {
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.page-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--txt-2);
+}
+
+.page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding-top: 2px;
+}
+
+/* 面板 */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  flex: 0 0 auto;
+}
+
+.panel-head + .panel-body {
+  border-top: 1px solid var(--line);
+}
+
+.panel-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.panel-note {
+  font-size: 11.5px;
+  color: var(--txt-3);
+}
+
+.panel-body {
+  padding: 16px 20px;
+  min-height: 0;
+}
+
+.panel-body--flush {
+  padding: 0;
+}
+
+/* 列表行：同一列表同一高度 */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.row--link:hover {
+  background: var(--bg-hover);
+}
+
+.row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.row-meta {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--txt-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-aside {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--txt-3);
+}
+
+/* 头像组 */
+.avatars {
+  display: flex;
+}
+
+.avatars > * + * {
+  margin-left: -6px;
+}
+
+/* 键值对 */
+.kv {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  font-size: 12.5px;
+}
+
+.kv + .kv {
+  border-top: 1px solid var(--hairline);
+}
+
+.kv-k {
+  color: var(--txt-3);
+  flex: 0 0 auto;
+}
+
+.kv-v {
+  color: var(--txt);
+  text-align: right;
+}
+
+/* 进度条：细，只用来表示单一目标 */
+.bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bg-card-2);
+  overflow: hidden;
+}
+
+.bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--brand);
+}
+
+/* 分段控件 */
+.segment {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--r-md);
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+}
+
+.segment > button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  color: var(--txt-3);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.segment > button:hover {
+  color: var(--txt-2);
+}
+
+.segment > button.is-active {
+  background: var(--bg-card-2);
+  color: var(--txt);
+}
+
+/* 筛选 chip：矩形，不是胶囊 */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: transparent;
+  font-size: 12px;
+  color: var(--txt-2);
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.chip:hover {
+  border-color: var(--line-2);
+  color: var(--txt);
+}
+
+.chip.is-active {
+  background: var(--bg-card-2);
+  border-color: var(--line-2);
+  color: var(--txt);
+}
+
+/* 空态 */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 20px;
+  color: var(--txt-3);
+  font-size: 12.5px;
+}
+
+/* 细分割 */
+.sep {
+  width: 1px;
+  height: 12px;
+  background: var(--line-2);
+  flex: 0 0 auto;
+}
+
+/* 提示块 */
+.note {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg-sunken);
+  font-size: 12px;
+  color: var(--txt-2);
+  line-height: 1.7;
+}
+
+.note--warn {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.note--info {
+  border-color: var(--line);
+  background: var(--bg-card);
+  color: var(--txt-2);
+}
+
+/* 小标签：句首大写即可，不加宽字距 */
+.kicker {
+  font-size: 11px;
+  color: var(--txt-3);
+}
+
+/* 引文 / 说明段 */
+.lede {
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--txt-2);
+}

@@ -1,0 +1,45 @@
+# ---- 依赖与构建产物 ----
+node_modules/
+.pnpm-store/
+dist/
+dist-ssr/
+*.local
+
+# ---- 日志与临时文件 ----
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+*.tmp
+*.tgz
+*.tar.gz
+# 编辑器写入时产生的临时目录
+.*.tmpdir/
+# Office 打开文件时的锁定文件、备份文件
+~$*
+*.bak
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ---- 系统与编辑器 ----
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+
+# ---- 本地开发与部署工具（仅本机使用，不入库） ----
+/docs/skills/
+/deploy/
+/tools/
+
+# ---- 密钥与凭据（部署私钥请勿入库） ----
+*.pem
+*.pri
+*.key
+id_rsa*
+id_ed25519*
