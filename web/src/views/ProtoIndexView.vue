@@ -1,21 +1,59 @@
 <script setup>
+import { computed, onMounted, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { THEMES, theme, setTheme } from '@/composables/theme'
+import { listProjectItems, listProjects } from '@/api/projects'
+import { useAuth } from '@/composables/useAuth'
 
-const screens = [
-  { no: '00', title: '原型总览', desc: '本页。12 屏的目录与设计说明入口。', to: '/index', tag: '索引' },
-  { no: '01', title: '登录 / 创建空间', desc: '品牌区 + 登录卡；邮箱密码、企业 SSO、创建协作空间。', to: '/login', tag: '账户' },
+const { user, ensureLoaded } = useAuth()
+
+/** 第一个可访问项目与其首个事项：用于把原型入口指向真实的项目/事项页面。 */
+const sampleProjectId = ref('')
+const sampleItemId = ref('')
+const sampleError = ref('')
+const locating = ref(false)
+
+const projectPath = (view) =>
+  sampleProjectId.value ? `/project/${sampleProjectId.value}/${view}` : '/workbench'
+
+const screens = computed(() => [
+  { no: '00', title: '应用总览', desc: '本页。12 屏的真实入口索引，项目/事项入口会自动定位到你的数据。', to: '/index', tag: '索引' },
+  { no: '01', title: '登录 / 会话', desc: '品牌区 + 登录卡；账号密码登录，成功后回跳原目标页。', to: '/login', tag: '账户' },
   { no: '02', title: '个人工作台', desc: '待我推进、待我确认 / 验收、我被阻塞；项目动态与里程碑。', to: '/workbench', tag: '工作台' },
-  { no: '03', title: '项目视图 · 看板', desc: '按阶段分列，卡片带负责人、截止、验收进度与阻塞标记。', to: '/project/hesio/board', tag: '多视图' },
-  { no: '04', title: '项目视图 · 时间轴', desc: '24 天甘特视图，任务条 + 里程碑菱形 + 今日线。', to: '/project/hesio/timeline', tag: '多视图' },
-  { no: '05', title: '事项关系图', desc: '以选中事项为中心展示上下游依赖，右侧给出影响分析。', to: '/project/hesio/graph', tag: '依赖' },
-  { no: '06', title: '事项详情', desc: '目标与验收条件、讨论、资料、变更记录、贡献记录；右栏位置与依赖。', to: '/item/HE-0142', tag: '核心' },
+  { no: '03', title: '项目视图 · 看板', desc: '按阶段分列，卡片带负责人、截止、验收进度与阻塞标记。', to: projectPath('board'), tag: '多视图' },
+  { no: '04', title: '项目视图 · 时间轴', desc: '甘特视图，任务条 + 里程碑菱形 + 今日线。', to: projectPath('timeline'), tag: '多视图' },
+  { no: '05', title: '事项关系图', desc: '以选中事项为中心展示上下游依赖，右侧给出影响分析。', to: projectPath('graph'), tag: '依赖' },
+  {
+    no: '06',
+    title: '事项详情',
+    desc: '验收条件、提交成果、阻塞、依赖、讨论、变更与贡献记录。',
+    to: sampleItemId.value ? `/item/${sampleItemId.value}` : '/workbench',
+    tag: '核心',
+  },
   { no: '07', title: '讨论与事项转化', desc: '讨论线程 → 把某条发言转化为工作事项，保留来源链接。', to: '/discussions', tag: '沟通' },
   { no: '08', title: '计划变更审批', desc: '变更前后对比、受影响事项、下游影响与里程碑风险。', to: '/changes', tag: '变更' },
   { no: '09', title: '贡献确认', desc: '按事项列出参与者的具体贡献，逐条确认或提出异议。', to: '/contribution', tag: '复盘' },
-  { no: '10', title: '搜索与通知', desc: '全局搜索（事项 / 讨论 / 资料 / 决策 / 变更）+ 通知流。', to: '/search', tag: '检索' },
+  { no: '10', title: '搜索与通知', desc: '全局搜索（事项 / 讨论 / 成员 / 变更）+ 通知流。', to: '/search', tag: '检索' },
   { no: '11', title: '审计与归档', desc: '操作审计日志与归档项目（只读），按人、对象、时间筛选。', to: '/audit', tag: '治理' },
-]
+])
+
+onMounted(async () => {
+  try {
+    await ensureLoaded()
+    if (!user.value) return
+    locating.value = true
+    const projects = (await listProjects())?.items || []
+    const first = projects.find((p) => p.status === 'active') || projects[0]
+    if (!first) return
+    sampleProjectId.value = first.id
+    const items = await listProjectItems(first.id, { pageSize: 1 })
+    sampleItemId.value = items?.items?.[0]?.id || ''
+  } catch (err) {
+    sampleError.value = err?.message || ''
+  } finally {
+    locating.value = false
+  }
+})
 </script>
 
 <template>
@@ -28,7 +66,7 @@ const screens = [
       <div class="meta">
         <span>Vue 3 + Vite</span>
         <i class="sep" />
-        <span>12 屏</span>
+        <span>12 屏 · 真实接口</span>
         <i class="sep" />
         <span>5 套主题可选</span>
       </div>
@@ -38,8 +76,13 @@ const screens = [
       <h1>让沟通<br />直接落成工作</h1>
       <p class="lede">
         Hesio 以「工作事项」为唯一单元，把讨论、资料、决策、依赖、交付与贡献收敛到同一条主线。
-        本原型覆盖需求规格说明书 v0.5 的 12 项核心功能，全部为可点击的前端实现，数据为演示数据。
+        12 屏已全部接入真实接口（可切换 mock 模式），这里是从零开始体验的入口。
       </p>
+      <p v-if="!user" class="lede lede--hint">
+        项目与事项入口需先登录；登录后会按你的账号自动定位到第一个可访问项目。
+      </p>
+      <p v-else-if="sampleError" class="lede lede--hint">项目定位失败：{{ sampleError }}</p>
+      <p v-else-if="locating" class="lede lede--hint">正在定位你的项目…</p>
       <div class="cta">
         <router-link to="/login" class="btn btn--primary btn--lg">
           从登录开始
@@ -90,7 +133,7 @@ const screens = [
 
     <footer class="idx-foot">
       <span>Hesio 团队协作平台 · 软件原型</span>
-      <span class="muted-3">需求依据：《Hesio 需求规格说明书 v0.5》· 演示数据均为虚构</span>
+      <span class="muted-3">需求依据：《Hesio 需求规格说明书 v0.7》· SDS v1.0 · 演示数据均为虚构</span>
     </footer>
   </div>
 </template>
@@ -262,6 +305,12 @@ const screens = [
 .idx-hero .lede {
   margin-top: 14px;
   max-width: 620px;
+}
+
+.idx-hero .lede--hint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--txt-3);
 }
 
 .cta {

@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+/**
+ * Local development runner: starts Fastify (server, :3001) and Vite (:5175)
+ * together, forwards their logs, and tears both down on Ctrl+C or one crash.
+ *
+ * Usage: pnpm run dev
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const IS_WINDOWS = process.platform === 'win32';
+const PNPM = IS_WINDOWS ? 'pnpm.cmd' : 'pnpm';
+
+/** @type {{ name: string, child: import('node:child_process').ChildProcess }[]} */
+const children = [];
+let shuttingDown = false;
+let exitCode = 0;
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (IS_WINDOWS) {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } else {
+    child.kill('SIGTERM');
+  }
+}
+
+function shutdown(code) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  exitCode = code;
+  for (const { child } of children) killTree(child);
+  setTimeout(() => process.exit(exitCode), 300);
+}
+
+function start(name, args) {
+  const child = IS_WINDOWS
+    ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `pnpm ${args.join(' ')}`], {
+        cwd: ROOT,
+        env: process.env,
+        stdio: 'inherit',
+        windowsHide: false,
+      })
+    : spawn(PNPM, args, {
+        cwd: ROOT,
+        env: process.env,
+        stdio: 'inherit',
+        windowsHide: false,
+      });
+  children.push({ name, child });
+
+  child.on('error', (error) => {
+    console.error(`[dev] ${name} 启动失败: ${error.message}`);
+    shutdown(1);
+  });
+  child.on('exit', (code, signal) => {
+    if (shuttingDown) return;
+    console.error(
+      `[dev] ${name} 已退出（code=${code ?? 'null'}, signal=${signal ?? 'null'}）`,
+    );
+    shutdown(code ?? 1);
+  });
+}
+
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
+process.on('uncaughtException', (error) => {
+  console.error('[dev]', error);
+  shutdown(1);
+});
+
+console.log('[dev] API  http://127.0.0.1:3001/api');
+console.log('[dev] Web  http://127.0.0.1:5175');
+console.log('[dev] 首次运行请先执行 pnpm run setup；Ctrl+C 退出');
+
+start('server', ['--dir', 'server', 'run', 'dev']);
+start('web', ['--dir', 'web', 'run', 'dev']);

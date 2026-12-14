@@ -1,2 +1,4 @@
+# pnpm 11 构建脚本白名单：esbuild 需要执行 postinstall 安装平台二进制，
+# 否则 `pnpm run build/dev` 前置的依赖校验会以 ERR_PNPM_IGNORED_BUILDS 失败。
 allowBuilds:
-  esbuild: set this to true or false
+  esbuild: true

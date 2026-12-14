@@ -1,30 +1,193 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
-import StatusPill from '@/components/StatusPill.vue'
-import { notifications, searchResults } from '@/mock/data'
+import { search as searchApi } from '@/api/search'
+import {
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from '@/api/notifications'
+import { useToast } from '@/composables/useToast'
 
-const q = ref('登录态')
-const scope = ref('全部')
-const scopes = ['全部', '事项', '讨论', '资料', '决策', '变更']
-const unreadOnly = ref(false)
+const route = useRoute()
+const router = useRouter()
+const { notifyError, notifySuccess } = useToast()
 
-const results = computed(() => {
-  const key = q.value.trim()
-  const filtered = scope.value === '全部' ? searchResults : searchResults.filter((r) => r.type === scope.value)
-  if (!key) return filtered
-  return filtered.filter((r) => r.title.includes(key) || r.code.includes(key))
+const q = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const scope = ref('all')
+const searching = ref(false)
+const searched = ref(false)
+const searchError = ref('')
+
+const scopes = [
+  { key: 'all', label: '全部' },
+  { key: 'matters', label: '事项' },
+  { key: 'discussions', label: '讨论' },
+  { key: 'changes', label: '变更' },
+  { key: 'people', label: '成员' },
+]
+
+const emptyResults = () => ({ matters: [], discussions: [], changes: [], people: [], hiddenCount: 0 })
+const results = ref(emptyResults())
+
+const groups = computed(() => {
+  const all = [
+    { key: 'matters', label: '事项', items: results.value.matters || [] },
+    { key: 'discussions', label: '讨论', items: results.value.discussions || [] },
+    { key: 'changes', label: '变更', items: results.value.changes || [] },
+    { key: 'people', label: '成员', items: results.value.people || [] },
+  ]
+  if (scope.value === 'all') return all.filter((g) => g.items.length)
+  return all.filter((g) => g.key === scope.value)
 })
 
-const notices = ref(notifications.map((n) => ({ ...n })))
-const noticeList = computed(() => (unreadOnly.value ? notices.value.filter((n) => n.unread) : notices.value))
-const unread = computed(() => notices.value.filter((n) => n.unread).length)
+const total = computed(() => groups.value.reduce((n, g) => n + g.items.length, 0))
+const hiddenCount = computed(() => Number(results.value.hiddenCount) || 0)
 
-function markAll() {
-  notices.value = notices.value.map((n) => ({ ...n, unread: false }))
-  unreadOnly.value = false
+function scopeCount(key) {
+  if (key === 'all') {
+    return ['matters', 'discussions', 'changes', 'people'].reduce(
+      (n, k) => n + (results.value[k] || []).length,
+      0,
+    )
+  }
+  return (results.value[key] || []).length
 }
+
+/** 把文本按关键词切成高亮片段（大小写不敏感）。 */
+function segments(text) {
+  const source = String(text ?? '')
+  const key = q.value.trim()
+  if (!key) return [{ text: source, hit: false }]
+  const parts = []
+  const lower = source.toLowerCase()
+  const needle = key.toLowerCase()
+  let from = 0
+  let idx = lower.indexOf(needle)
+  while (idx !== -1) {
+    if (idx > from) parts.push({ text: source.slice(from, idx), hit: false })
+    parts.push({ text: source.slice(idx, idx + key.length), hit: true })
+    from = idx + key.length
+    idx = lower.indexOf(needle, from)
+  }
+  if (from < source.length) parts.push({ text: source.slice(from), hit: false })
+  return parts.length ? parts : [{ text: source, hit: false }]
+}
+
+function itemLink(hit) {
+  return `/item/${hit.id}`
+}
+
+function discussionLink(hit) {
+  return `/discussions?project=${encodeURIComponent(hit.projectId)}&discussion=${encodeURIComponent(hit.id)}`
+}
+
+function changeLink(hit) {
+  return `/changes?project=${encodeURIComponent(hit.projectId)}&change=${encodeURIComponent(hit.id)}`
+}
+
+async function runSearch() {
+  const key = q.value.trim()
+  searchError.value = ''
+  if (!key) {
+    results.value = emptyResults()
+    searched.value = false
+    return
+  }
+  searching.value = true
+  try {
+    const data = await searchApi({ q: key, limit: 10 })
+    results.value = { ...emptyResults(), ...data }
+    searched.value = true
+    scope.value = 'all'
+    router.replace({ query: { ...route.query, q: key } })
+  } catch (err) {
+    searchError.value = err?.message || '搜索失败'
+    results.value = emptyResults()
+    notifyError(err)
+  } finally {
+    searching.value = false
+  }
+}
+
+function pickRecent(keyword) {
+  q.value = keyword
+  runSearch()
+}
+
+/* ------------------------------ 通知 ------------------------------ */
+
+const notices = ref([])
+const unread = ref(0)
+const notifLoading = ref(false)
+const unreadOnly = ref(false)
+
+const noticeList = computed(() =>
+  unreadOnly.value ? notices.value.filter((n) => !n.read) : notices.value,
+)
+
+const kindDot = {
+  assign: 'd-change',
+  review: 'd-review',
+  change: 'd-change',
+  mention: 'd-done',
+  system: 'd-todo',
+  delegation: 'd-review',
+}
+
+async function loadNotifications() {
+  notifLoading.value = true
+  try {
+    const data = await listNotifications({ limit: 50 })
+    notices.value = data?.items || []
+    unread.value = Number(data?.unread) || 0
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    notifLoading.value = false
+  }
+}
+
+async function openNotice(n) {
+  if (!n) return
+  if (!n.read) {
+    try {
+      await markNotificationRead(n.id)
+      notices.value = notices.value.map((it) => (it.id === n.id ? { ...it, read: true } : it))
+      unread.value = Math.max(0, unread.value - 1)
+    } catch (err) {
+      notifyError(err)
+      return
+    }
+  }
+  if (n.linkTo) router.push(n.linkTo)
+}
+
+async function markAll() {
+  try {
+    const data = await markAllNotificationsRead()
+    notices.value = notices.value.map((it) => ({ ...it, read: true }))
+    unread.value = 0
+    unreadOnly.value = false
+    notifySuccess(`已将 ${data?.updated ?? 0} 条通知标记为已读`)
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+function formatAt(value) {
+  if (!value) return ''
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return value
+  return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+onMounted(() => {
+  loadNotifications()
+  if (q.value.trim()) runSearch()
+})
 </script>
 
 <template>
@@ -32,64 +195,173 @@ function markAll() {
     <div class="page-head">
       <div>
         <h1 class="page-title">搜索与通知</h1>
-        <p class="page-sub">一次搜索覆盖事项、讨论、资料、决策与变更；结果按权限过滤，只展示你有权查看的内容。</p>
+        <p class="page-sub">一次搜索覆盖事项、讨论、成员与变更；结果按权限过滤，只展示你有权查看的内容。</p>
       </div>
       <div class="page-actions">
-        <button class="btn">
-          <Icon name="filter" :size="14" />
-          高级筛选
+        <button class="btn" :disabled="notifLoading" @click="loadNotifications">
+          <Icon name="refresh" :size="14" />
+          刷新通知
         </button>
       </div>
     </div>
 
-    <div class="searchbox">
+    <form class="searchbox" @submit.prevent="runSearch">
       <Icon name="search" :size="16" class="sb-icon" />
-      <input v-model="q" class="sb-input" placeholder="搜索事项、讨论、资料、决策…" />
-      <span class="sb-kbd num">⌘K</span>
-      <button class="btn btn--sm btn--primary">搜索</button>
-    </div>
+      <input
+        v-model="q"
+        class="sb-input"
+        placeholder="搜索事项、讨论、成员、变更…（回车搜索）"
+        autocomplete="off"
+      />
+      <span class="sb-kbd num">Enter</span>
+      <button class="btn btn--sm btn--primary" type="submit" :disabled="searching">
+        {{ searching ? '搜索中…' : '搜索' }}
+      </button>
+    </form>
 
     <div class="cols">
       <div class="main">
         <div class="scopes">
           <button
             v-for="s in scopes"
-            :key="s"
+            :key="s.key"
             class="chip"
-            :class="{ 'is-on': scope === s }"
-            @click="scope = s"
+            :class="{ 'is-on': scope === s.key }"
+            @click="scope = s.key"
           >
-            {{ s }}
+            {{ s.label }}
+            <span v-if="scopeCount(s.key)" class="scope-n num">{{ scopeCount(s.key) }}</span>
           </button>
-          <span class="scope-count">共 {{ results.length }} 条结果</span>
+          <span class="scope-count">
+            {{ searched ? `共 ${total} 条结果` : '输入关键词开始搜索' }}
+          </span>
         </div>
+
+        <p v-if="hiddenCount" class="hidden-banner">
+          <Icon name="lock" :size="13" />
+          另有 {{ hiddenCount }} 条结果位于你无权查看的项目，已按权限隐藏。
+        </p>
+        <p v-if="searchError" class="hidden-banner hidden-banner--error">
+          <Icon name="alert" :size="13" />
+          {{ searchError }}
+        </p>
 
         <section class="panel">
           <div class="panel-body panel-body--flush">
-            <a v-for="r in results" :key="r.code" class="hit" href="#/items/HE-0142">
-              <span class="hit-type">{{ r.type }}</span>
-              <div class="hit-main">
-                <div class="hit-title">
-                  <span class="hit-code num">{{ r.code }}</span>
-                  <template v-for="(seg, i) in r.title.split(q || '\u0000')" :key="i">
-                    <em v-if="i > 0" class="hl">{{ q }}</em>
-                    <span>{{ seg }}</span>
-                  </template>
-                </div>
-                <div class="hit-path">{{ r.path }}</div>
+            <div v-if="searching" class="state-panel">正在搜索「{{ q }}」…</div>
+
+            <template v-else-if="searched">
+              <div v-for="g in groups" :key="g.key" class="group">
+                <header class="group-head">
+                  <span>{{ g.label }}</span>
+                  <span class="group-count num">{{ g.items.length }}</span>
+                </header>
+
+                <template v-if="g.key === 'matters'">
+                  <router-link v-for="hit in g.items" :key="hit.id" class="hit" :to="itemLink(hit)">
+                    <span class="hit-type">事项</span>
+                    <div class="hit-main">
+                      <div class="hit-title">
+                        <span class="hit-code num">{{ hit.code }}</span>
+                        <span>
+                          <template v-for="(seg, i) in segments(hit.title)" :key="i">
+                            <em v-if="seg.hit" class="hl">{{ seg.text }}</em>
+                            <span v-else>{{ seg.text }}</span>
+                          </template>
+                        </span>
+                      </div>
+                      <div class="hit-path">
+                        {{ hit.projectName }} · {{ hit.status }}
+                        <template v-if="hit.owner"> · 负责人 {{ hit.owner.name }}</template>
+                      </div>
+                    </div>
+                    <Icon name="arrowRight" :size="14" class="hit-go" />
+                  </router-link>
+                </template>
+
+                <template v-else-if="g.key === 'discussions'">
+                  <router-link
+                    v-for="hit in g.items"
+                    :key="hit.id"
+                    class="hit"
+                    :to="discussionLink(hit)"
+                  >
+                    <span class="hit-type">讨论</span>
+                    <div class="hit-main">
+                      <div class="hit-title">
+                        <span>
+                          <template v-for="(seg, i) in segments(hit.title)" :key="i">
+                            <em v-if="seg.hit" class="hl">{{ seg.text }}</em>
+                            <span v-else>{{ seg.text }}</span>
+                          </template>
+                        </span>
+                      </div>
+                      <div class="hit-path">
+                        {{ hit.messageCount }} 条消息
+                        <template v-if="hit.author"> · 发起人 {{ hit.author.name }}</template>
+                        · {{ hit.status === 'closed' ? '已关闭' : '进行中' }}
+                      </div>
+                    </div>
+                    <Icon name="arrowRight" :size="14" class="hit-go" />
+                  </router-link>
+                </template>
+
+                <template v-else-if="g.key === 'changes'">
+                  <router-link v-for="hit in g.items" :key="hit.id" class="hit" :to="changeLink(hit)">
+                    <span class="hit-type">变更</span>
+                    <div class="hit-main">
+                      <div class="hit-title">
+                        <span class="hit-code num">{{ hit.code }}</span>
+                        <span>
+                          <template v-for="(seg, i) in segments(hit.title)" :key="i">
+                            <em v-if="seg.hit" class="hl">{{ seg.text }}</em>
+                            <span v-else>{{ seg.text }}</span>
+                          </template>
+                        </span>
+                      </div>
+                      <div class="hit-path">{{ hit.projectName }} · {{ hit.status }}</div>
+                    </div>
+                    <Icon name="arrowRight" :size="14" class="hit-go" />
+                  </router-link>
+                </template>
+
+                <template v-else-if="g.key === 'people'">
+                  <div v-for="hit in g.items" :key="hit.id" class="hit hit--static">
+                    <span class="hit-type">成员</span>
+                    <PersonAvatar :name="hit.name" :size="26" />
+                    <div class="hit-main">
+                      <div class="hit-title">
+                        <span>
+                          <template v-for="(seg, i) in segments(hit.name)" :key="i">
+                            <em v-if="seg.hit" class="hl">{{ seg.text }}</em>
+                            <span v-else>{{ seg.text }}</span>
+                          </template>
+                        </span>
+                        <span class="hit-code">{{ hit.type === 'agent' ? 'AI 协作成员' : '成员' }}</span>
+                      </div>
+                      <div class="hit-path">{{ hit.title || hit.email || hit.username }}</div>
+                    </div>
+                  </div>
+                </template>
               </div>
-              <Icon name="arrowRight" :size="14" class="hit-go" />
-            </a>
-            <div v-if="!results.length" class="empty">
-              <Icon name="search" :size="20" />
-              <p>没有匹配「{{ q }}」的结果，换个关键词或切换范围试试。</p>
+
+              <div v-if="!total" class="empty">
+                <Icon name="search" :size="20" />
+                <p>没有匹配「{{ q }}」的结果，换个关键词或切换范围试试。</p>
+              </div>
+            </template>
+
+            <div v-else class="init">
+              <Icon name="search" :size="22" />
+              <p>输入关键词后回车，搜索事项标题/编号、讨论与消息内容、成员、变更申请。</p>
+              <p class="init-sub">结果按项目权限过滤；无权项目只计入隐藏数量，不返回内容。</p>
             </div>
           </div>
         </section>
 
         <div class="tip">
           <Icon name="sparkle" :size="13" />
-          演示提示：搜索结果同时包含「已归档」项目的内容，归档后仍可检索但不可编辑。
+          搜索结果由服务端统一判定权限，归档项目的内容仍可检索但不可编辑。
         </div>
       </div>
 
@@ -101,20 +373,30 @@ function markAll() {
               事件与通知
               <span class="badge num">{{ unread }}</span>
             </h3>
-            <button class="link-btn" @click="markAll">全部已读</button>
+            <button class="link-btn" :disabled="!unread" @click="markAll">全部已读</button>
           </header>
           <div class="seg-seg">
             <button class="chip" :class="{ 'is-on': !unreadOnly }" @click="unreadOnly = false">全部</button>
             <button class="chip" :class="{ 'is-on': unreadOnly }" @click="unreadOnly = true">未读 {{ unread }}</button>
           </div>
           <div class="panel-body panel-body--flush">
-            <div v-for="n in noticeList" :key="n.id" class="nt" :class="{ 'is-unread': n.unread }">
-              <span class="nt-dot" :class="'d-' + n.type" />
+            <div v-if="notifLoading && !notices.length" class="state-panel state-panel--sm">加载通知…</div>
+            <button
+              v-for="n in noticeList"
+              :key="n.id"
+              class="nt nt--btn"
+              :class="{ 'is-unread': !n.read }"
+              @click="openNotice(n)"
+            >
+              <span class="nt-dot" :class="kindDot[n.kind] || 'd-todo'" />
               <div class="nt-main">
                 <div class="nt-title">{{ n.title }}</div>
-                <div class="nt-detail">{{ n.detail }}</div>
-                <div class="nt-at">{{ n.at }}</div>
+                <div v-if="n.detail" class="nt-detail">{{ n.detail }}</div>
+                <div class="nt-at">{{ formatAt(n.createdAt) }}</div>
               </div>
+            </button>
+            <div v-if="!notifLoading && !noticeList.length" class="state-panel state-panel--sm">
+              {{ unreadOnly ? '没有未读通知' : '暂无通知' }}
             </div>
           </div>
         </section>
@@ -125,7 +407,12 @@ function markAll() {
           </header>
           <div class="panel-body">
             <div class="recent">
-              <span v-for="t in ['登录态', '验收条件', '依赖链', '阻塞', '内测']" :key="t" class="chip" @click="q = t">{{ t }}</span>
+              <span
+                v-for="t in ['登录态', '验收条件', '依赖', '阻塞', '内测']"
+                :key="t"
+                class="chip"
+                @click="pickRecent(t)"
+              >{{ t }}</span>
             </div>
           </div>
         </section>
@@ -191,6 +478,13 @@ function markAll() {
   align-items: center;
   gap: 7px;
   flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+
+.scope-n {
+  margin-left: 4px;
+  font-size: 10px;
+  opacity: 0.7;
 }
 
 .scope-count {
@@ -199,16 +493,61 @@ function markAll() {
   color: var(--txt-3);
 }
 
+.hidden-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 13px;
+  border-radius: var(--r-lg);
+  border: 1px dashed var(--line-2);
+  background: var(--bg-sunken);
+  font-size: 11.5px;
+  color: var(--txt-3);
+  flex: 0 0 auto;
+}
+
+.hidden-banner--error {
+  border-style: solid;
+  border-color: var(--st-block-fg);
+  background: var(--st-block-bg);
+  color: var(--st-block-fg);
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-sunken);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--txt-3);
+}
+
+.group-count {
+  font-size: 10.5px;
+}
+
 .hit {
   display: flex;
   align-items: center;
   gap: 13px;
   padding: 13px 18px;
   border-bottom: 1px solid var(--line);
+  color: inherit;
 }
 
 .hit:hover {
   background: var(--bg-hover);
+}
+
+.hit--static {
+  cursor: default;
+}
+
+.hit--static:hover {
+  background: transparent;
 }
 
 .hit-type {
@@ -217,31 +556,6 @@ function markAll() {
   font-size: 10.5px;
   color: var(--txt-3);
   white-space: nowrap;
-}
-
-.t-block {
-  background: var(--st-block-bg);
-  color: var(--st-block-fg);
-}
-
-.t-doing {
-  background: var(--st-doing-bg);
-  color: var(--st-doing-fg);
-}
-
-.t-draft {
-  background: var(--st-draft-bg);
-  color: var(--st-draft-fg);
-}
-
-.t-review {
-  background: var(--st-review-bg);
-  color: var(--st-review-fg);
-}
-
-.t-dec {
-  background: var(--st-dec-bg);
-  color: var(--st-dec-fg);
 }
 
 .hit-main {
@@ -255,12 +569,14 @@ function markAll() {
   gap: 8px;
   font-size: 13px;
   color: var(--txt);
+  min-width: 0;
 }
 
 .hit-code {
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--txt-3);
+  flex: 0 0 auto;
 }
 
 .hl {
@@ -294,6 +610,37 @@ function markAll() {
   flex: 0 0 auto;
 }
 
+.init {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 46px 24px;
+  color: var(--txt-3);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.init-sub {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.state-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 34px 24px;
+  font-size: 12.5px;
+  color: var(--txt-3);
+  text-align: center;
+}
+
+.state-panel--sm {
+  padding: 22px 16px;
+  font-size: 11.5px;
+}
+
 .side {
   display: flex;
   flex-direction: column;
@@ -309,8 +656,6 @@ function markAll() {
 .side .panel-body--flush {
   max-height: 330px;
   overflow-y: auto;
-  mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 12px), transparent 100%);
-  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 12px), transparent 100%);
 }
 
 .badge {
@@ -327,6 +672,11 @@ function markAll() {
   color: var(--brand);
 }
 
+.link-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .seg-seg {
   display: flex;
   gap: 7px;
@@ -336,8 +686,18 @@ function markAll() {
 .nt {
   display: flex;
   gap: 11px;
+  width: 100%;
   padding: 12px 16px;
   border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.nt--btn {
+  cursor: pointer;
+}
+
+.nt--btn:hover {
+  background: var(--bg-hover);
 }
 
 .nt.is-unread {
@@ -403,5 +763,10 @@ function markAll() {
 
 .recent .chip {
   cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>

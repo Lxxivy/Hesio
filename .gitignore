@@ -36,6 +36,9 @@ desktop.ini
 /docs/skills/
 /deploy/
 /tools/
+/.agent-teams/
+# 本地演示数据库（migrate/seed 生成）
+/server/data/
 
 # ---- 密钥与凭据（部署私钥请勿入库） ----
 *.pem

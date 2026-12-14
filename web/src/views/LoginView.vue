@@ -1,17 +1,36 @@
 <script setup>
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import Icon from '@/components/Icon.vue'
+import { useAuth } from '@/composables/useAuth'
 
-const router = useRouter()
-const email = ref('chen.xh@hesio.team')
-const pwd = ref('demo-pass-2026')
+const route = useRoute()
+const { login } = useAuth()
+const username = ref('chen')
+const pwd = ref('demo1234')
 const showPwd = ref(false)
 const loading = ref(false)
+const formError = ref('')
 
-function submit() {
+async function submit() {
+  if (loading.value) return
+  formError.value = ''
+  if (!username.value.trim() || !pwd.value) {
+    formError.value = '请输入用户名和密码'
+    return
+  }
   loading.value = true
-  setTimeout(() => router.push('/workbench'), 420)
+  try {
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : undefined
+    await login({ username: username.value.trim(), password: pwd.value, redirect })
+  } catch (error) {
+    formError.value =
+      error?.status === 401
+        ? error.message || '用户名或密码不正确'
+        : error?.message || '登录失败，请稍后重试'
+  } finally {
+    loading.value = false
+  }
 }
 </script>
 
@@ -64,8 +83,15 @@ function submit() {
         <p class="sub">使用团队邮箱登录，或通过企业 SSO 进入。</p>
 
         <form class="form" @submit.prevent="submit">
-          <label class="label" for="email">工作邮箱</label>
-          <input id="email" v-model="email" class="field" type="email" autocomplete="username" />
+          <label class="label" for="username">用户名或工作邮箱</label>
+          <input
+            id="username"
+            v-model="username"
+            class="field"
+            type="text"
+            autocomplete="username"
+            :disabled="loading"
+          />
 
           <div class="pwd-label">
             <label class="label" for="pwd">密码</label>
@@ -78,6 +104,7 @@ function submit() {
               class="field"
               :type="showPwd ? 'text' : 'password'"
               autocomplete="current-password"
+              :disabled="loading"
             />
             <button type="button" class="eye" :title="showPwd ? '隐藏' : '显示'" @click="showPwd = !showPwd">
               <Icon :name="showPwd ? 'eye' : 'lock'" :size="15" />
@@ -88,6 +115,8 @@ function submit() {
             <input type="checkbox" checked />
             <span>在此设备保持登录 7 天</span>
           </label>
+
+          <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
 
           <button class="btn btn--primary btn--lg submit" type="submit" :disabled="loading">
             {{ loading ? '正在进入…' : '登录' }}
@@ -106,6 +135,11 @@ function submit() {
           <span>还没有协作空间？</span>
           <a href="#">创建一个</a>
         </div>
+
+        <p class="demo-hint">
+          演示账号：<b class="num">chen</b> / <b class="num">demo1234</b>
+          （其他成员 li、zhou、lin、wang、zhao 同密码）
+        </p>
       </div>
 
       <footer class="form-foot">
@@ -358,6 +392,17 @@ function submit() {
   accent-color: var(--brand);
 }
 
+.form-error {
+  margin-top: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--st-block-fg);
+  border-radius: var(--r-sm);
+  background: var(--st-block-bg, var(--bg-sunken));
+  color: var(--st-block-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .submit {
   margin-top: 24px;
   width: 100%;
@@ -410,6 +455,18 @@ function submit() {
 
 .invite a:hover {
   text-decoration: underline;
+}
+
+.demo-hint {
+  margin-top: 18px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--txt-3);
+}
+
+.demo-hint b {
+  font-weight: 500;
+  color: var(--txt-2);
 }
 
 .form-foot {

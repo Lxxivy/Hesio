@@ -1,0 +1,90 @@
+/**
+ * API 路径集中定义（唯一来源）。
+ *
+ * 路径口径（2025-11 队长裁决）：
+ *   - 以 t2/t3 实际实现的服务端路由为准：全局 /api/items、/api/discussions、
+ *     /api/changes、/api/contributions、/api/audit、/api/search、/api/agent-delegations。
+ *   - docs/design/api-contract.md §3（t1 已实现）的 project 作用域查询保留：
+ *     /api/projects/:id/items、/api/projects/:id/stages、/api/projects/:id/members、
+ *     /api/projects/:id/audit-logs。
+ *   - 契约 §6 的 /api/projects/:id/discussions、/api/change-requests、
+ *     /api/projects/:id/audit-logs（作为讨论/变更的列表入口）视为预留草案，不再使用；
+ *     对应的前端别名函数（listProjectDiscussions 等）改为给全局端点加 project 过滤。
+ *
+ * 所有路径均不含 /api 前缀，前缀由 request() 的 API_BASE 统一拼接。
+ */
+
+const seg = (value) => encodeURIComponent(String(value))
+
+export const endpoints = {
+  auth: {
+    login: () => '/auth/login',
+    logout: () => '/auth/logout',
+    me: () => '/auth/me',
+  },
+
+  projects: {
+    list: () => '/projects',
+    create: () => '/projects',
+    detail: (projectId) => `/projects/${seg(projectId)}`,
+    update: (projectId) => `/projects/${seg(projectId)}`,
+    stages: (projectId) => `/projects/${seg(projectId)}/stages`,
+    members: (projectId) => `/projects/${seg(projectId)}/members`,
+    items: (projectId) => `/projects/${seg(projectId)}/items`,
+    auditLogs: (projectId) => `/projects/${seg(projectId)}/audit-logs`,
+    delegations: (projectId) => `/projects/${seg(projectId)}/delegations`,
+  },
+
+  items: {
+    list: () => '/items',
+    create: () => '/items',
+    detail: (itemId) => `/items/${seg(itemId)}`,
+    update: (itemId) => `/items/${seg(itemId)}`,
+    block: (itemId) => `/items/${seg(itemId)}/block`,
+    acceptance: (itemId) => `/items/${seg(itemId)}/acceptance`,
+    deliverables: (itemId) => `/items/${seg(itemId)}/deliverables`,
+    dependencies: (itemId) => `/items/${seg(itemId)}/dependencies`,
+    downstream: (itemId) => `/items/${seg(itemId)}/downstream`,
+    delegate: (itemId) => `/items/${seg(itemId)}/delegate`,
+  },
+
+  discussions: {
+    list: () => '/discussions',
+    create: () => '/discussions',
+    detail: (discussionId) => `/discussions/${seg(discussionId)}`,
+    messages: (discussionId) => `/discussions/${seg(discussionId)}/messages`,
+    convert: (discussionId) => `/discussions/${seg(discussionId)}/convert`,
+  },
+
+  notifications: {
+    list: () => '/notifications',
+    read: (notificationId) => `/notifications/${seg(notificationId)}/read`,
+    readAll: () => '/notifications/read-all',
+  },
+
+  changes: {
+    list: () => '/changes',
+    create: () => '/changes',
+    detail: (changeId) => `/changes/${seg(changeId)}`,
+    approve: (changeId) => `/changes/${seg(changeId)}/approve`,
+    revise: (changeId) => `/changes/${seg(changeId)}/revise`,
+    reject: (changeId) => `/changes/${seg(changeId)}/reject`,
+  },
+
+  contributions: {
+    list: () => '/contributions',
+    confirm: (contributionId) => `/contributions/${seg(contributionId)}/confirm`,
+    dispute: (contributionId) => `/contributions/${seg(contributionId)}/dispute`,
+  },
+
+  search: () => '/search',
+  audit: () => '/audit',
+
+  delegations: {
+    // 可选 AI 成员列表（t3 额外提供）
+    agents: () => '/agents',
+    accept: (delegationId) => `/agent-delegations/${seg(delegationId)}/accept`,
+    complete: (delegationId) => `/agent-delegations/${seg(delegationId)}/complete`,
+    return: (delegationId) => `/agent-delegations/${seg(delegationId)}/return`,
+  },
+}

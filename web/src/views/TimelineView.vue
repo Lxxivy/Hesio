@@ -1,49 +1,293 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, reactive, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
-import StatusPill from '@/components/StatusPill.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
-import { items, milestones, stageWindow, projects } from '@/mock/data'
+import { itemsApi, projectsApi } from '@/api'
+
+/**
+ * 项目时间轴（live）：按项目 / 阶段的日期窗口 + 里程碑渲染。
+ * 切换窗口只改 URL query（window=all|<stageId>），刷新后保持同一窗口。
+ */
+const STATUSES = ['todo', 'doing', 'review', 'done']
+const STATUS_LABEL = {
+  todo: '待开始',
+  doing: '处理中',
+  review: '待验收',
+  done: '已完成',
+}
 
 const route = useRoute()
-const projectId = computed(() => route.params.projectId || 'hesio')
-const project = computed(() => projects.find((p) => p.id === projectId.value) || projects[0])
+const router = useRouter()
 
-const DAY = 34
-const days = stageWindow.days
+const projectId = computed(() => String(route.params.projectId || 'hesio'))
+const state = reactive({
+  loading: true,
+  error: '',
+  project: null,
+  items: [],
+})
 
-const label = ref('事项')
-const zoom = ref('日')
+const windowKey = computed(() =>
+  typeof route.query.window === 'string' ? route.query.window : 'all',
+)
+const statusFilter = computed(() =>
+  STATUSES.includes(route.query.status) ? route.query.status : '',
+)
+const compact = computed(() => route.query.density === 'compact')
+const DAY = computed(() => (compact.value ? 22 : 34))
 
-const start = new Date(2026, 10, 8)
-const dayCells = computed(() =>
-  Array.from({ length: days }, (_, i) => {
-    const d = new Date(start)
-    d.setDate(d.getDate() + i)
-    const wd = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]
-    return {
-      i,
-      md: `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`,
-      wd: `周${wd}`,
-      weekend: d.getDay() === 0 || d.getDay() === 6,
+function setQuery(patch) {
+  const next = { ...route.query }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null || value === undefined || value === '' || value === false) {
+      delete next[key]
+    } else {
+      next[key] = String(value)
     }
-  }),
+  }
+  router.replace({ path: route.path, query: next })
+}
+
+async function fetchAllItems(query) {
+  const collected = []
+  let current = 1
+  let total = Infinity
+  while (collected.length < total && current <= 20) {
+    const data = await itemsApi.listItems({ ...query, page: current, pageSize: 100 })
+    const batch = Array.isArray(data?.items) ? data.items : []
+    total = Number(data?.total ?? batch.length)
+    collected.push(...batch)
+    if (!batch.length) break
+    current += 1
+  }
+  return collected
+}
+
+async function load() {
+  state.loading = true
+  state.error = ''
+  try {
+    const [project, items] = await Promise.all([
+      projectsApi.getProject(projectId.value),
+      fetchAllItems({ project: projectId.value }),
+    ])
+    state.project = project
+    state.items = items
+  } catch (error) {
+    state.error = error?.message || '时间轴加载失败'
+    state.project = null
+    state.items = []
+  } finally {
+    state.loading = false
+  }
+}
+
+watch(projectId, () => load(), { immediate: true })
+
+// ---------------------------------------------------------------------------
+// 日期工具（只处理 YYYY-MM-DD，按本地日历日计算，避免时区偏移）
+// ---------------------------------------------------------------------------
+function parseDay(value) {
+  const text = typeof value === 'string' ? value.slice(0, 10) : ''
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!match) return null
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+}
+
+function dayString(date) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function addDays(value, days) {
+  const date = parseDay(value)
+  if (!date) return null
+  const next = new Date(date)
+  next.setDate(next.getDate() + days)
+  return dayString(next)
+}
+
+function daysBetween(from, to) {
+  const a = parseDay(from)
+  const b = parseDay(to)
+  if (!a || !b) return 0
+  return Math.round((b - a) / 86400000)
+}
+
+function fmtDate(value) {
+  const date = parseDay(value)
+  if (!date) return '—'
+  return `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+const milestones = computed(() =>
+  state.items.filter((item) => item.type === 'milestone'),
+)
+const tasks = computed(() => state.items.filter((item) => item.type !== 'milestone'))
+
+const windowOptions = computed(() => {
+  const options = [{ key: 'all', label: '项目全期', start: null, end: null, usable: true }]
+  for (const stage of state.project?.stages || []) {
+    options.push({
+      key: stage.id,
+      label: stage.name,
+      start: stage.startDate,
+      end: stage.endDate,
+      usable: Boolean(stage.startDate && stage.endDate),
+    })
+  }
+  return options
+})
+
+const selectedWindow = computed(
+  () => windowOptions.value.find((option) => option.key === windowKey.value) || windowOptions.value[0],
 )
 
-const rows = computed(() =>
-  items
-    .filter((i) => i.projectId === projectId.value && i.type !== '决策')
-    .sort((a, b) => a.startDay - b.startDay)
-    .map((i) => ({
-      ...i,
-      left: i.startDay * DAY,
-      width: Math.max((i.endDay - i.startDay + 1) * DAY - 6, 30),
-    })),
+function itemStart(item) {
+  const base = state.project?.startDate
+  if (item?.startDay !== null && item?.startDay !== undefined && base) {
+    return addDays(base, Number(item.startDay))
+  }
+  return parseDay(item?.dueDate) ? item.dueDate.slice(0, 10) : null
+}
+
+function itemEnd(item) {
+  const base = state.project?.startDate
+  if (item?.endDay !== null && item?.endDay !== undefined && base) {
+    return addDays(base, Number(item.endDay))
+  }
+  return itemStart(item)
+}
+
+const rangeInfo = computed(() => {
+  let start = selectedWindow.value?.start || state.project?.startDate || null
+  let end = selectedWindow.value?.end || state.project?.dueDate || null
+  let note = ''
+
+  const dates = []
+  for (const item of state.items) {
+    for (const value of [itemStart(item), itemEnd(item), item.dueDate]) {
+      if (parseDay(value)) dates.push(value.slice(0, 10))
+    }
+  }
+  dates.sort()
+  if (!start) start = dates[0] || null
+  if (!end) end = dates[dates.length - 1] || null
+
+  if (!start || !end) {
+    return { start: null, end: null, note: '项目与事项都没有日期，无法绘制时间轴' }
+  }
+  if (start > end) {
+    const swap = start
+    start = end
+    end = swap
+    note = '窗口起止顺序异常，已自动交换'
+  }
+  if (windowKey.value !== 'all' && (!selectedWindow.value?.start || !selectedWindow.value?.end)) {
+    note = `阶段「${selectedWindow.value?.label || windowKey.value}」未设置日期，已回退到项目范围`
+  }
+  if (daysBetween(start, end) + 1 > 120) {
+    end = addDays(start, 119)
+    note = '窗口超过 120 天，已截断为前 120 天'
+  }
+  return { start, end, note }
+})
+
+const dayCount = computed(() =>
+  rangeInfo.value.start && rangeInfo.value.end
+    ? daysBetween(rangeInfo.value.start, rangeInfo.value.end) + 1
+    : 0,
+)
+const trackWidth = computed(() => dayCount.value * DAY.value)
+
+const dayCells = computed(() => {
+  if (!rangeInfo.value.start) return []
+  return Array.from({ length: dayCount.value }, (_, index) => {
+    const date = parseDay(addDays(rangeInfo.value.start, index))
+    const weekday = date.getDay()
+    return {
+      index,
+      md: `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, '0')}`,
+      weekday: ['日', '一', '二', '三', '四', '五', '六'][weekday],
+      weekend: weekday === 0 || weekday === 6,
+    }
+  })
+})
+
+const rows = computed(() => {
+  const range = rangeInfo.value
+  if (!range.start || !range.end) return []
+  return tasks.value
+    .filter((item) => !statusFilter.value || item.status === statusFilter.value)
+    .map((item) => {
+      const start = itemStart(item)
+      const end = itemEnd(item) || start
+      if (!start) return null
+      if (end < range.start || start > range.end) return null
+      const offsetStart = Math.max(0, daysBetween(range.start, start))
+      const offsetEnd = Math.min(dayCount.value - 1, daysBetween(range.start, end))
+      const left = offsetStart * DAY.value
+      const width = Math.max((offsetEnd - offsetStart + 1) * DAY.value - 6, 44)
+      return {
+        item,
+        left,
+        width: Math.min(width, Math.max(26, trackWidth.value - left)),
+      }
+    })
+    .filter(Boolean)
+    .sort(
+      (a, b) =>
+        a.left - b.left || String(a.item.code).localeCompare(String(b.item.code)),
+    )
+})
+
+const milestonePins = computed(() => {
+  const range = rangeInfo.value
+  if (!range.start || !range.end) return []
+  return milestones.value
+    .map((item) => {
+      const due = itemStart(item)
+      if (!due || due < range.start || due > range.end) return null
+      return {
+        item,
+        left: daysBetween(range.start, due) * DAY.value + DAY.value / 2,
+      }
+    })
+    .filter(Boolean)
+})
+
+const undatedCount = computed(
+  () => tasks.value.filter((item) => !itemStart(item)).length,
 )
 
-const todayX = stageWindow.today * DAY + DAY / 2
+const todayKey = dayString(new Date())
+const todayOffset = computed(() => {
+  const range = rangeInfo.value
+  if (!range.start || !range.end) return null
+  if (todayKey < range.start || todayKey > range.end) return null
+  return daysBetween(range.start, todayKey)
+})
+const todayX = computed(() =>
+  todayOffset.value === null ? null : todayOffset.value * DAY.value + DAY.value / 2,
+)
+const footerNote = computed(() => {
+  if (rangeInfo.value.note) return rangeInfo.value.note
+  const today = todayOffset.value === null ? '' : '蓝色竖线为「今天」；'
+  return `${today}带红色左边界的事项存在阻塞，调整计划需走计划变更流程并通知下游负责人。`
+})
+
+const hasVisible = computed(() => rows.value.length > 0 || milestonePins.value.length > 0)
+const projectEmpty = computed(() => !state.loading && !state.items.length)
+const canWrite = computed(() => state.project && state.project.role !== 'viewer')
+
+const emptyText = computed(() => {
+  if (projectEmpty.value) return '项目还没有事项'
+  if (statusFilter.value) return `当前筛选（${STATUS_LABEL[statusFilter.value]}）下没有排期事项`
+  if (undatedCount.value) return `有 ${undatedCount.value} 项事项未设置日期，无法画进时间轴`
+  return '当前窗口内没有可显示的事项'
+})
 </script>
 
 <template>
@@ -51,39 +295,74 @@ const todayX = stageWindow.today * DAY + DAY / 2
     <div class="page-head">
       <div>
         <div class="crumb-line">
-          <i class="p-dot" :style="{ background: project.color }" />
-          <span>{{ project.name }}</span>
+          <i class="p-dot" :style="{ background: state.project?.color || 'var(--brand)' }" />
+          <span>{{ state.project?.name || '项目' }}</span>
           <i class="sep" />
-          <span class="muted">{{ stageWindow.start }} → {{ stageWindow.end }}</span>
+          <span class="muted num">
+            {{ rangeInfo.start ? `${fmtDate(rangeInfo.start)} → ${fmtDate(rangeInfo.end)}` : '未排期' }}
+          </span>
         </div>
         <h1 class="page-title">项目时间轴</h1>
-        <p class="page-sub">同一份事项数据的计划视图：拖动任务条或调整工期都会生成计划变更申请，不直接改动计划。</p>
+        <p class="page-sub">
+          同一份事项数据的计划视图：拖动任务条或调整工期应走计划变更申请，不直接改动计划。
+        </p>
       </div>
 
       <div class="page-actions">
-        <button class="btn">
-          <Icon name="calendar" :size="14" />
-          11-08 → 12-01
-        </button>
-        <button class="btn btn--primary">
+        <select
+          class="select"
+          :value="selectedWindow.key"
+          aria-label="切换时间窗口"
+          @change="setQuery({ window: $event.target.value === 'all' ? null : $event.target.value })"
+        >
+          <option
+            v-for="option in windowOptions"
+            :key="option.key"
+            :value="option.key"
+            :disabled="!option.usable"
+            :title="option.usable ? '' : '该阶段未设置日期范围'"
+          >
+            {{ option.label }}
+          </option>
+        </select>
+        <router-link
+          v-if="canWrite"
+          :to="`/project/${projectId}/board?new=1`"
+          class="btn btn--primary"
+        >
           <Icon name="plus" :size="14" />
           新建事项
-        </button>
+        </router-link>
       </div>
+    </div>
+
+    <div v-if="state.error" class="note note--warn err-bar">
+      <Icon name="alert" :size="14" />
+      <span>{{ state.error }}</span>
+      <button class="btn btn--sm err-retry" @click="load">重试</button>
     </div>
 
     <div class="toolbar">
       <ProjectViewTabs />
 
       <div class="filters">
+        <select
+          class="select"
+          :value="statusFilter"
+          aria-label="按状态筛选"
+          @change="setQuery({ status: $event.target.value || null })"
+        >
+          <option value="">全部状态</option>
+          <option v-for="status in STATUSES" :key="status" :value="status">
+            {{ STATUS_LABEL[status] }}
+          </option>
+        </select>
         <div class="segment">
-          <button v-for="l in ['事项', '负责人']" :key="l" :class="{ 'is-active': label === l }" @click="label = l">
-            {{ l }}
+          <button :class="{ 'is-active': !compact }" @click="setQuery({ density: null })">
+            舒适
           </button>
-        </div>
-        <div class="segment">
-          <button v-for="z in ['日', '周']" :key="z" :class="{ 'is-active': zoom === z }" @click="zoom = z">
-            {{ z }}
+          <button :class="{ 'is-active': compact }" @click="setQuery({ density: 'compact' })">
+            紧凑
           </button>
         </div>
       </div>
@@ -97,22 +376,71 @@ const todayX = stageWindow.today * DAY + DAY / 2
       </div>
     </div>
 
-    <div class="tl card">
+    <div v-if="state.loading" class="tl card tl--skeleton">
+      <div class="tl-skeleton-head">
+        <span class="sk" style="width: 180px; height: 12px" />
+        <span class="sk" style="width: 60%; height: 12px" />
+      </div>
+      <div v-for="i in 6" :key="i" class="tl-skeleton-row">
+        <span class="sk" style="width: 200px; height: 11px" />
+        <span class="sk" :style="{ width: 40 + i * 7 + '%', height: 20 + 'px' }" />
+      </div>
+    </div>
+
+    <div v-else-if="!hasVisible" class="empty-panel card">
+      <Icon name="timeline" :size="22" />
+      <p class="empty-title">{{ emptyText }}</p>
+      <p class="empty-hint">
+        可以切换时间窗口、清除状态筛选，或先给事项补上计划日期。
+      </p>
+      <div class="empty-actions">
+        <button
+          v-if="statusFilter"
+          class="btn"
+          @click="setQuery({ status: null })"
+        >
+          清除状态筛选
+        </button>
+        <button
+          v-if="selectedWindow.key !== 'all'"
+          class="btn"
+          @click="setQuery({ window: null })"
+        >
+          查看项目全期
+        </button>
+        <template v-if="projectEmpty">
+          <router-link
+            v-if="canWrite"
+            :to="`/project/${projectId}/board?new=1`"
+            class="btn btn--primary"
+          >
+            新建事项
+          </router-link>
+          <router-link class="btn" to="/discussions">从讨论转化</router-link>
+        </template>
+      </div>
+    </div>
+
+    <div v-else class="tl card">
       <div class="tl-scroll scroll-y">
-        <!-- 表头 -->
         <div class="tl-head">
           <div class="tl-label-col">
-            <span class="th">{{ label }}</span>
+            <span class="th">事项</span>
           </div>
-          <div class="tl-days">
-            <div v-for="d in dayCells" :key="d.i" class="tl-day" :class="{ 'is-weekend': d.weekend }">
+          <div class="tl-days" :style="{ width: trackWidth + 'px' }">
+            <div
+              v-for="d in dayCells"
+              :key="d.index"
+              class="tl-day"
+              :class="{ 'is-weekend': d.weekend }"
+              :style="{ width: DAY + 'px' }"
+            >
               <b>{{ d.md.slice(3) }}</b>
-              <i>{{ d.wd }}</i>
+              <i>周{{ d.weekday }}</i>
             </div>
           </div>
         </div>
 
-        <!-- 里程碑行 -->
         <div class="tl-row tl-row--ms">
           <div class="tl-label-col">
             <span class="ms-label">
@@ -120,54 +448,62 @@ const todayX = stageWindow.today * DAY + DAY / 2
               里程碑
             </span>
           </div>
-          <div class="tl-track" :style="{ width: days * DAY + 'px' }">
+          <div class="tl-track" :style="{ width: trackWidth + 'px' }">
             <div
-              v-for="m in milestones"
-              :key="m.id"
+              v-for="pin in milestonePins"
+              :key="pin.item.id"
               class="ms-pin"
-              :class="{ 'is-done': m.reached }"
-              :style="{ left: m.day * DAY + DAY / 2 - 6 + 'px' }"
+              :class="{ 'is-done': pin.item.status === 'done' }"
+              :style="{ left: pin.left - 6 + 'px' }"
             >
               <i class="ms-dia" />
-              <span class="ms-cap">{{ m.name }}</span>
+              <span class="ms-cap">{{ pin.item.title }}</span>
             </div>
-            <div class="today-line" :style="{ left: todayX + 'px' }" />
+            <span v-if="!milestonePins.length" class="ms-empty">当前窗口内没有里程碑</span>
+            <div v-if="todayX !== null" class="today-line" :style="{ left: todayX + 'px' }" />
           </div>
         </div>
 
-        <!-- 任务行 -->
         <div
-          v-for="r in rows"
-          :key="r.id"
+          v-for="row in rows"
+          :key="row.item.id"
           class="tl-row"
-          :class="{ 'is-blocked': r.blocked }"
+          :class="{ 'is-blocked': row.item.blocked }"
         >
           <div class="tl-label-col">
-            <span class="rw-code num">{{ r.code }}</span>
-            <span class="rw-title" :title="r.title">{{ r.title }}</span>
-            <PersonAvatar :name="r.owner" :size="18" />
+            <span class="rw-code num">{{ row.item.code }}</span>
+            <span class="rw-title" :title="row.item.title">{{ row.item.title }}</span>
+            <PersonAvatar v-if="row.item.owner" :name="row.item.owner.name" :size="18" />
           </div>
-          <div class="tl-track" :style="{ width: days * DAY + 'px' }">
-            <i v-for="d in dayCells" :key="d.i" class="grid-cell" :class="{ 'is-weekend': d.weekend }" :style="{ left: d.i * DAY + 'px' }" />
-            <div class="today-line" :style="{ left: todayX + 'px' }" />
+          <div class="tl-track" :style="{ width: trackWidth + 'px' }">
+            <i
+              v-for="d in dayCells"
+              :key="d.index"
+              class="grid-cell"
+              :class="{ 'is-weekend': d.weekend }"
+              :style="{ left: d.index * DAY + 'px', width: DAY + 'px' }"
+            />
+            <div v-if="todayX !== null" class="today-line" :style="{ left: todayX + 'px' }" />
             <router-link
-              :to="`/item/${r.id}`"
+              :to="`/item/${row.item.id}`"
               class="tl-bar"
-              :class="`bar--${r.status}`"
-              :style="{ left: r.left + 'px', width: r.width + 'px' }"
+              :class="[`bar--${row.item.status}`, { 'is-blocked': row.item.blocked }]"
+              :style="{ left: row.left + 'px', width: row.width + 'px' }"
+              :title="row.item.title"
             >
-              <span class="tl-bar-txt">{{ r.title }}</span>
-              <i v-if="r.blocked" class="tl-bar-block" />
+              <span class="tl-bar-txt">{{ row.item.title }}</span>
+              <i v-if="row.item.blocked" class="tl-bar-block" />
             </router-link>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="note note--info tl-note">
+    <div v-if="!state.loading" class="note note--info tl-note">
       <Icon name="sparkle" :size="14" />
       <span>
-        蓝色竖线为「今天」；带红色左边界的事项存在阻塞，其计划时间可能因阻塞而顺延，调整需走计划变更流程并通知下游负责人。
+        {{ footerNote }}
+        <template v-if="undatedCount"> 另有 {{ undatedCount }} 项事项未设置日期，未画入时间轴。</template>
       </span>
     </div>
   </div>
@@ -189,6 +525,30 @@ const todayX = stageWindow.today * DAY + DAY / 2
   border-radius: 2px;
 }
 
+.err-bar {
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.err-retry {
+  margin-left: auto;
+}
+
+.select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  color: var(--txt-2);
+  font-size: 12px;
+}
+
+.select:hover {
+  border-color: var(--line-2);
+  color: var(--txt);
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -196,28 +556,9 @@ const todayX = stageWindow.today * DAY + DAY / 2
   flex: 0 0 auto;
 }
 
-.seg-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 11px;
-  border-radius: var(--r-sm);
-  font-size: 12px;
-  color: var(--txt-3);
-}
-
-.seg-btn:hover {
-  color: var(--txt-2);
-}
-
-.seg-btn.is-active {
-  background: var(--bg-card-2);
-  color: var(--txt);
-}
-
 .filters {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -302,6 +643,7 @@ const todayX = stageWindow.today * DAY + DAY / 2
   position: relative;
   display: flex;
   height: 48px;
+  flex: 0 0 auto;
 }
 
 .tl-day {
@@ -310,8 +652,7 @@ const todayX = stageWindow.today * DAY + DAY / 2
   align-items: center;
   justify-content: center;
   gap: 2px;
-  width: 34px;
-  flex: 0 0 34px;
+  flex: 0 0 auto;
   border-right: 1px solid var(--hairline);
 }
 
@@ -326,6 +667,7 @@ const todayX = stageWindow.today * DAY + DAY / 2
   font-size: 9px;
   font-style: normal;
   color: var(--txt-3);
+  white-space: nowrap;
 }
 
 .tl-day.is-weekend b {
@@ -334,17 +676,6 @@ const todayX = stageWindow.today * DAY + DAY / 2
 
 .tl-day.is-weekend {
   background: var(--hairline);
-}
-
-.tl-today-flag {
-  position: absolute;
-  top: 4px;
-  transform: translateX(-50%);
-  font-size: 9px;
-  color: var(--brand);
-  background: var(--brand-soft);
-  padding: 1px 5px;
-  border-radius: var(--r-xs);
 }
 
 .tl-row {
@@ -390,7 +721,6 @@ const todayX = stageWindow.today * DAY + DAY / 2
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 38px;
   border-right: 1px solid var(--hairline);
 }
 
@@ -405,6 +735,7 @@ const todayX = stageWindow.today * DAY + DAY / 2
   width: 1px;
   background: var(--brand);
   opacity: 0.55;
+  z-index: 2;
 }
 
 .tl-bar {
@@ -451,6 +782,12 @@ const todayX = stageWindow.today * DAY + DAY / 2
   border-color: var(--ok-line);
 }
 
+.bar--draft {
+  background: var(--st-draft-bg);
+  color: var(--st-draft-fg);
+  border-color: var(--line-2);
+}
+
 .tl-bar-txt {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -473,6 +810,7 @@ const todayX = stageWindow.today * DAY + DAY / 2
   align-items: center;
   gap: 5px;
   color: var(--txt-3);
+  z-index: 2;
 }
 
 .ms-dia {
@@ -492,6 +830,14 @@ const todayX = stageWindow.today * DAY + DAY / 2
   font-size: 9.5px;
   white-space: nowrap;
   transform: translateY(-11px);
+}
+
+.ms-empty {
+  position: absolute;
+  left: 14px;
+  top: 12px;
+  font-size: 11px;
+  color: var(--txt-3);
 }
 
 .rw-code {
@@ -516,5 +862,74 @@ const todayX = stageWindow.today * DAY + DAY / 2
 
 .tl-note {
   flex: 0 0 auto;
+}
+
+.empty-panel {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--txt-3);
+  min-height: 0;
+}
+
+.empty-title {
+  font-size: 13px;
+  color: var(--txt-2);
+}
+
+.empty-hint {
+  font-size: 12px;
+  color: var(--txt-3);
+}
+
+.empty-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.tl--skeleton {
+  flex-direction: column;
+  padding: 18px;
+  gap: 14px;
+}
+
+.tl-skeleton-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tl-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.sk {
+  display: inline-block;
+  border-radius: var(--r-xs);
+  background: linear-gradient(
+    90deg,
+    var(--bg-card-2) 25%,
+    var(--bg-hover) 37%,
+    var(--bg-card-2) 63%
+  );
+  background-size: 400% 100%;
+  animation: sk 1.4s ease infinite;
+}
+
+@keyframes sk {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
 }
 </style>

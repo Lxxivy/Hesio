@@ -1,0 +1,15 @@
+{
+  "name": "hesio",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Hesio team collaboration platform",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "pnpm --dir server install --frozen-lockfile && pnpm --dir web install --frozen-lockfile && pnpm --dir server run seed",
+    "dev": "node scripts/dev.mjs",
+    "build:server": "pnpm --dir server run build",
+    "test": "pnpm --dir server run test"
+  }
+}

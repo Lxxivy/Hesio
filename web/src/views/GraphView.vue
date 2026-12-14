@@ -1,67 +1,349 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
-import { items } from '@/mock/data'
+import { itemsApi, projectsApi } from '@/api'
 
-const W = 206
-const H = 62
+/**
+ * 事项关系图（live）：节点与依赖来自 /api/items（ItemDto.dependsOn / downstream），
+ * 焦点事项的直接下游再用 GET /api/items/:id/downstream 校验并高亮。
+ * 焦点与展开层数写在 URL query（focus / depth），点击节点进入事项详情。
+ */
+const CARD_W = 156
+const CARD_H = 64
+const COL_GAP = 30
+const ROW_GAP = 14
+const PAD = 16
 
-const nodes = [
-  { id: 'HE-0140', x: 24, y: 52, tag: '前置' },
-  { id: 'HE-0135', x: 24, y: 152, tag: '前置' },
-  { id: 'HE-0125', x: 24, y: 252, tag: '前置' },
-  { id: 'HE-0144', x: 24, y: 352, tag: '前置' },
-  { id: 'HE-0138', x: 300, y: 100, tag: '相关' },
-  { id: 'HE-0142', x: 300, y: 258, tag: '当前', selected: true },
-  { id: 'HE-0160', x: 300, y: 416, tag: '相关' },
-  { id: 'HE-0146', x: 576, y: 52, tag: '下游' },
-  { id: 'HE-0148', x: 576, y: 152, tag: '下游' },
-  { id: 'HE-0159', x: 576, y: 252, tag: '下游' },
-  { id: 'HE-0153', x: 576, y: 416, tag: '下游' },
-]
+const route = useRoute()
+const router = useRouter()
 
-const edges = [
-  ['HE-0140', 'HE-0142'],
-  ['HE-0135', 'HE-0142'],
-  ['HE-0125', 'HE-0142'],
-  ['HE-0144', 'HE-0142'],
-  ['HE-0140', 'HE-0138'],
-  ['HE-0125', 'HE-0160'],
-  ['HE-0142', 'HE-0146'],
-  ['HE-0142', 'HE-0148'],
-  ['HE-0138', 'HE-0146'],
-  ['HE-0146', 'HE-0159'],
-  ['HE-0142', 'HE-0153'],
-  ['HE-0148', 'HE-0153'],
-]
+const projectId = computed(() => String(route.params.projectId || 'hesio'))
+const state = reactive({
+  loading: true,
+  error: '',
+  project: null,
+  items: [],
+})
+const directDownstream = ref([])
+const directDownstreamId = ref('')
+const downstreamError = ref('')
 
-const byId = (id) => items.find((i) => i.id === id) || { title: id, code: id, status: 'todo', owner: '', type: '任务' }
+const queryFocus = computed(() =>
+  typeof route.query.focus === 'string' ? route.query.focus : '',
+)
+const depth = computed(() => (route.query.depth === '1' ? 1 : 2))
 
-const pos = (id) => nodes.find((n) => n.id === id)
+function setQuery(patch) {
+  const next = { ...route.query }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null || value === undefined || value === '' || value === false) {
+      delete next[key]
+    } else {
+      next[key] = String(value)
+    }
+  }
+  router.replace({ path: route.path, query: next })
+}
 
-const focused = computed(() => new Set(['HE-0142', 'HE-0140', 'HE-0135', 'HE-0125', 'HE-0144', 'HE-0146', 'HE-0148', 'HE-0153']))
+async function fetchAllItems(query) {
+  const collected = []
+  let current = 1
+  let total = Infinity
+  while (collected.length < total && current <= 20) {
+    const data = await itemsApi.listItems({ ...query, page: current, pageSize: 100 })
+    const batch = Array.isArray(data?.items) ? data.items : []
+    total = Number(data?.total ?? batch.length)
+    collected.push(...batch)
+    if (!batch.length) break
+    current += 1
+  }
+  return collected
+}
 
-const paths = computed(() =>
-  edges.map(([a, b]) => {
-    const A = pos(a)
-    const B = pos(b)
-    const x1 = A.x + W
-    const y1 = A.y + H / 2
-    const x2 = B.x
-    const y2 = B.y + H / 2
-    const mid = x1 + (x2 - x1) / 2
-    const d =
-      x2 > x1
-        ? `M ${x1} ${y1} H ${mid} V ${y2} H ${x2}`
-        : `M ${x1} ${y1} H ${mid} V ${y2} H ${x2}`
-    return { d, hot: focused.value.has(a) && focused.value.has(b), id: a + b }
-  }),
+async function load() {
+  state.loading = true
+  state.error = ''
+  try {
+    const [project, items] = await Promise.all([
+      projectsApi.getProject(projectId.value),
+      fetchAllItems({ project: projectId.value }),
+    ])
+    state.project = project
+    state.items = items
+    if (!queryFocus.value && focusId.value) setQuery({ focus: focusId.value })
+  } catch (error) {
+    state.error = error?.message || '关系图加载失败'
+    state.project = null
+    state.items = []
+    directDownstream.value = []
+  } finally {
+    state.loading = false
+  }
+}
+
+async function loadDownstream() {
+  const id = focusId.value
+  directDownstreamId.value = id
+  directDownstream.value = []
+  downstreamError.value = ''
+  if (!id) return
+  try {
+    const data = await itemsApi.listDownstream(id)
+    if (directDownstreamId.value !== id) return
+    directDownstream.value = Array.isArray(data?.items)
+      ? data.items.map((item) => item.id)
+      : []
+  } catch (error) {
+    if (directDownstreamId.value !== id) return
+    downstreamError.value =
+      error?.message || '下游接口暂不可用，改用事项自带的下游列表'
+  }
+}
+
+watch(projectId, () => load(), { immediate: true })
+
+const itemsById = computed(() => new Map(state.items.map((item) => [item.id, item])))
+
+const fallbackFocus = computed(() => {
+  const blocked = state.items.find((item) => item.blocked && item.type !== 'milestone')
+  const work = state.items.find((item) => item.type !== 'milestone')
+  return (blocked || work || state.items[0])?.id || ''
+})
+
+const focusId = computed(() => {
+  if (queryFocus.value && itemsById.value.has(queryFocus.value)) return queryFocus.value
+  return fallbackFocus.value
+})
+
+watch(focusId, () => {
+  if (state.items.length) loadDownstream()
+})
+
+const focusItem = computed(() => itemsById.value.get(focusId.value) || null)
+const projectEmpty = computed(() => !state.loading && !state.error && !state.items.length)
+const canWrite = computed(() => state.project && state.project.role !== 'viewer')
+
+const depMap = computed(() => {
+  const map = new Map()
+  for (const item of state.items) {
+    map.set(
+      item.id,
+      (item.dependsOn || []).map((ref) => ref.id).filter((id) => itemsById.value.has(id)),
+    )
+  }
+  return map
+})
+
+const downMap = computed(() => {
+  const map = new Map()
+  for (const item of state.items) {
+    map.set(
+      item.id,
+      (item.downstream || []).map((ref) => ref.id).filter((id) => itemsById.value.has(id)),
+    )
+  }
+  return map
+})
+
+function downstreamOf(id) {
+  const base = downMap.value.get(id) || []
+  if (id === focusId.value && directDownstreamId.value === id && directDownstream.value.length) {
+    return Array.from(new Set([...base, ...directDownstream.value]))
+  }
+  return base
+}
+
+function byCode(a, b) {
+  return String(a).localeCompare(String(b))
+}
+
+function buildLevels(startId, direction, maxDepth) {
+  const levels = []
+  const seen = new Set([startId])
+  let frontier = [startId]
+  for (let level = 1; level <= maxDepth; level += 1) {
+    const next = []
+    for (const id of frontier) {
+      const neighbors = direction === 'up' ? depMap.value.get(id) || [] : downstreamOf(id)
+      for (const neighbor of neighbors) {
+        if (!seen.has(neighbor)) {
+          seen.add(neighbor)
+          next.push(neighbor)
+        }
+      }
+    }
+    if (!next.length) break
+    levels.push({ depth: level, ids: [...next].sort(byCode) })
+    frontier = next
+  }
+  return levels
+}
+
+const upLevels = computed(() => buildLevels(focusId.value, 'up', depth.value))
+const downLevels = computed(() => buildLevels(focusId.value, 'down', depth.value))
+
+const columns = computed(() => {
+  const list = []
+  for (const level of [...upLevels.value].reverse()) {
+    list.push({ role: 'up', depth: level.depth, ids: level.ids })
+  }
+  list.push({ role: 'focus', depth: 0, ids: [focusId.value].filter(Boolean) })
+  for (const level of downLevels.value) {
+    list.push({ role: 'down', depth: level.depth, ids: level.ids })
+  }
+  return list
+})
+
+const layout = computed(() => {
+  const cols = columns.value
+  const maxCount = Math.max(1, ...cols.map((column) => column.ids.length))
+  const innerHeight = maxCount * (CARD_H + ROW_GAP) - ROW_GAP
+  const height = Math.max(500, PAD * 2 + innerHeight)
+  const width = Math.max(
+    680,
+    PAD * 2 + cols.length * CARD_W + Math.max(0, cols.length - 1) * COL_GAP,
+  )
+  const positions = new Map()
+  cols.forEach((column, index) => {
+    const x = PAD + index * (CARD_W + COL_GAP)
+    const columnHeight = column.ids.length * (CARD_H + ROW_GAP) - ROW_GAP
+    const startY = PAD + Math.max(0, (height - PAD * 2 - columnHeight) / 2)
+    column.ids.forEach((id, row) => {
+      positions.set(id, {
+        x,
+        y: startY + row * (CARD_H + ROW_GAP),
+        role: column.role,
+        depth: column.depth,
+      })
+    })
+  })
+  return { width, height, positions }
+})
+
+const visibleNodes = computed(() => {
+  const nodes = []
+  for (const [id, position] of layout.value.positions) {
+    const item = itemsById.value.get(id)
+    if (item) nodes.push({ id, item, ...position })
+  }
+  return nodes
+})
+
+const downstreamHot = computed(() => {
+  const set = new Set([focusId.value].filter(Boolean))
+  const seen = new Set([focusId.value])
+  let frontier = [focusId.value].filter(Boolean)
+  let guard = 0
+  while (frontier.length && guard < 20) {
+    const next = []
+    for (const id of frontier) {
+      for (const neighbor of downstreamOf(id)) {
+        if (!seen.has(neighbor)) {
+          seen.add(neighbor)
+          set.add(neighbor)
+          next.push(neighbor)
+        }
+      }
+    }
+    frontier = next
+    guard += 1
+  }
+  return set
+})
+
+const edges = computed(() => {
+  const list = []
+  for (const item of state.items) {
+    if (!layout.value.positions.has(item.id)) continue
+    for (const dependency of item.dependsOn || []) {
+      if (!layout.value.positions.has(dependency.id)) continue
+      list.push({
+        id: `${dependency.id}->${item.id}`,
+        from: dependency.id,
+        to: item.id,
+        hot:
+          downstreamHot.value.has(dependency.id) && downstreamHot.value.has(item.id),
+      })
+    }
+  }
+  return list
+})
+
+function edgePath(edge) {
+  const from = layout.value.positions.get(edge.from)
+  const to = layout.value.positions.get(edge.to)
+  if (!from || !to) return ''
+  const x1 = from.x + CARD_W
+  const y1 = from.y + CARD_H / 2
+  const x2 = to.x
+  const y2 = to.y + CARD_H / 2
+  if (x2 <= x1) {
+    const midY = Math.max(y1, y2) + 30
+    return `M ${x1} ${y1} C ${x1 + 36} ${midY}, ${x2 - 36} ${midY}, ${x2} ${y2}`
+  }
+  const dx = Math.max(28, (x2 - x1) / 2)
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+}
+
+const focusOptions = computed(() =>
+  [...state.items].sort((a, b) => byCode(a.code, b.code)),
 )
 
-const cur = byId('HE-0142')
+const directDeps = computed(() => focusItem.value?.dependsOn || [])
+const doneDeps = computed(
+  () => directDeps.value.filter((ref) => ref.status === 'done').length,
+)
+const directDownCount = computed(() => {
+  if (focusItem.value && directDownstreamId.value === focusId.value && directDownstream.value.length) {
+    return directDownstream.value.length
+  }
+  return (focusItem.value?.downstream || []).length
+})
+const reachableDownCount = computed(() => Math.max(0, downstreamHot.value.size - 1))
+
+function longestDownstreamPath(startId) {
+  if (!startId) return []
+  const memo = new Map()
+  const walk = (id, stack) => {
+    if (memo.has(id)) return memo.get(id)
+    let best = [id]
+    for (const neighbor of downstreamOf(id)) {
+      if (stack.has(neighbor)) continue
+      const path = walk(neighbor, new Set([...stack, neighbor]))
+      if (path.length + 1 > best.length) best = [id, ...path]
+    }
+    memo.set(id, best)
+    return best
+  }
+  const path = walk(startId, new Set([startId]))
+  return path.length > 1 ? path : []
+}
+
+const longestPath = computed(() => longestDownstreamPath(focusId.value))
+
+const downstreamMilestones = computed(() =>
+  state.items.filter(
+    (item) =>
+      item.type === 'milestone' &&
+      item.id !== focusId.value &&
+      downstreamHot.value.has(item.id),
+  ),
+)
+
+const milestoneRiskText = computed(() => {
+  if (!downstreamMilestones.value.length) return '无下游里程碑'
+  return downstreamMilestones.value.map((item) => item.code).join('、')
+})
+
+function fmtDate(value) {
+  const text = typeof value === 'string' ? value.slice(0, 10) : ''
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  return match ? `${match[2]}-${match[3]}` : '未排期'
+}
 </script>
 
 <template>
@@ -69,25 +351,33 @@ const cur = byId('HE-0142')
     <div class="page-head">
       <div>
         <div class="crumb-line">
-          <i class="p-dot" />
-          <span>Hesio v1.0 内测</span>
+          <i class="p-dot" :style="{ background: state.project?.color || 'var(--brand)' }" />
+          <span>{{ state.project?.name || '项目' }}</span>
           <i class="sep" />
-          <span class="muted">以 HE-0142 为中心</span>
+          <span class="muted">以 {{ focusItem?.code || '—' }} 为中心</span>
         </div>
         <h1 class="page-title">事项关系图</h1>
-        <p class="page-sub">箭头方向表示「下游依赖于上游」。默认只看两层，展开前会先计算是否会成环。</p>
+        <p class="page-sub">
+          箭头方向表示「下游依赖于上游」。默认展开两层；焦点事项的下游由接口校验后高亮。
+        </p>
       </div>
 
       <div class="page-actions">
-        <button class="btn">
-          <Icon name="eye" :size="14" />
-          只看两层
-        </button>
-        <button class="btn">
-          <Icon name="link" :size="14" />
-          新建依赖
-        </button>
+        <router-link v-if="focusItem" :to="`/item/${focusItem.id}`" class="btn">
+          <Icon name="arrowRight" :size="14" />
+          回到事项详情
+        </router-link>
+        <router-link v-if="canWrite" to="/discussions" class="btn">
+          <Icon name="chat" :size="14" />
+          从讨论转化
+        </router-link>
       </div>
+    </div>
+
+    <div v-if="state.error" class="note note--warn err-bar">
+      <Icon name="alert" :size="14" />
+      <span>{{ state.error }}</span>
+      <button class="btn btn--sm err-retry" @click="load">重试</button>
     </div>
 
     <div class="toolbar">
@@ -95,137 +385,237 @@ const cur = byId('HE-0142')
 
       <div class="scope">
         <span class="muted-3">聚焦</span>
-        <span class="num">HE-0142</span>
+        <select
+          class="select"
+          :value="focusId"
+          aria-label="选择焦点事项"
+          @change="setQuery({ focus: $event.target.value })"
+        >
+          <option v-for="item in focusOptions" :key="item.id" :value="item.id">
+            {{ item.code }} · {{ item.title }}
+          </option>
+        </select>
+      </div>
+
+      <div class="segment">
+        <button :class="{ 'is-active': depth === 2 }" @click="setQuery({ depth: null })">
+          两层
+        </button>
+        <button :class="{ 'is-active': depth === 1 }" @click="setQuery({ depth: '1' })">
+          一层
+        </button>
       </div>
 
       <div class="toolbar-right">
-        <router-link to="/item/HE-0142" class="btn btn--sm btn--ghost">
-          <Icon name="arrowRight" :size="13" />
-          回到事项详情
-        </router-link>
+        <span v-if="downstreamError" class="tip muted-3">{{ downstreamError }}</span>
       </div>
     </div>
 
-    <div class="cols">
-      <!-- 图区 -->
+    <div v-if="state.loading" class="cols">
+      <section class="canvas card">
+        <div class="cv-head">
+          <span class="sk" style="width: 160px; height: 11px" />
+          <span class="sk" style="width: 90px; height: 11px" />
+        </div>
+        <div class="cv-skeleton">
+          <span class="sk" style="width: 196px; height: 64px" />
+          <span class="sk" style="width: 196px; height: 64px" />
+          <span class="sk" style="width: 196px; height: 64px" />
+        </div>
+      </section>
+      <aside class="side">
+        <section class="panel">
+          <div class="panel-body side-skeleton">
+            <span class="sk" style="width: 60%; height: 12px" />
+            <span class="sk" style="width: 90%; height: 10px" />
+            <span class="sk" style="width: 75%; height: 10px" />
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <div v-else-if="projectEmpty" class="empty-panel card">
+      <Icon name="graph" :size="22" />
+      <p class="empty-title">项目还没有事项，关系图没有可绘制的节点</p>
+      <p class="empty-hint">先创建事项或从讨论转化，依赖关系会出现在这里。</p>
+      <div class="empty-actions">
+        <router-link
+          v-if="canWrite"
+          :to="`/project/${projectId}/board?new=1`"
+          class="btn btn--primary"
+        >
+          新建事项
+        </router-link>
+        <router-link class="btn" to="/discussions">从讨论转化</router-link>
+      </div>
+    </div>
+
+    <div v-else class="cols">
       <section class="canvas card">
         <header class="cv-head">
           <div class="cv-legend">
             <span><i class="lg lg--up" />上游（我依赖）</span>
+            <span><i class="lg lg--cur" />当前</span>
             <span><i class="lg lg--down" />下游（依赖我）</span>
-            <span><i class="lg lg--rel" />相关</span>
           </div>
           <div class="cv-tools">
-            <span class="cv-zoom num">100%</span>
-            <button class="btn btn--sm btn--ghost"><Icon name="refresh" :size="13" /></button>
-            <button class="btn btn--sm btn--ghost"><Icon name="more" :size="13" /></button>
+            <span class="cv-zoom num">{{ visibleNodes.length }} 个节点</span>
           </div>
         </header>
 
-        <div class="cv-body">
-          <svg class="edges" viewBox="0 0 800 520" preserveAspectRatio="xMidYMin meet">
-            <path
-              v-for="p in paths"
-              :key="p.id"
-              :d="p.d"
-              :class="['edge', { 'is-hot': p.hot }]"
-            />
-          </svg>
-
+        <div class="cv-body scroll-y">
           <div
-            v-for="n in nodes"
-            :key="n.id"
-            class="gnode"
-            :class="[`gnode--${n.tag === '前置' ? 'up' : n.tag === '下游' ? 'down' : n.tag === '当前' ? 'cur' : 'rel'}`, { 'is-selected': n.selected }]"
-            :style="{ left: n.x + 'px', top: n.y + 'px', width: W + 'px', height: H + 'px' }"
+            class="cv-canvas"
+            :style="{ width: layout.width + 'px', height: layout.height + 'px' }"
           >
-            <div class="gn-top">
-              <span class="gn-code num">{{ n.id }}</span>
-              <span class="gn-tag">{{ n.tag }}</span>
-            </div>
-            <div class="gn-title">{{ byId(n.id).title }}</div>
-            <div class="gn-foot">
-              <PersonAvatar :name="byId(n.id).owner" :size="16" />
-              <StatusPill :status="byId(n.id).status" />
-              <span v-if="byId(n.id).blocked" class="gn-block"><Icon name="block" :size="11" />阻塞</span>
-            </div>
+            <svg
+              class="edges"
+              :width="layout.width"
+              :height="layout.height"
+              :viewBox="`0 0 ${layout.width} ${layout.height}`"
+            >
+              <path
+                v-for="edge in edges"
+                :key="edge.id"
+                :d="edgePath(edge)"
+                :class="['edge', { 'is-hot': edge.hot }]"
+              />
+            </svg>
+
+            <router-link
+              v-for="node in visibleNodes"
+              :key="node.id"
+              :to="`/item/${node.id}`"
+              class="gnode"
+              :class="[
+                `gnode--${node.role}`,
+                {
+                  'is-selected': node.role === 'focus',
+                  'is-hot': node.role === 'down',
+                  'is-blocked': node.item.blocked,
+                },
+              ]"
+              :style="{
+                left: node.x + 'px',
+                top: node.y + 'px',
+                width: CARD_W + 'px',
+                height: CARD_H + 'px',
+              }"
+              :title="`${node.item.code} · ${node.item.title}`"
+            >
+              <div class="gn-top">
+                <span class="gn-code num">{{ node.item.code }}</span>
+                <span class="gn-tag">
+                  {{ node.role === 'focus' ? '当前' : node.role === 'up' ? '上游' : '下游' }}
+                </span>
+              </div>
+              <div class="gn-title">{{ node.item.title }}</div>
+              <div class="gn-foot">
+                <PersonAvatar v-if="node.item.owner" :name="node.item.owner.name" :size="16" />
+                <StatusPill :status="node.item.status" />
+                <span v-if="node.item.blocked" class="gn-block">
+                  <Icon name="block" :size="11" />阻塞
+                </span>
+              </div>
+            </router-link>
           </div>
         </div>
 
         <footer class="cv-foot">
-          <span>11 个事项 · 12 条依赖</span>
-          <span class="muted-3">拖动画布平移 · 滚轮缩放 · 点击节点查看详情</span>
+          <span class="num">{{ visibleNodes.length }} 个事项 · {{ edges.length }} 条依赖</span>
+          <span class="muted-3">点击节点查看事项详情 · 箭头方向为上游 → 下游</span>
         </footer>
       </section>
 
-      <!-- 右栏：影响分析 -->
       <aside class="side">
         <div class="side-scroll">
-          <section class="panel">
-          <header class="panel-head">
-            <h3 class="panel-title">影响分析</h3>
-            <StatusPill status="block" />
-          </header>
-          <div class="panel-body">
-            <div class="focus">
-              <span class="focus-code num">{{ cur.code }}</span>
-              <h4>{{ cur.title }}</h4>
-              <div class="focus-meta">
-                <PersonAvatar :name="cur.owner" :size="18" />
-                <span>{{ cur.owner }}</span>
-                <i class="sep" />
-                <span>计划 {{ cur.due }}</span>
+          <section v-if="focusItem" class="panel">
+            <header class="panel-head">
+              <h3 class="panel-title">影响分析</h3>
+              <StatusPill :status="focusItem.blocked ? 'block' : focusItem.status" />
+            </header>
+            <div class="panel-body">
+              <div class="focus">
+                <span class="focus-code num">{{ focusItem.code }}</span>
+                <h4>{{ focusItem.title }}</h4>
+                <div class="focus-meta">
+                  <PersonAvatar v-if="focusItem.owner" :name="focusItem.owner.name" :size="18" />
+                  <span>{{ focusItem.owner?.name || '未指派' }}</span>
+                  <i class="sep" />
+                  <span class="num">计划 {{ fmtDate(focusItem.dueDate) }}</span>
+                </div>
+              </div>
+
+              <div class="kvs">
+                <div class="kv">
+                  <span class="kv-k">阶段</span>
+                  <span class="kv-v">{{ focusItem.stage?.name || '未分阶段' }}</span>
+                </div>
+                <div class="kv">
+                  <span class="kv-k">前置事项</span>
+                  <span class="kv-v">{{ directDeps.length }} 项（{{ doneDeps }} 项已完成）</span>
+                </div>
+                <div class="kv">
+                  <span class="kv-k">下游事项</span>
+                  <span class="kv-v">
+                    直接 {{ directDownCount }} 项 · 可达 {{ reachableDownCount }} 项
+                  </span>
+                </div>
+                <div class="kv">
+                  <span class="kv-k">最长下游路径</span>
+                  <span class="kv-v">
+                    {{ longestPath.length ? `${longestPath.length - 1} 跳` : '无下游依赖' }}
+                  </span>
+                </div>
+                <div class="kv">
+                  <span class="kv-k">里程碑风险</span>
+                  <span class="kv-v" :class="{ risk: downstreamMilestones.length }">
+                    {{ milestoneRiskText }}
+                  </span>
+                </div>
+              </div>
+
+              <div class="path">
+                <span class="path-label">关键路径</span>
+                <div v-if="longestPath.length" class="path-chain">
+                  <template v-for="(id, index) in longestPath" :key="id">
+                    <Icon v-if="index > 0" name="chevronRight" :size="12" />
+                    <span class="pc">{{ itemsById.get(id)?.code || id }}</span>
+                  </template>
+                </div>
+                <p v-else class="muted-3 path-empty">该事项没有下游依赖</p>
               </div>
             </div>
+          </section>
 
-            <div class="kvs">
-              <div class="kv"><span class="kv-k">位置</span><span class="kv-v">开发阶段 · 第 3 层</span></div>
-              <div class="kv"><span class="kv-k">前置事项</span><span class="kv-v">4 项（1 项已完成）</span></div>
-              <div class="kv"><span class="kv-k">下游事项</span><span class="kv-v">4 项</span></div>
-              <div class="kv"><span class="kv-k">最长下游路径</span><span class="kv-v">6 天 · 3 跳</span></div>
-              <div class="kv"><span class="kv-k">里程碑风险</span><span class="kv-v risk">M-03 可能顺延</span></div>
-            </div>
-
-            <div class="path">
-              <span class="path-label">关键路径</span>
-              <div class="path-chain">
-                <span class="pc">HE-0142</span>
-                <Icon name="chevronRight" :size="12" />
-                <span class="pc">HE-0148</span>
-                <Icon name="chevronRight" :size="12" />
-                <span class="pc">HE-0153</span>
-                <Icon name="chevronRight" :size="12" />
-                <span class="pc pc--ms">M-03</span>
+          <section v-if="focusItem" class="panel">
+            <header class="panel-head">
+              <h3 class="panel-title">当前阻塞</h3>
+              <span class="panel-note">{{ focusItem.blocked ? '已登记' : '无' }}</span>
+            </header>
+            <div class="panel-body">
+              <p v-if="focusItem.blocked" class="block-txt">
+                {{ focusItem.blockReason || '已登记阻塞，原因未填写' }}
+              </p>
+              <p v-else class="block-txt muted">当前没有登记阻塞。</p>
+              <div class="block-meta">
+                <span>负责人：{{ focusItem.owner?.name || '未指派' }}</span>
+                <span>下游影响：{{ reachableDownCount }} 项</span>
               </div>
             </div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <header class="panel-head">
-            <h3 class="panel-title">当前阻塞</h3>
-            <span class="panel-note">11-18 登记</span>
-          </header>
-          <div class="panel-body">
-            <p class="block-txt">{{ cur.blockReason }}</p>
-            <div class="block-meta">
-              <span>阻塞人：林夏</span>
-              <span>影响：验收无法开始</span>
-            </div>
-          </div>
-        </section>
+          </section>
         </div>
 
-        <section class="panel">
+        <section v-if="focusItem" class="panel">
           <div class="panel-body actions">
-            <button class="btn btn--primary">
-              <Icon name="flag" :size="14" />
-              登记阻塞
-            </button>
-            <button class="btn">
-              <Icon name="calendar" :size="14" />
-              发起计划变更
-            </button>
+            <router-link :to="`/item/${focusItem.id}`" class="btn btn--primary">
+              <Icon name="arrowRight" :size="14" />
+              打开事项详情
+            </router-link>
+            <router-link v-if="canWrite" to="/discussions" class="btn">
+              <Icon name="chat" :size="14" />
+              从讨论转化
+            </router-link>
           </div>
         </section>
       </aside>
@@ -247,7 +637,15 @@ const cur = byId('HE-0142')
   width: 7px;
   height: 7px;
   border-radius: 2px;
-  background: var(--brand);
+}
+
+.err-bar {
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.err-retry {
+  margin-left: auto;
 }
 
 .toolbar {
@@ -263,6 +661,22 @@ const cur = byId('HE-0142')
   gap: 8px;
   font-size: 12px;
   color: var(--txt-2);
+  min-width: 0;
+}
+
+.select {
+  height: 30px;
+  max-width: 340px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  color: var(--txt);
+  font-size: 12px;
+}
+
+.select:hover {
+  border-color: var(--line-2);
 }
 
 .toolbar-right {
@@ -274,6 +688,33 @@ const cur = byId('HE-0142')
 
 .tip {
   font-size: 11.5px;
+}
+
+.empty-panel {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--txt-3);
+  min-height: 0;
+}
+
+.empty-title {
+  font-size: 13px;
+  color: var(--txt-2);
+}
+
+.empty-hint {
+  font-size: 12px;
+  color: var(--txt-3);
+}
+
+.empty-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
 }
 
 .cols {
@@ -320,8 +761,8 @@ const cur = byId('HE-0142')
 }
 
 .lg--up { background: var(--st-todo-fg); }
+.lg--cur { background: var(--st-block-fg); }
 .lg--down { background: var(--st-done-fg); }
-.lg--rel { background: var(--txt-3); }
 
 .cv-tools {
   display: flex;
@@ -333,7 +774,6 @@ const cur = byId('HE-0142')
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--txt-3);
-  margin-right: 4px;
 }
 
 .cv-body {
@@ -341,16 +781,19 @@ const cur = byId('HE-0142')
   flex: 1 1 auto;
   min-height: 0;
   padding: 18px;
-  overflow: hidden;
-  background-image: radial-gradient(var(--hairline) 1px, transparent 1px);
+  overflow: auto;
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
   background-size: 16px 16px;
+}
+
+.cv-canvas {
+  position: relative;
+  min-width: 100%;
 }
 
 .edges {
   position: absolute;
-  inset: 18px;
-  width: calc(100% - 36px);
-  height: calc(100% - 36px);
+  inset: 0;
   pointer-events: none;
 }
 
@@ -363,17 +806,19 @@ const cur = byId('HE-0142')
 
 .edge.is-hot {
   stroke: var(--edge-line-strong);
+  stroke-width: 1.8;
 }
 
 .gnode {
   position: absolute;
   display: flex;
   flex-direction: column;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: var(--r-lg);
   border: 1px solid var(--line);
   background: var(--bg-card);
   transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  overflow: hidden;
 }
 
 .gnode:hover {
@@ -383,11 +828,14 @@ const cur = byId('HE-0142')
 
 .gnode--up { border-left: 2px solid var(--st-todo-fg); }
 .gnode--down { border-left: 2px solid var(--st-done-fg); }
-.gnode--rel { border-left: 2px solid var(--line-2); }
+.gnode--focus { border-left: 2px solid var(--st-block-fg); }
 
-.gnode--cur.is-selected {
+.gnode--down.is-hot {
+  background: var(--bg-card-2);
+}
+
+.gnode--focus.is-selected {
   border-color: var(--edge-line-strong);
-  border-left: 2px solid var(--st-block-fg);
   background: var(--bg-card-2);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 10%, transparent);
 }
@@ -396,6 +844,7 @@ const cur = byId('HE-0142')
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .gn-code {
@@ -410,16 +859,17 @@ const cur = byId('HE-0142')
   padding: 0 5px;
   border-radius: var(--r-xs);
   background: var(--hairline);
+  white-space: nowrap;
 }
 
 .gn-title {
-  margin-top: 5px;
+  margin-top: 4px;
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--txt);
   overflow: hidden;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
 }
 
@@ -428,7 +878,7 @@ const cur = byId('HE-0142')
   align-items: center;
   gap: 7px;
   margin-top: auto;
-  padding-top: 6px;
+  padding-top: 5px;
 }
 
 .gn-block {
@@ -450,6 +900,15 @@ const cur = byId('HE-0142')
   flex: 0 0 auto;
 }
 
+.cv-skeleton {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 40px;
+  min-height: 420px;
+}
+
 .side {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
@@ -466,9 +925,14 @@ const cur = byId('HE-0142')
   mask-image: linear-gradient(180deg, #000 calc(100% - 16px), transparent);
 }
 
-/* 卡片不许被压扁：高度不够时让整栏滚动，而不是把卡片内容裁掉 */
 .side-scroll > * {
   flex: 0 0 auto;
+}
+
+.side-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .focus-code {
@@ -519,10 +983,16 @@ const cur = byId('HE-0142')
 
 .path-chain {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   margin-top: 9px;
   color: var(--txt-3);
+}
+
+.path-empty {
+  margin-top: 8px;
+  font-size: 11.5px;
 }
 
 .pc {
@@ -534,15 +1004,14 @@ const cur = byId('HE-0142')
   color: var(--txt-2);
 }
 
-.pc--ms {
-  background: var(--st-ms-bg);
-  color: var(--st-ms-fg);
-}
-
 .block-txt {
   font-size: 12.5px;
   line-height: 1.75;
   color: var(--txt-2);
+}
+
+.block-txt.muted {
+  color: var(--txt-3);
 }
 
 .block-meta {
@@ -561,5 +1030,28 @@ const cur = byId('HE-0142')
 
 .actions .btn {
   flex: 1 1 0;
+  justify-content: center;
+}
+
+.sk {
+  display: inline-block;
+  border-radius: var(--r-xs);
+  background: linear-gradient(
+    90deg,
+    var(--bg-card-2) 25%,
+    var(--bg-hover) 37%,
+    var(--bg-card-2) 63%
+  );
+  background-size: 400% 100%;
+  animation: sk 1.4s ease infinite;
+}
+
+@keyframes sk {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
 }
 </style>

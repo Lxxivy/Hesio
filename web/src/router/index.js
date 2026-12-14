@@ -1,4 +1,7 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { setUnauthorizedHandler } from '@/api/request'
+import { useAuth } from '@/composables/useAuth'
+import { loginLocation, normalizeRedirect } from './redirect'
 
 const routes = [
   { path: '/', redirect: '/index' },
@@ -81,6 +84,38 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes,
   scrollBehavior: () => ({ top: 0 }),
+})
+
+/**
+ * 全局前置守卫（登录态 + 回跳）。
+ * - 未登录访问除 /login、/index 之外的页面：跳 #/login?redirect=<原 hash 路由>
+ * - 已登录访问 /login：回跳 redirect 或 #/workbench
+ * - /index 是原型索引导航页，始终可访问
+ */
+router.beforeEach(async (to) => {
+  const auth = useAuth()
+  // ensureLoaded 内部把 401 视为“未登录”，不会抛错；其他网络错误也不阻塞导航
+  await auth.ensureLoaded()
+
+  const loggedIn = auth.isAuthenticated.value
+  const isPublic = to.name === 'login' || to.name === 'index'
+
+  if (!loggedIn && !isPublic) return loginLocation(to.fullPath)
+
+  if (loggedIn && to.name === 'login') {
+    return normalizeRedirect(to.query.redirect) || { name: 'workbench' }
+  }
+
+  return true
+})
+
+// 任意请求返回 401：清会话并带回跳地跳到登录页（同一时间只处理一次）
+setUnauthorizedHandler(async () => {
+  const auth = useAuth()
+  auth.clearSession()
+  const current = router.currentRoute.value
+  if (!current || current.name === 'login' || current.name === 'index') return
+  await router.replace({ name: 'login', query: { redirect: current.fullPath } })
 })
 
 router.afterEach((to) => {

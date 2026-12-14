@@ -1,33 +1,170 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
-import { archivedProjects, auditLog } from '@/mock/data'
+import { listAuditLogs } from '@/api/audit'
+import { listProjects } from '@/api/projects'
+import { useToast } from '@/composables/useToast'
 
-const range = ref('近 7 天')
-const actor = ref('全部成员')
-const kind = ref('全部操作')
+const route = useRoute()
+const router = useRouter()
+const { notifyError, notifySuccess } = useToast()
 
-const log = computed(() =>
-  auditLog.filter((l) => actor.value === '全部成员' || l.actor === actor.value),
+const ACTION_META = {
+  create: { label: '新建', key: false },
+  update: { label: '更新', key: false },
+  accept: { label: '验收通过', key: true },
+  reject: { label: '验收驳回', key: true },
+  approve: { label: '审批通过', key: true },
+  block: { label: '登记阻塞', key: true },
+  archive: { label: '归档', key: true },
+  login: { label: '登录', key: false },
+  logout: { label: '登出', key: false },
+}
+const actionOptions = Object.entries(ACTION_META).map(([value, meta]) => ({
+  value,
+  label: meta.label,
+}))
+
+const projects = ref([])
+const projectId = ref(typeof route.query.project === 'string' ? route.query.project : '')
+const actorInput = ref('')
+const action = ref('')
+const fromDate = ref('')
+const toDate = ref('')
+
+const logs = ref([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = 20
+const loading = ref(false)
+const loadError = ref('')
+
+const ownerProjects = computed(() => projects.value.filter((p) => p.role === 'owner'))
+const archivedProjects = computed(() => projects.value.filter((p) => p.status === 'archived'))
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+const currentProject = computed(
+  () => projects.value.find((p) => p.id === projectId.value) || null,
 )
 
-const stats = computed(() => {
-  const actors = new Set(auditLog.map((l) => l.actor))
-  const changes = auditLog.filter((l) => l.action.includes('计划变更')).length
-  return [
-    { n: auditLog.length, k: '操作记录' },
-    { n: actors.size, k: '涉及成员' },
-    { n: changes, k: '计划变更' },
-    { n: 180, k: '日志保留（天）' },
-  ]
-})
+const stats = computed(() => [
+  { n: total.value, k: '操作记录' },
+  { n: logs.value.length, k: '本页记录' },
+  { n: `${page.value}/${pageCount.value}`, k: '页码' },
+  { n: 180, k: '日志保留（天）' },
+])
 
-const restored = ref('')
-function restore(name) {
-  restored.value = name
+function actionMeta(value) {
+  return ACTION_META[value] || { label: value || '—', key: false }
 }
+
+function formatAt(value) {
+  if (!value) return '—'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return value
+  return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+function buildQuery() {
+  const query = { page: page.value, pageSize }
+  if (projectId.value) query.project = projectId.value
+  if (actorInput.value.trim()) query.actor = actorInput.value.trim()
+  if (action.value) query.action = action.value
+  if (fromDate.value) query.from = `${fromDate.value}T00:00:00.000Z`
+  if (toDate.value) query.to = `${toDate.value}T23:59:59.999Z`
+  return query
+}
+
+async function loadLogs() {
+  loading.value = true
+  loadError.value = ''
+  try {
+    const data = await listAuditLogs(buildQuery())
+    logs.value = data?.items || []
+    total.value = Number(data?.total) || 0
+    if (data?.page) page.value = Number(data.page)
+  } catch (err) {
+    loadError.value = err?.message || '审计日志加载失败'
+    logs.value = []
+    total.value = 0
+    notifyError(err)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadProjects() {
+  try {
+    projects.value = (await listProjects())?.items || []
+    if (projectId.value && !projects.value.some((p) => p.id === projectId.value)) {
+      projectId.value = ''
+    }
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+function applyFilters() {
+  page.value = 1
+  loadLogs()
+  router.replace({
+    query: {
+      ...route.query,
+      project: projectId.value || undefined,
+    },
+  })
+}
+
+function resetFilters() {
+  projectId.value = ''
+  actorInput.value = ''
+  action.value = ''
+  fromDate.value = ''
+  toDate.value = ''
+  applyFilters()
+}
+
+function goPage(next) {
+  if (next < 1 || next > pageCount.value || loading.value) return
+  page.value = next
+  loadLogs()
+}
+
+function exportCsv() {
+  if (!logs.value.length) {
+    notifySuccess('当前没有可导出的审计记录')
+    return
+  }
+  const header = ['时间', '操作人', '操作', '对象', '项目', '来源 IP', '详情']
+  const rows = logs.value.map((l) => [
+    formatAt(l.createdAt),
+    l.actor?.name || '系统',
+    actionMeta(l.action).label,
+    l.targetLabel || l.targetId || '',
+    l.projectId || '',
+    l.ip || '',
+    l.detail || '',
+  ])
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const csv = [header, ...rows].map((line) => line.map(esc).join(',')).join('\r\n')
+  const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `审计日志-${new Date().toISOString().slice(0, 10)}.csv`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+  notifySuccess('已导出当前页审计日志')
+}
+
+onMounted(async () => {
+  await loadProjects()
+  await loadLogs()
+})
 </script>
 
 <template>
@@ -36,19 +173,19 @@ function restore(name) {
       <div>
         <div class="crumb-line">
           <Icon name="lock" :size="13" />
-          仅项目负责人与空间管理员可见
+          仅项目负责人与空间管理员可见 · 审计记录只追加、不可修改
         </div>
         <h1 class="page-title">操作审计与项目归档</h1>
         <p class="page-sub">记录关键操作的时间、操作人与对象，用于追溯；项目归档后转为只读，历史内容仍可检索。</p>
       </div>
       <div class="page-actions">
-        <button class="btn">
+        <button class="btn" :disabled="loading || !logs.length" @click="exportCsv">
           <Icon name="download" :size="14" />
           导出 CSV
         </button>
-        <button class="btn btn--primary">
-          <Icon name="archive" :size="14" />
-          归档当前项目
+        <button class="btn" :disabled="loading" @click="loadLogs">
+          <Icon name="refresh" :size="14" />
+          刷新
         </button>
       </div>
     </div>
@@ -62,26 +199,23 @@ function restore(name) {
     </div>
 
     <div class="filters">
-      <button class="sel">
-        <Icon name="calendar" :size="13" />
-        {{ range }}
-        <Icon name="chevronDown" :size="12" />
-      </button>
-      <button class="sel">
-        <Icon name="users" :size="13" />
-        {{ actor }}
-        <Icon name="chevronDown" :size="12" />
-      </button>
-      <button class="sel">
-        <Icon name="filter" :size="13" />
-        {{ kind }}
-        <Icon name="chevronDown" :size="12" />
-      </button>
-      <div class="f-search">
-        <Icon name="search" :size="13" />
-        <input class="f-input" placeholder="按对象编号或关键词筛选" />
-      </div>
-      <span class="f-note">共 {{ log.length }} 条 · 按时间倒序</span>
+      <select v-model="projectId" class="sel sel--select" @change="applyFilters">
+        <option value="">全部（我负责的项目）</option>
+        <option v-for="p in ownerProjects" :key="p.id" :value="p.id">{{ p.name }}</option>
+      </select>
+      <select v-model="action" class="sel sel--select" @change="applyFilters">
+        <option value="">全部操作</option>
+        <option v-for="a in actionOptions" :key="a.value" :value="a.value">{{ a.label }}</option>
+      </select>
+      <input v-model="actorInput" class="f-input f-actor" placeholder="操作人（姓名/用户名）" @keyup.enter="applyFilters" />
+      <input v-model="fromDate" type="date" class="f-input f-date" title="起始日期" />
+      <span class="f-dash">→</span>
+      <input v-model="toDate" type="date" class="f-input f-date" title="结束日期" />
+      <button class="btn btn--sm btn--primary" @click="applyFilters">应用筛选</button>
+      <button class="btn btn--sm btn--ghost" @click="resetFilters">重置</button>
+      <span class="f-note">
+        共 {{ total }} 条 · {{ projectId ? currentProject?.name || projectId : '我的全部项目' }} · 按时间倒序
+      </span>
     </div>
 
     <div class="cols">
@@ -94,19 +228,36 @@ function restore(name) {
           <span>来源 IP</span>
         </div>
         <div class="tbody scroll-y">
-          <div v-for="l in log" :key="l.at + l.target" class="tr">
-            <span class="num td-at">{{ l.at }}</span>
-            <span class="td-user">
-              <PersonAvatar :name="l.actor" :size="20" />
-              {{ l.actor }}
-            </span>
-            <span class="td-act" :class="{ 'is-key': l.action.includes('变更') || l.action.includes('归档') }">
-              {{ l.action }}
-            </span>
-            <span class="td-target">{{ l.target }}</span>
-            <span class="num td-ip">{{ l.ip }}</span>
+          <div v-if="loading" class="state-panel">正在加载审计日志…</div>
+          <div v-else-if="loadError" class="state-panel state-panel--error">
+            {{ loadError }}
+            <button class="btn btn--sm" @click="loadLogs">重试</button>
           </div>
+          <div v-else-if="!logs.length" class="state-panel">
+            当前筛选条件下没有审计记录。审计为只追加日志，写操作发生后不可修改或删除。
+          </div>
+          <template v-else>
+            <div v-for="l in logs" :key="l.id" class="tr">
+            <span class="num td-at">{{ formatAt(l.createdAt) }}</span>
+            <span class="td-user">
+              <PersonAvatar :name="l.actor?.name || '系统'" :size="20" />
+              {{ l.actor?.name || '系统' }}
+            </span>
+            <span class="td-act" :class="{ 'is-key': actionMeta(l.action).key }">
+              {{ actionMeta(l.action).label }}
+            </span>
+            <span class="td-target" :title="l.detail || l.targetLabel || ''">
+              {{ l.targetLabel || l.targetId || '—' }}
+            </span>
+            <span class="num td-ip">{{ l.ip || '—' }}</span>
+          </div>
+          </template>
         </div>
+        <footer v-if="total > pageSize" class="pager">
+          <button class="btn btn--sm" :disabled="page <= 1 || loading" @click="goPage(page - 1)">上一页</button>
+          <span class="pager-info num">{{ page }} / {{ pageCount }}</span>
+          <button class="btn btn--sm" :disabled="page >= pageCount || loading" @click="goPage(page + 1)">下一页</button>
+        </footer>
       </section>
 
       <aside class="side">
@@ -116,45 +267,39 @@ function restore(name) {
             <span class="panel-note">{{ archivedProjects.length }}</span>
           </header>
           <div class="panel-body panel-body--flush">
-            <div v-for="p in archivedProjects" :key="p.name" class="arc">
+            <div v-for="p in archivedProjects" :key="p.id" class="arc">
               <div class="arc-top">
                 <Icon name="archive" :size="14" class="arc-ico" />
                 <span class="arc-name">{{ p.name }}</span>
                 <StatusPill status="closed" label="只读" />
               </div>
               <div class="arc-meta">
-                <span>负责人 {{ p.owner }}</span>
+                <span>{{ p.memberCount }} 位成员</span>
                 <i class="sep" />
-                <span>{{ p.items }} 个事项</span>
+                <span>{{ p.itemCount }} 个事项</span>
                 <i class="sep" />
-                <span class="num">归档于 {{ p.archivedAt }}</span>
+                <span class="num">更新于 {{ formatAt(p.updatedAt) }}</span>
               </div>
-              <div class="arc-acts">
-                <button class="btn btn--sm">查看</button>
-                <button class="btn btn--sm btn--ghost" @click="restore(p.name)">申请恢复</button>
-              </div>
+            </div>
+            <div v-if="!archivedProjects.length" class="state-panel state-panel--sm">
+              暂无已归档项目
             </div>
           </div>
         </section>
 
         <section class="panel">
           <header class="panel-head">
-            <h3 class="panel-title">归档规则</h3>
+            <h3 class="panel-title">审计规则</h3>
           </header>
           <div class="panel-body">
             <ul class="rules">
+              <li>审计记录只追加：数据库触发器拒绝更新与删除，任何写操作都会留痕。</li>
+              <li>仅项目负责人可查看本项目审计；未指定项目时汇总本人负责的全部项目。</li>
               <li>归档后项目转为只读：可查看、可搜索，不能新增或修改事项。</li>
-              <li>进行中的事项必须先关闭或转移，才能归档。</li>
               <li>归档不会删除讨论、资料与审计日志，历史关系图保持可查。</li>
-              <li>需要继续推进时，由负责人申请恢复，恢复后计划时间需重新核对。</li>
             </ul>
           </div>
         </section>
-
-        <div v-if="restored" class="ok">
-          <Icon name="check" :size="13" />
-          已提交恢复申请：{{ restored }}
-        </div>
       </aside>
     </div>
   </div>
@@ -212,6 +357,7 @@ function restore(name) {
   align-items: center;
   gap: 9px;
   flex: 0 0 auto;
+  flex-wrap: wrap;
 }
 
 .sel {
@@ -227,28 +373,39 @@ function restore(name) {
   color: var(--txt-2);
 }
 
+.sel--select {
+  padding: 0 8px;
+  min-width: 140px;
+}
+
 .sel:hover {
   border-color: var(--line-2);
   color: var(--txt);
 }
 
-.f-search {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.f-input {
   height: 32px;
-  padding: 0 11px;
-  width: 260px;
+  padding: 0 10px;
   border-radius: var(--r-md);
   border: 1px solid var(--line);
-  background: var(--bg-sunken);
-  color: var(--txt-3);
-}
-
-.f-input {
-  flex: 1 1 auto;
+  background: var(--bg-card);
   font-size: 11.5px;
   color: var(--txt);
+}
+
+.f-actor {
+  width: 170px;
+  background: var(--bg-sunken);
+}
+
+.f-date {
+  width: 140px;
+  color: var(--txt-2);
+}
+
+.f-dash {
+  font-size: 11px;
+  color: var(--txt-3);
 }
 
 .f-note {
@@ -274,7 +431,7 @@ function restore(name) {
 
 .tr {
   display: grid;
-  grid-template-columns: 100px 118px 100px minmax(0, 1fr) 106px;
+  grid-template-columns: 148px 130px 96px minmax(0, 1fr) 110px;
   align-items: center;
   gap: 12px;
   padding: 11px 18px;
@@ -329,6 +486,42 @@ function restore(name) {
   color: var(--txt-3);
 }
 
+.state-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 34px 24px;
+  font-size: 12.5px;
+  color: var(--txt-3);
+  text-align: center;
+}
+
+.state-panel--error {
+  color: var(--st-block-fg);
+}
+
+.state-panel--sm {
+  padding: 20px 16px;
+  font-size: 11.5px;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-sunken);
+  flex: 0 0 auto;
+}
+
+.pager-info {
+  font-size: 11px;
+  color: var(--txt-3);
+}
+
 .side {
   display: flex;
   flex-direction: column;
@@ -371,12 +564,7 @@ function restore(name) {
   margin-top: 8px;
   font-size: 10.5px;
   color: var(--txt-3);
-}
-
-.arc-acts {
-  display: flex;
-  gap: 7px;
-  margin-top: 11px;
+  flex-wrap: wrap;
 }
 
 .rules {
@@ -403,14 +591,8 @@ function restore(name) {
   flex: 0 0 auto;
 }
 
-.ok {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 10px 14px;
-  border-radius: var(--r-md);
-  background: var(--st-done-bg);
-  color: var(--st-done-fg);
-  font-size: 11.5px;
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>

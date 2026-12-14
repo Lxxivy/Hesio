@@ -1,46 +1,206 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, reactive, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import PanelBox from '@/components/PanelBox.vue'
-import { items, feed, milestones, stageWindow } from '@/mock/data'
+import { useAuth } from '@/composables/useAuth'
+import { auditApi, contributionsApi, itemsApi, projectsApi } from '@/api'
 
-const tab = ref('todo')
-const me = '陈晓豪'
+/**
+ * 个人工作台（live）：全部数据来自 /api。
+ * - 列表范围：当前用户负责的事项（ownerId=me）+ 我作为验收人的待验收事项 + 我的待确认贡献。
+ * - 筛选：项目、类型写进 URL query；页签与页码同样在 query 里，刷新可复现。
+ * - 侧栏：项目审计动态（owner 才能查看）与里程碑（items.type = milestone）。
+ */
+const PAGE_SIZE = 5
+const TABS = ['todo', 'confirm', 'review', 'block']
 
-/* 只统计与我有关的：我是负责人或协作者 */
-const mine = computed(() =>
-  items.filter((i) => i.projectId === 'hesio' && (i.owner === me || i.collaborators.includes(me))),
+const route = useRoute()
+const router = useRouter()
+const auth = useAuth()
+
+const me = computed(() => auth.user.value)
+
+const state = reactive({
+  loading: true,
+  error: '',
+  projects: [],
+  myItems: [],
+  reviewItems: [],
+  confirmRows: [],
+  milestones: [],
+  feed: [],
+  feedError: '',
+  feedProjectName: '',
+})
+
+const tab = computed(() =>
+  TABS.includes(route.query.tab) ? route.query.tab : 'todo',
+)
+const projectFilter = computed(() =>
+  typeof route.query.project === 'string' ? route.query.project : '',
+)
+const typeFilter = computed(() =>
+  ['task', 'decision'].includes(route.query.type) ? route.query.type : '',
+)
+const page = computed(() => {
+  const value = Number(route.query.page)
+  return Number.isFinite(value) && value >= 1 ? Math.floor(value) : 1
+})
+
+const TYPE_LABEL = { task: '任务', decision: '决策', milestone: '里程碑' }
+const TONE = {
+  pending: { label: '待确认', status: 'review' },
+  disputed: { label: '有异议', status: 'block' },
+}
+const AUDIT_LABEL = {
+  create: '创建了',
+  update: '更新了',
+  accept: '验收通过',
+  reject: '驳回',
+  approve: '批准',
+  block: '登记阻塞',
+  archive: '归档',
+  login: '登录',
+  logout: '登出',
+}
+
+function setQuery(patch) {
+  const next = { ...route.query }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null || value === undefined || value === '' || value === false) {
+      delete next[key]
+    } else {
+      next[key] = String(value)
+    }
+  }
+  router.replace({ path: route.path, query: next })
+}
+
+async function fetchAllItems(query) {
+  const collected = []
+  let current = 1
+  let total = Infinity
+  while (collected.length < total && current <= 20) {
+    const data = await itemsApi.listItems({ ...query, page: current, pageSize: 100 })
+    const batch = Array.isArray(data?.items) ? data.items : []
+    total = Number(data?.total ?? batch.length)
+    collected.push(...batch)
+    if (!batch.length) break
+    current += 1
+  }
+  return collected
+}
+
+async function load() {
+  const user = me.value
+  if (!user) return
+  state.loading = true
+  state.error = ''
+  state.feedError = ''
+  try {
+    const projectData = await projectsApi.listProjects()
+    const projects = Array.isArray(projectData?.items) ? projectData.items : []
+    state.projects = projects
+    if (projectFilter.value && !projects.some((p) => p.id === projectFilter.value)) {
+      throw new Error('项目不存在，或你不在该项目中')
+    }
+    const scopeProjects = projectFilter.value
+      ? projects.filter((p) => p.id === projectFilter.value)
+      : projects
+
+    const myQuery = { ownerId: user.id }
+    if (projectFilter.value) myQuery.project = projectFilter.value
+    if (typeFilter.value) myQuery.type = typeFilter.value
+
+    const [myItems, reviewGroups, confirmGroups, milestoneGroups] = await Promise.all([
+      fetchAllItems(myQuery),
+      Promise.all(
+        scopeProjects.map((project) =>
+          fetchAllItems({ project: project.id, status: 'review' }),
+        ),
+      ),
+      Promise.all(
+        scopeProjects.map((project) =>
+          contributionsApi.listContributions({ project: project.id, member: user.id }),
+        ),
+      ),
+      Promise.all(
+        scopeProjects.map((project) =>
+          fetchAllItems({ project: project.id, type: 'milestone' }),
+        ),
+      ),
+    ])
+
+    state.myItems = myItems
+    state.reviewItems = reviewGroups
+      .flat()
+      .filter((item) => item?.reviewer?.id === user.id)
+    state.confirmRows = confirmGroups
+      .flatMap((group) => (Array.isArray(group?.items) ? group.items : []))
+      .filter((row) => row.status !== 'confirmed')
+    state.milestones = milestoneGroups
+      .flat()
+      .sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')))
+
+    const feedProject =
+      scopeProjects.find((p) => p.role === 'owner') || scopeProjects[0] || null
+    state.feed = []
+    state.feedProjectName = feedProject?.name || ''
+    if (feedProject) {
+      try {
+        const audit = await auditApi.listAuditLogs({
+          project: feedProject.id,
+          pageSize: 6,
+        })
+        state.feed = Array.isArray(audit?.items) ? audit.items : []
+      } catch (error) {
+        state.feedError =
+          error?.status === 403
+            ? '仅项目 owner 可查看审计动态'
+            : error?.message || '动态加载失败'
+      }
+    }
+  } catch (error) {
+    state.error = error?.message || '工作台加载失败'
+    state.myItems = []
+    state.reviewItems = []
+    state.confirmRows = []
+    state.milestones = []
+    state.feed = []
+  } finally {
+    state.loading = false
+  }
+}
+
+watch(
+  () => [me.value?.id || '', projectFilter.value, typeFilter.value],
+  () => {
+    if (me.value) load()
+  },
+  { immediate: true },
+)
+
+const myOpen = computed(() =>
+  state.myItems.filter((item) => item.type !== 'milestone' && item.status !== 'done'),
+)
+const blockedItems = computed(() =>
+  state.myItems.filter((item) => item.type !== 'milestone' && item.blocked),
+)
+const reviewItems = computed(() =>
+  typeFilter.value
+    ? state.reviewItems.filter((item) => item.type === typeFilter.value)
+    : state.reviewItems,
 )
 
 const lists = computed(() => ({
-  todo: mine.value.filter((i) => i.status !== 'done'),
-  confirm: mine.value.filter((i) => i.contributions.some((c) => !c.confirmed)),
-  review: mine.value.filter((i) => i.status === 'review'),
-  block: mine.value.filter((i) => i.blocked),
+  todo: myOpen.value,
+  confirm: state.confirmRows,
+  review: reviewItems.value,
+  block: blockedItems.value,
 }))
-
-const stats = computed(() => {
-  const l = lists.value
-  return [
-    { key: 'todo', label: '待我推进', value: l.todo.length, note: `验收中 ${l.review.length} 件` },
-    { key: 'confirm', label: '待我确认', value: l.confirm.length, note: '贡献记录' },
-    { key: 'review', label: '待我验收', value: l.review.length, note: '等验收人给出结论' },
-    { key: 'block', label: '我被阻塞', value: l.block.length, note: '等待他人补字段', alert: true },
-  ]
-})
-
-const rows = computed(() => {
-  const l = lists.value[tab.value] || []
-  if (tab.value === 'confirm') {
-    return l.map((i) => {
-      const pending = i.contributions.filter((c) => !c.confirmed).length
-      return { ...i, note: `${pending} 条贡献待确认` }
-    })
-  }
-  return l
-})
 
 const tabs = computed(() => [
   { key: 'todo', label: '我的待办', count: lists.value.todo.length },
@@ -49,15 +209,173 @@ const tabs = computed(() => [
   { key: 'block', label: '被阻塞', count: lists.value.block.length },
 ])
 
-const msProgress = computed(() => {
-  const m = milestones[2]
-  return Math.round(((stageWindow.today - 0) / m.day) * 100)
+const stats = computed(() => [
+  {
+    key: 'todo',
+    label: '待我推进',
+    value: lists.value.todo.length,
+    note: `验收中 ${reviewItems.value.length} 件`,
+  },
+  {
+    key: 'confirm',
+    label: '待我确认',
+    value: state.confirmRows.length,
+    note: '贡献记录',
+  },
+  {
+    key: 'review',
+    label: '待我验收',
+    value: reviewItems.value.length,
+    note: '由我给出结论',
+  },
+  {
+    key: 'block',
+    label: '我被阻塞',
+    value: blockedItems.value.length,
+    note: '等待他人补字段',
+    alert: true,
+  },
+])
+
+const activeRows = computed(() => lists.value[tab.value] || [])
+const totalRows = computed(() => activeRows.value.length)
+const pageCount = computed(() => Math.max(1, Math.ceil(totalRows.value / PAGE_SIZE)))
+const pagedRows = computed(() => {
+  const start = (page.value - 1) * PAGE_SIZE
+  return activeRows.value.slice(start, start + PAGE_SIZE)
+})
+const rangeLabel = computed(() => {
+  if (!totalRows.value) return '0 条'
+  const start = (page.value - 1) * PAGE_SIZE + 1
+  return `${start}–${Math.min(start + PAGE_SIZE - 1, totalRows.value)} / ${totalRows.value}`
 })
 
-const today = '2026 年 11 月 18 日 · 周三'
+watch([pageCount, page], ([count, current]) => {
+  if (current > count) setQuery({ page: count === 1 ? null : count })
+})
 
-function typeTone(t) {
-  return t === '问题' ? 'is-issue' : t === '决策' ? 'is-dec' : ''
+const projectsById = computed(() =>
+  Object.fromEntries(state.projects.map((project) => [project.id, project])),
+)
+
+function projectName(id) {
+  return projectsById.value[id]?.name || id
+}
+
+function typeLabel(item) {
+  if (item?.tags?.includes('issue')) return '问题'
+  return TYPE_LABEL[item?.type] || item?.type || ''
+}
+
+function typeTone(item) {
+  const label = typeLabel(item)
+  return label === '问题' ? 'is-issue' : label === '决策' ? 'is-dec' : ''
+}
+
+function fmtDate(value) {
+  const text = typeof value === 'string' ? value.slice(0, 10) : ''
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  return match ? `${match[2]}-${match[3]}` : '未排期'
+}
+
+function fmtTime(value) {
+  const date = value ? new Date(value) : null
+  if (!date || Number.isNaN(date.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function todayLabel() {
+  const now = new Date()
+  const weekday = ['日', '一', '二', '三', '四', '五', '六'][now.getDay()]
+  return `${now.getFullYear()} 年 ${now.getMonth() + 1} 月 ${now.getDate()} 日 · 周${weekday}`
+}
+
+function activeTabLabel() {
+  return tabs.value.find((entry) => entry.key === tab.value)?.label || '我的待办'
+}
+
+const emptyState = computed(() => {
+  switch (tab.value) {
+    case 'confirm':
+      return {
+        text: '没有待你确认的贡献记录',
+        hint: '成员提交贡献后，会在这里等待你确认。',
+        link: { to: '/contribution', label: '打开贡献确认' },
+      }
+    case 'review':
+      return {
+        text: '没有待你验收的事项',
+        hint: '事项进入「待验收」且你是验收人时，会出现在这里。',
+        link: null,
+      }
+    case 'block':
+      return {
+        text: '没有阻塞中的事项',
+        hint: '事项被登记阻塞后，会在这里提醒你跟进。',
+        link: null,
+      }
+    default:
+      return {
+        text: '没有待你推进的事项',
+        hint: '从讨论转化一条事项，或直接在看板创建。',
+        link: null,
+      }
+  }
+})
+
+const scopeName = computed(
+  () => projectsById.value[projectFilter.value]?.name || '全部项目',
+)
+const canWrite = computed(() => {
+  const scope = projectFilter.value
+    ? state.projects.find((project) => project.id === projectFilter.value)
+    : null
+  return scope
+    ? scope.role !== 'viewer'
+    : state.projects.some((project) => project.role !== 'viewer')
+})
+const createTarget = computed(() => {
+  const target =
+    projectFilter.value ||
+    state.projects.find((project) => project.role !== 'viewer')?.id ||
+    state.projects[0]?.id
+  return target ? `/project/${target}/board?new=1` : '/index'
+})
+
+const milestoneDone = computed(
+  () => state.milestones.filter((item) => item.status === 'done').length,
+)
+const upcomingMilestones = computed(() =>
+  state.milestones.filter((item) => item.status !== 'done').slice(0, 3),
+)
+const milestoneProgress = computed(() =>
+  state.milestones.length
+    ? Math.round((milestoneDone.value / state.milestones.length) * 100)
+    : 0,
+)
+
+function daysUntil(value) {
+  const text = typeof value === 'string' ? value.slice(0, 10) : ''
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!match) return null
+  const target = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  return Math.round((target - today) / 86400000)
+}
+
+function milestoneNote(item) {
+  const days = daysUntil(item.dueDate)
+  if (days === null) return '未排期'
+  if (days === 0) return '今天到期'
+  return days > 0 ? `剩余 ${days} 天` : `已逾期 ${Math.abs(days)} 天`
+}
+
+function feedLink(entry) {
+  if (entry?.targetType === 'item' && entry.targetId) return `/item/${entry.targetId}`
+  if (entry?.targetType === 'change_request' && entry.targetId) return '/changes'
+  return ''
 }
 </script>
 
@@ -65,29 +383,43 @@ function typeTone(t) {
   <div class="page">
     <div class="page-head">
       <div>
-        <p class="kicker">{{ today }}</p>
+        <p class="kicker">{{ todayLabel() }}</p>
         <h1 class="page-title">工作台</h1>
-        <p class="page-sub">{{ lists.todo.length }} 件待你推进 · {{ lists.block.length }} 件阻塞</p>
+        <p class="page-sub">
+          {{ state.loading ? '正在同步…' : `${lists.todo.length} 件待你推进 · ${lists.block.length} 件阻塞` }}
+        </p>
       </div>
       <div class="page-actions">
-        <button class="btn">
-          <Icon name="filter" :size="14" />
-          筛选
-        </button>
-        <button class="btn btn--primary">
+        <router-link v-if="canWrite" to="/discussions" class="btn">
+          <Icon name="chat" :size="14" />
+          从讨论转化
+        </router-link>
+        <router-link v-if="canWrite" :to="createTarget" class="btn btn--primary">
           <Icon name="plus" :size="14" />
           新建事项
-        </button>
+        </router-link>
       </div>
     </div>
 
-    <!-- 四个数字：一块表面、四段，不是四张卡 -->
+    <div v-if="state.error" class="note note--warn err-bar">
+      <Icon name="alert" :size="14" />
+      <span>{{ state.error }}</span>
+      <button class="btn btn--sm err-retry" @click="load">重试</button>
+    </div>
+
     <div class="metrics">
-      <div v-for="s in stats" :key="s.key" class="metric" :class="{ 'is-alert': s.alert }">
+      <button
+        v-for="s in stats"
+        :key="s.key"
+        type="button"
+        class="metric"
+        :class="{ 'is-alert': s.alert, 'is-active': tab === s.key }"
+        @click="setQuery({ tab: s.key, page: null })"
+      >
         <span class="metric-k">{{ s.label }}</span>
-        <span class="metric-v num">{{ s.value }}</span>
+        <span class="metric-v num">{{ state.loading ? '—' : s.value }}</span>
         <span class="metric-n">{{ s.note }}</span>
-      </div>
+      </button>
     </div>
 
     <div class="cols">
@@ -99,99 +431,220 @@ function typeTone(t) {
               :key="t.key"
               class="tab"
               :class="{ 'is-active': tab === t.key }"
-              @click="tab = t.key"
+              @click="setQuery({ tab: t.key, page: null })"
             >
               {{ t.label }}
-              <i class="tab-count num">{{ t.count }}</i>
+              <i class="tab-count num">{{ state.loading ? '—' : t.count }}</i>
             </button>
           </div>
-          <span class="list-sort">
-            <Icon name="sort" :size="13" />
-            截止时间
-          </span>
+          <div class="list-filters">
+            <select
+              class="select"
+              :value="projectFilter"
+              aria-label="按项目筛选"
+              @change="setQuery({ project: $event.target.value || null, page: null })"
+            >
+              <option value="">全部项目</option>
+              <option v-for="p in state.projects" :key="p.id" :value="p.id">
+                {{ p.name }}
+              </option>
+            </select>
+            <select
+              class="select"
+              :value="typeFilter"
+              aria-label="按类型筛选"
+              @change="setQuery({ type: $event.target.value || null, page: null })"
+            >
+              <option value="">全部类型</option>
+              <option value="task">任务</option>
+              <option value="decision">决策</option>
+            </select>
+          </div>
         </div>
 
         <div class="rows scroll-y">
-          <router-link
-            v-for="it in rows"
-            :key="it.id"
-            :to="`/item/${it.id}`"
-            class="wrow"
-            :class="{ 'is-blocked': it.blocked }"
-          >
-            <span class="wrow-code num">{{ it.code }}</span>
-            <div class="wrow-main">
-              <div class="wrow-title">{{ it.title }}</div>
-              <div class="wrow-meta">
-                <span>{{ it.projectId === 'hesio' ? 'Hesio v1.0 内测' : '校园招聘 2026' }}</span>
-                <span class="dot">·</span>
-                <span>{{ it.stage }}</span>
-                <span class="dot">·</span>
-                <span class="num">截止 {{ it.due }}</span>
-                <template v-if="it.blocked">
-                  <span class="dot">·</span>
-                  <span class="cl-block">已阻塞</span>
-                </template>
-                <template v-else-if="it.note">
-                  <span class="dot">·</span>
-                  <span>{{ it.note }}</span>
-                </template>
+          <template v-if="state.loading">
+            <div v-for="i in 6" :key="i" class="sk-row">
+              <span class="sk" style="width: 58px; height: 10px" />
+              <div class="sk-row-main">
+                <span class="sk" style="width: 46%; height: 11px" />
+                <span class="sk" style="width: 30%; height: 9px" />
               </div>
+              <span class="sk" style="width: 46px; height: 18px" />
             </div>
-            <div class="wrow-right">
-              <span class="wrow-type" :class="typeTone(it.type)">{{ it.type }}</span>
-              <div class="avatars">
-                <PersonAvatar :name="it.owner" :size="22" />
-                <PersonAvatar v-for="c in it.collaborators.slice(0, 2)" :key="c" :name="c" :size="22" />
-              </div>
-              <StatusPill :status="it.status" />
-            </div>
-          </router-link>
+          </template>
 
-          <div v-if="!rows.length" class="empty">这个分组暂时没有需要你处理的事项</div>
+          <template v-else>
+            <template v-if="tab === 'confirm'">
+              <router-link
+                v-for="row in pagedRows"
+                :key="row.id"
+                :to="row.items?.[0]?.itemId ? `/item/${row.items[0].itemId}` : '/contribution'"
+                class="wrow"
+              >
+                <span class="wrow-code num">{{ row.items?.[0]?.itemId || row.id }}</span>
+                <div class="wrow-main">
+                  <div class="wrow-title">{{ row.items?.[0]?.title || '贡献记录' }}</div>
+                  <div class="wrow-meta">
+                    <span>{{ projectName(row.projectId) }}</span>
+                    <span class="dot">·</span>
+                    <span>{{ (row.types || []).join('、') || '贡献' }}</span>
+                    <template v-if="row.evidence?.[0]?.count">
+                      <span class="dot">·</span>
+                      <span class="num">{{ row.evidence[0].count }} 次</span>
+                    </template>
+                    <template v-if="row.note">
+                      <span class="dot">·</span>
+                      <span>{{ row.note }}</span>
+                    </template>
+                  </div>
+                </div>
+                <div class="wrow-right">
+                  <span class="wrow-type">{{ row.member?.name || '—' }}</span>
+                  <StatusPill
+                    :status="TONE[row.status]?.status || 'review'"
+                    :label="TONE[row.status]?.label || row.status"
+                  />
+                </div>
+              </router-link>
+            </template>
+
+            <template v-else>
+              <router-link
+                v-for="it in pagedRows"
+                :key="it.id"
+                :to="`/item/${it.id}`"
+                class="wrow"
+                :class="{ 'is-blocked': it.blocked }"
+              >
+                <span class="wrow-code num">{{ it.code }}</span>
+                <div class="wrow-main">
+                  <div class="wrow-title">{{ it.title }}</div>
+                  <div class="wrow-meta">
+                    <span>{{ projectName(it.projectId) }}</span>
+                    <span class="dot">·</span>
+                    <span>{{ it.stage?.name || '未分阶段' }}</span>
+                    <span class="dot">·</span>
+                    <span class="num">截止 {{ fmtDate(it.dueDate) }}</span>
+                    <template v-if="it.blocked">
+                      <span class="dot">·</span>
+                      <span class="cl-block">{{ it.blockReason || '已阻塞' }}</span>
+                    </template>
+                  </div>
+                </div>
+                <div class="wrow-right">
+                  <span class="wrow-type" :class="typeTone(it)">{{ typeLabel(it) }}</span>
+                  <div class="avatars">
+                    <PersonAvatar v-if="it.owner" :name="it.owner.name" :size="22" />
+                  </div>
+                  <StatusPill :status="it.status" />
+                </div>
+              </router-link>
+            </template>
+
+            <div v-if="!totalRows" class="empty">
+              <span>{{ emptyState.text }}</span>
+              <span>{{ emptyState.hint }}</span>
+              <div class="empty-actions">
+                <router-link v-if="emptyState.link" :to="emptyState.link.to" class="btn btn--sm">
+                  {{ emptyState.link.label }}
+                </router-link>
+                <router-link v-if="canWrite" to="/discussions" class="btn btn--sm">
+                  从讨论转化
+                </router-link>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div v-if="!state.loading && totalRows > PAGE_SIZE" class="pager">
+          <span>第 {{ page }} / {{ pageCount }} 页 · {{ rangeLabel }}</span>
+          <div class="pager-btns">
+            <button
+              class="btn btn--sm btn--ghost"
+              :disabled="page <= 1"
+              @click="setQuery({ page: page - 1 <= 1 ? null : page - 1 })"
+            >
+              上一页
+            </button>
+            <button
+              class="btn btn--sm btn--ghost"
+              :disabled="page >= pageCount"
+              @click="setQuery({ page: page + 1 })"
+            >
+              下一页
+            </button>
+          </div>
         </div>
       </PanelBox>
 
       <div class="side">
-        <PanelBox title="项目动态" note="近 24 小时">
+        <PanelBox title="项目动态" :note="state.feedProjectName">
           <template #action>
-            <button class="mini-link">全部</button>
+            <button class="mini-link" @click="load">刷新</button>
           </template>
-          <ul class="feed">
-            <li v-for="(f, i) in feed" :key="i">
-              <PersonAvatar :name="f.by" :size="22" />
+
+          <div v-if="state.loading" class="feed-skeleton">
+            <div v-for="i in 3" :key="i" class="sk-feed">
+              <span class="sk" style="width: 22px; height: 22px; border-radius: 50%" />
+              <div class="sk-row-main">
+                <span class="sk" style="width: 74%; height: 10px" />
+                <span class="sk" style="width: 42%; height: 9px" />
+              </div>
+            </div>
+          </div>
+          <div v-else-if="state.feedError" class="feed-note">{{ state.feedError }}</div>
+          <ul v-else-if="state.feed.length" class="feed">
+            <li v-for="f in state.feed" :key="f.id">
+              <PersonAvatar :name="f.actor?.name || '系统'" :size="22" />
               <div class="feed-txt">
-                <p><b>{{ f.by }}</b> {{ f.action }}</p>
-                <span>{{ f.detail }}</span>
+                <p>
+                  <component
+                    :is="feedLink(f) ? 'router-link' : 'span'"
+                    :to="feedLink(f) || undefined"
+                    class="feed-link"
+                  >
+                    <b>{{ f.actor?.name || '系统' }}</b> {{ AUDIT_LABEL[f.action] || f.action }}
+                    {{ f.targetLabel || '' }}
+                  </component>
+                </p>
+                <span class="num">{{ fmtTime(f.createdAt) }}</span>
               </div>
             </li>
           </ul>
+          <div v-else class="feed-note">暂无动态记录</div>
         </PanelBox>
 
-        <PanelBox title="临近里程碑" :note="`第 ${stageWindow.today} / ${stageWindow.days} 天`">
-          <div class="ms-top">
-            <span class="ms-id num">M-03</span>
-            <span class="ms-name">内测发布</span>
+        <PanelBox title="里程碑" :note="scopeName">
+          <div v-if="state.loading" class="feed-skeleton">
+            <span class="sk" style="width: 60%; height: 11px" />
+            <span class="sk" style="width: 38%; height: 10px; margin-top: 8px" />
           </div>
-          <div class="ms-date">
-            <span class="num">11-30</span>
-            <span class="dot">·</span>
-            <span>剩余 12 天</span>
-          </div>
-          <div class="bar ms-bar"><i :style="{ width: msProgress + '%' }" /></div>
-          <div class="ms-foot">
-            <span class="num">4 / 6</span>
-            <span>项前置已完成</span>
-            <span class="ms-risk">1 项阻塞</span>
-          </div>
-          <div class="ms-list">
-            <div v-for="m in milestones.slice(0, 2)" :key="m.id" class="ms-item">
-              <i class="ms-dot" :class="{ 'is-done': m.reached }" />
-              <span class="num">{{ m.id }}</span>
-              <span>{{ m.name }}</span>
-              <span class="muted-3">{{ m.reached ? '已达成' : '未开始' }}</span>
+          <template v-else-if="state.milestones.length">
+            <div v-if="upcomingMilestones.length" class="ms-top">
+              <span class="ms-id num">{{ upcomingMilestones[0].code }}</span>
+              <span class="ms-name">{{ upcomingMilestones[0].title }}</span>
             </div>
-          </div>
+            <div v-if="upcomingMilestones.length" class="ms-date">
+              <span class="num">{{ fmtDate(upcomingMilestones[0].dueDate) }}</span>
+              <span class="dot">·</span>
+              <span>{{ milestoneNote(upcomingMilestones[0]) }}</span>
+            </div>
+            <div class="bar ms-bar"><i :style="{ width: milestoneProgress + '%' }" /></div>
+            <div class="ms-foot">
+              <span class="num">{{ milestoneDone }} / {{ state.milestones.length }}</span>
+              <span>已完成里程碑</span>
+            </div>
+            <div class="ms-list">
+              <div v-for="m in upcomingMilestones" :key="m.id" class="ms-item">
+                <i class="ms-dot" :class="{ 'is-done': m.status === 'done' }" />
+                <span class="num">{{ m.code }}</span>
+                <span class="ms-item-title">{{ m.title }}</span>
+                <span class="muted-3">{{ milestoneNote(m) }}</span>
+              </div>
+            </div>
+          </template>
+          <div v-else class="feed-note">该项目还没有里程碑</div>
         </PanelBox>
       </div>
     </div>
@@ -206,6 +659,7 @@ function typeTone(t) {
   border-radius: var(--r-xl);
   background: var(--bg-card);
   flex: 0 0 auto;
+  overflow: hidden;
 }
 
 .metric {
@@ -214,10 +668,21 @@ function typeTone(t) {
   gap: 2px;
   padding: 16px 20px;
   border-right: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.metric:hover {
+  background: var(--bg-hover);
 }
 
 .metric:last-child {
   border-right: 0;
+}
+
+.metric.is-active {
+  background: var(--bg-card-2);
 }
 
 .metric-k {
@@ -240,6 +705,15 @@ function typeTone(t) {
   color: var(--st-block-fg);
 }
 
+.err-bar {
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.err-retry {
+  margin-left: auto;
+}
+
 .cols {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -256,6 +730,7 @@ function typeTone(t) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 20px;
   border-bottom: 1px solid var(--line);
   flex: 0 0 auto;
@@ -279,12 +754,26 @@ function typeTone(t) {
   color: var(--txt-3);
 }
 
-.list-sort {
+.list-filters {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  color: var(--txt-2);
   font-size: 11.5px;
-  color: var(--txt-3);
+}
+
+.select:hover {
+  border-color: var(--line-2);
+  color: var(--txt);
 }
 
 .rows {
@@ -310,13 +799,12 @@ function typeTone(t) {
   background: var(--bg-hover);
 }
 
-/* 唯一的响：被阻塞的那一行，行首一条发丝线 */
 .wrow.is-blocked {
   border-left-color: var(--st-block-fg);
 }
 
 .wrow-code {
-  width: 62px;
+  width: 68px;
   flex: 0 0 auto;
   font-size: 11px;
   color: var(--txt-3);
@@ -374,6 +862,34 @@ function typeTone(t) {
   color: var(--type-dec);
 }
 
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--txt-3);
+  flex: 0 0 auto;
+}
+
+.pager-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.pager button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.empty-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .side {
   display: flex;
   flex-direction: column;
@@ -408,6 +924,14 @@ function typeTone(t) {
   line-height: 1.5;
 }
 
+.feed-link {
+  transition: color var(--dur-fast) var(--ease);
+}
+
+a.feed-link:hover {
+  color: var(--brand);
+}
+
 .feed-txt b {
   font-weight: 500;
 }
@@ -417,6 +941,24 @@ function typeTone(t) {
   margin-top: 2px;
   font-size: 11.5px;
   color: var(--txt-3);
+}
+
+.feed-note {
+  padding: 8px 0;
+  font-size: 12px;
+  color: var(--txt-3);
+}
+
+.feed-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sk-feed {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
 }
 
 .ms-top {
@@ -460,11 +1002,6 @@ function typeTone(t) {
   color: var(--txt-3);
 }
 
-.ms-risk {
-  margin-left: auto;
-  color: var(--st-block-fg);
-}
-
 .ms-list {
   margin-top: 16px;
   padding-top: 12px;
@@ -482,9 +1019,16 @@ function typeTone(t) {
   color: var(--txt-2);
 }
 
+.ms-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ms-item .muted-3 {
   margin-left: auto;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .ms-dot {
@@ -498,5 +1042,42 @@ function typeTone(t) {
 .ms-dot.is-done {
   background: var(--st-done-fg);
   border-color: var(--st-done-fg);
+}
+
+.sk-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.sk-row-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sk {
+  display: inline-block;
+  border-radius: var(--r-xs);
+  background: linear-gradient(
+    90deg,
+    var(--bg-card-2) 25%,
+    var(--bg-hover) 37%,
+    var(--bg-card-2) 63%
+  );
+  background-size: 400% 100%;
+  animation: sk 1.4s ease infinite;
+}
+
+@keyframes sk {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
 }
 </style>

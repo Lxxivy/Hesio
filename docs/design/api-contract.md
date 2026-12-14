@@ -1,0 +1,608 @@
+# Hesio API 契约 v1.0
+
+> 状态：**t1 已实现**（服务端骨架 + 鉴权 + 项目/事项只读与创建 + 审计查询）。
+> 对齐：`docs/requirements`（需求 v0.7）、`docs/Hesio软件设计规格说明书v1.0.docx`（SDS v1.0）。
+> 服务端实现：`server/src/app.ts`，路由均挂在 `/api` 前缀下。
+> 共享类型：`server/src/types.ts`（唯一类型来源，只增不改）。
+
+---
+
+## 1. 通用约定
+
+| 项目 | 约定 |
+| --- | --- |
+| Base URL | 生产：`https://<host>/api`；本地：`http://127.0.0.1:3001/api` |
+| 编码 | UTF-8，请求/响应均为 `application/json` |
+| 时间 | ISO 8601 字符串；服务端统一输出 UTC（如 `2025-11-19T02:30:00.000Z`） |
+| 日期 | `YYYY-MM-DD`（如 `2025-12-01`） |
+| 字段命名 | camelCase |
+| 认证 | HttpOnly Cookie `hesio_session`，详见 §2 |
+| 同源 | 不启用 CORS。生产由 Nginx 同源反代 `/api`；本地开发由 Vite `server.proxy` 转发 |
+| 请求体上限 | 2 MB |
+
+### 1.1 成功响应
+
+- 单资源：直接返回对象（如 `ProjectDetail`、`ItemDto`）。
+- 集合：
+  - **分页集合**统一返回 `{ total, items, page, pageSize }`；
+  - **不分页的简单集合**返回 `{ items }`（如项目列表、阶段、成员）。
+- 创建成功：`201 Created` + 新资源对象。
+- 删除/登出成功：`204 No Content`，无响应体。
+
+### 1.2 错误响应
+
+所有错误统一为：
+
+```json
+{
+  "error": {
+    "code": "forbidden",
+    "message": "当前项目角色无权执行此操作"
+  }
+}
+```
+
+校验错误额外带 `details`：
+
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "请求参数不合法",
+    "details": [{ "path": "title", "message": "标题不能为空" }]
+  }
+}
+```
+
+### 1.3 错误码表
+
+| HTTP | code | 含义 | 典型 message |
+| --- | --- | --- | --- |
+| 400 | `validation_error` | 参数/查询串校验失败 | 请求参数不合法 |
+| 401 | `unauthorized` | 未登录、Session 过期或无效 | 请先登录 |
+| 401 | `invalid_credentials` | 登录用户名/密码错误 | 用户名或密码不正确 |
+| 403 | `forbidden` | 已登录但无项目权限 | 你不是该项目成员，无权访问 / 当前项目角色无权执行此操作 |
+| 404 | `not_found` | 资源或接口不存在 | 项目不存在 / 接口不存在 |
+| 409 | `conflict` | 唯一键冲突等并发冲突 | 事项编号冲突，请重试 |
+| 409 | `dependency_cycle` | 事项依赖形成环 | 依赖关系形成环，无法创建 |
+| 413 | `payload_too_large` | 请求体超过 2 MB | — |
+| 500 | `internal_error` | 未预期异常（不泄露堆栈） | 服务器内部错误 |
+
+### 1.4 分页约定
+
+- 查询参数：`page`（默认 `1`，≥1）、`pageSize`（默认 `20`，1–100）。
+- 响应：`{ "total": 42, "items": [...], "page": 1, "pageSize": 20 }`。
+- 排序由各端点定义；未定义时按业务稳定顺序（事项按 `position, createdAt`，审计按 `createdAt DESC`）。
+
+---
+
+## 2. 认证与权限
+
+### 2.1 Session 方案
+
+- 登录成功后服务端生成 **32 字节随机 opaque token**，通过 `Set-Cookie` 下发：
+  - 名称：`hesio_session`
+  - `HttpOnly`
+  - `SameSite=Lax`
+  - `Path=/`
+  - `Max-Age = SESSION_TTL_DAYS × 86400`（默认 7 天）
+  - `Secure`：由环境变量 `COOKIE_SECURE=true` 开启；生产 HTTPS 必须开启
+- 服务端只保存 token 的 SHA-256（`sessions.token_hash`），不落明文。
+- 登录时会删除该浏览器旧的 Session，防止 Session 固定。
+- 登出删除当前 Session 并清 Cookie（幂等：未登录调用也返回 204）。
+- 前端 `web/src/api/*` 必须使用 `fetch(..., { credentials: 'include' })`（或同源默认）。
+
+### 2.2 角色矩阵
+
+项目角色存于 `project_members.role`：
+
+| 能力 | owner | member | viewer |
+| --- | :-: | :-: | :-: |
+| 查看项目/阶段/成员/事项 | ✅ | ✅ | ✅ |
+| 创建事项（`POST .../items`） | ✅ | ✅ | ❌ 403 |
+| 查看审计日志（`GET .../audit-logs`） | ✅ | ❌ 403 | ❌ 403 |
+| 后续：编辑事项、讨论、变更、贡献确认 | ✅ | ✅（按契约） | ❌ |
+
+规则：
+
+- 未登录访问受保护端点 → `401 unauthorized`，**优先于**项目权限判断。
+- 已登录但非项目成员 → `403 forbidden`（“你不是该项目成员，无权访问”）。
+- 是成员但角色不足 → `403 forbidden`（“当前项目角色无权执行此操作”）。
+- 管理员不跨项目：除 `GET /projects` 外，所有项目端点都要求项目成员身份。
+
+---
+
+## 3. 端点清单（v1.0，已实现）
+
+| # | 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- | --- |
+| 1 | GET | `/api/health` | 公开 | 健康检查 |
+| 2 | POST | `/api/auth/login` | 公开 | 登录 |
+| 3 | POST | `/api/auth/logout` | 公开（幂等） | 登出 |
+| 4 | GET | `/api/auth/me` | 登录 | 当前用户 |
+| 5 | GET | `/api/projects` | 登录 | 我参与的项目 |
+| 6 | GET | `/api/projects/:projectId` | 项目成员 | 项目详情（含阶段/成员） |
+| 7 | GET | `/api/projects/:projectId/stages` | 项目成员 | 阶段列表 |
+| 8 | GET | `/api/projects/:projectId/members` | 项目成员 | 成员列表 |
+| 9 | GET | `/api/projects/:projectId/items` | 项目成员 | 事项分页/筛选 |
+| 10 | POST | `/api/projects/:projectId/items` | owner/member | 创建事项 |
+| 11 | GET | `/api/projects/:projectId/audit-logs` | owner | 审计日志分页 |
+
+---
+
+## 4. 端点详情
+
+### 4.1 GET /api/health
+
+公开。用于部署探活，不查库。
+
+**200**
+
+```json
+{ "ok": true, "version": "1.0.0" }
+```
+
+### 4.2 POST /api/auth/login
+
+公开。`username` 字段可传用户名或邮箱（大小写不敏感）；仅 `users.type='human'` 可登录。
+
+**请求**
+
+```json
+{ "username": "chen", "password": "demo1234" }
+```
+
+**200**
+
+```json
+{
+  "user": {
+    "id": "u-chen",
+    "name": "陈晓豪",
+    "shortName": "陈",
+    "username": "chen",
+    "email": "chen.xh@hesio.team",
+    "type": "human",
+    "title": "项目负责人",
+    "avatarColor": "#4F46E5",
+    "createdAt": "2025-11-01T01:00:00.000Z"
+  }
+}
+```
+
+响应头：
+
+```http
+Set-Cookie: hesio_session=<opaque-token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800
+```
+
+**401**
+
+```json
+{ "error": { "code": "invalid_credentials", "message": "用户名或密码不正确" } }
+```
+
+演示账号（`seed`）：`chen` / `li` / `zhou` / `lin` / `wang` / `zhao`，密码统一 `demo1234`。
+`zhao` 为 viewer（只读演示）。
+
+### 4.3 POST /api/auth/logout
+
+公开、幂等。有有效 Session 时写 `logout` 审计并删除该 Session；无论是否登录都清 Cookie 并返回 **204**。
+
+### 4.4 GET /api/auth/me
+
+需要登录。
+
+**200**
+
+```json
+{
+  "user": {
+    "id": "u-chen",
+    "name": "陈晓豪",
+    "shortName": "陈",
+    "username": "chen",
+    "email": "chen.xh@hesio.team",
+    "type": "human",
+    "title": "项目负责人",
+    "avatarColor": "#4F46E5",
+    "createdAt": "2025-11-01T01:00:00.000Z"
+  }
+}
+```
+
+**401**
+
+```json
+{ "error": { "code": "unauthorized", "message": "请先登录" } }
+```
+
+### 4.5 GET /api/projects
+
+登录后可访问，返回当前用户参与的全部项目（按创建时间）。
+
+**200**
+
+```json
+{
+  "items": [
+    {
+      "id": "hesio",
+      "key": "HES",
+      "name": "Hesio 团队协作平台",
+      "goal": "打造一个真正能落地的团队协作平台",
+      "color": "var(--c-primary)",
+      "status": "active",
+      "role": "owner",
+      "currentStage": {
+        "id": "hesio:development",
+        "key": "development",
+        "name": "开发",
+        "order": 2,
+        "startDate": "2025-11-20",
+        "endDate": "2025-11-26"
+      },
+      "startDate": "2025-11-08",
+      "dueDate": "2025-12-01",
+      "memberCount": 6,
+      "itemCount": 24,
+      "createdAt": "2025-11-01T01:00:00.000Z",
+      "updatedAt": "2025-11-01T01:00:00.000Z"
+    }
+  ]
+}
+```
+
+### 4.6 GET /api/projects/:projectId
+
+项目成员可访问。返回 `ProjectDetail` = `ProjectSummary` + `stages` + `members`。
+
+**200（节选）**
+
+```json
+{
+  "id": "hesio",
+  "key": "HES",
+  "name": "Hesio 团队协作平台",
+  "role": "owner",
+  "status": "active",
+  "currentStage": { "id": "hesio:development", "key": "development", "name": "开发", "order": 2, "startDate": "2025-11-20", "endDate": "2025-11-26" },
+  "stages": [
+    { "id": "hesio:requirements", "key": "requirements", "name": "需求", "order": 0, "startDate": "2025-11-08", "endDate": "2025-11-14" }
+  ],
+  "members": [
+    {
+      "user": { "id": "u-chen", "name": "陈晓豪", "shortName": "陈", "username": "chen", "email": "chen.xh@hesio.team", "type": "human", "title": "项目负责人", "avatarColor": "#4F46E5", "createdAt": "2025-11-01T01:00:00.000Z" },
+      "role": "owner",
+      "joinedAt": "2025-11-01T01:00:00.000Z"
+    }
+  ],
+  "memberCount": 6,
+  "itemCount": 24,
+  "startDate": "2025-11-08",
+  "dueDate": "2025-12-01",
+  "createdAt": "2025-11-01T01:00:00.000Z",
+  "updatedAt": "2025-11-01T01:00:00.000Z"
+}
+```
+
+**403**（不区分「项目不存在」与「非成员」，避免泄露项目存在性）
+
+```json
+{ "error": { "code": "forbidden", "message": "无权访问该项目" } }
+```
+
+### 4.7 GET /api/projects/:projectId/stages
+
+**200**
+
+```json
+{
+  "items": [
+    { "id": "hesio:requirements", "key": "requirements", "name": "需求", "order": 0, "startDate": "2025-11-08", "endDate": "2025-11-14" },
+    { "id": "hesio:design", "key": "design", "name": "设计", "order": 1, "startDate": "2025-11-14", "endDate": "2025-11-20" }
+  ]
+}
+```
+
+### 4.8 GET /api/projects/:projectId/members
+
+**200**
+
+```json
+{
+  "items": [
+    {
+      "user": { "id": "u-chen", "name": "陈晓豪", "shortName": "陈", "username": "chen", "email": "chen.xh@hesio.team", "type": "human", "title": "项目负责人", "avatarColor": "#4F46E5", "createdAt": "2025-11-01T01:00:00.000Z" },
+      "role": "owner",
+      "joinedAt": "2025-11-01T01:00:00.000Z"
+    }
+  ]
+}
+```
+
+### 4.9 GET /api/projects/:projectId/items
+
+查询参数：
+
+| 参数 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `page` | int | 1 | 页码 |
+| `pageSize` | int | 20 | 1–100 |
+| `status` | enum | — | `draft` / `todo` / `doing` / `review` / `done` |
+| `type` | enum | — | `task` / `milestone` / `decision` |
+| `ownerId` | string | — | 负责人用户 id |
+| `stageId` | string | — | 阶段 id（如 `hesio:development`） |
+| `q` | string | — | 标题/编号模糊搜索（≤200 字符） |
+
+**200**
+
+```json
+{
+  "total": 24,
+  "page": 1,
+  "pageSize": 20,
+  "items": [
+    {
+      "id": "HE-0142",
+      "code": "HE-0142",
+      "title": "登录态与权限模型落地",
+      "type": "task",
+      "status": "review",
+      "projectId": "hesio",
+      "stageId": "hesio:development",
+      "stage": { "id": "hesio:development", "key": "development", "name": "开发", "order": 2, "startDate": "2025-11-20", "endDate": "2025-11-26" },
+      "owner": { "id": "u-li", "name": "李思远", "shortName": "李" },
+      "reviewer": { "id": "u-chen", "name": "陈晓豪", "shortName": "陈" },
+      "collaborators": [],
+      "startDay": 4,
+      "endDay": 10,
+      "dueDate": "2025-11-22",
+      "blocked": false,
+      "blockReason": null,
+      "tags": [],
+      "description": null,
+      "acceptance": [{ "id": "acc_...", "text": "未登录访问返回 401", "done": true, "order": 0 }],
+      "deliverables": [],
+      "dependsOn": [],
+      "downstream": [],
+      "createdAt": "2025-11-19T01:00:00.000Z",
+      "updatedAt": "2025-11-19T01:00:00.000Z"
+    }
+  ]
+}
+```
+
+说明：
+
+- `items` 含 milestone（`type='milestone'`）；演示数据共 24 条（21 条事项 + 3 个里程碑）。
+- `acceptance` 已按 `order` 排序；`deliverables` 按上传时间倒序。
+- `dependsOn` 为上游依赖，`downstream` 为被依赖的下游。
+
+### 4.10 POST /api/projects/:projectId/items
+
+权限：`owner` / `member`。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- | --- |
+| `title` | string | ✅ | — | 1–200 字符 |
+| `type` | enum | | `task` | `task` / `milestone` / `decision` |
+| `status` | enum | | `todo` | `draft` / `todo` / `doing` / `review` / `done` |
+| `description` | string \| null | | `null` | ≤20000 |
+| `stageId` | string \| null | | 当前阶段 | 必须属于本项目 |
+| `ownerId` | string \| null | | 当前用户 | 必须是项目成员 |
+| `reviewerId` | string \| null | | `null` | 必须是项目成员 |
+| `dueDate` | `YYYY-MM-DD` \| null | | `null` | |
+| `blocked` | boolean | | `false` | |
+| `blockReason` | string \| null | | `null` | ≤2000 |
+| `dependsOn` | string[] | | `[]` | 事项 id；必须属于本项目；不得成环 |
+| `acceptance` | `{text, done?}[]` | | `[]` | `text` 1–500 |
+| `tags` | string[] | | `[]` | 每项 ≤50，最多 20 |
+
+**请求示例**
+
+```json
+{
+  "title": "接口联调：事项看板",
+  "type": "task",
+  "status": "todo",
+  "stageId": "hesio:development",
+  "ownerId": "u-li",
+  "dueDate": "2025-12-01",
+  "dependsOn": ["HE-0142"],
+  "acceptance": [
+    { "text": "看板 12 屏数据均来自 API", "done": false },
+    { "text": "保留 mock 开关", "done": false }
+  ],
+  "tags": ["frontend"]
+}
+```
+
+**201**：返回完整 `ItemDto`（同 §4.9 单项）。
+
+- 编号由服务端生成：`<PROJECT_KEY>-<4 位序号>`（Hesio 项目为 `HE-####`，如 `HE-0167`；其他演示项目按各自的 project_key），不接收客户端编号。
+- 创建事项写审计：`action=create`, `targetType=item`, `targetId=<id>`。
+
+**400**：参数错误、阶段不属于项目、负责人/验收人不是成员、依赖事项不存在。
+
+**409**：
+
+```json
+{ "error": { "code": "dependency_cycle", "message": "依赖关系形成环，无法创建" } }
+```
+
+### 4.11 GET /api/projects/:projectId/audit-logs
+
+权限：`owner`。审计表只追加（数据库触发器禁止 UPDATE/DELETE）。
+
+查询参数：`page` / `pageSize` / `action`（`create` / `update` / `accept` / `reject` / `approve` / `block` / `archive` / `login` / `logout`）。
+
+**200**
+
+```json
+{
+  "total": 7,
+  "page": 1,
+  "pageSize": 20,
+  "items": [
+    {
+      "id": "aud_seed_1",
+      "actor": { "id": "u-chen", "name": "陈晓豪", "shortName": "陈" },
+      "action": "create",
+      "targetType": "item",
+      "targetId": "HE-0142",
+      "targetLabel": "HE-0142 · 登录态与权限模型落地",
+      "projectId": "hesio",
+      "ip": "127.0.0.1",
+      "detail": "创建事项",
+      "createdAt": "2025-11-19T02:30:00.000Z"
+    }
+  ]
+}
+```
+
+---
+
+## 5. 共享 DTO
+
+完整定义见 `server/src/types.ts`，此处列出前端需要稳定的形状。
+
+### 5.1 UserRef / UserPublic
+
+```ts
+interface UserRef { id: string; name: string; shortName: string }
+interface UserPublic extends UserRef {
+  username: string;
+  email: string | null;
+  type: 'human' | 'agent';
+  title: string | null;
+  avatarColor: string | null;
+  createdAt: string;
+}
+```
+
+> `password_hash`、`passwordHash` 永不出现在任何响应中。
+
+### 5.2 ProjectSummary / ProjectDetail
+
+```ts
+interface ProjectSummary {
+  id: string;
+  key: string;
+  name: string;
+  goal: string | null;
+  color: string | null;
+  status: 'active' | 'archived';
+  role: ProjectRole;
+  currentStage: StageDto | null;
+  startDate: string | null;
+  dueDate: string | null;
+  memberCount: number;
+  itemCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+interface ProjectDetail extends ProjectSummary {
+  stages: StageDto[];
+  members: ProjectMemberDto[];
+}
+```
+
+### 5.3 ItemDto
+
+```ts
+interface ItemDto {
+  id: string; code: string; title: string;
+  type: 'task' | 'milestone' | 'decision';
+  status: 'draft' | 'todo' | 'doing' | 'review' | 'done';
+  projectId: string;
+  stageId: string | null;
+  stage: StageDto | null;
+  owner: UserRef | null;
+  reviewer: UserRef | null;
+  collaborators: UserRef[];
+  startDay: number | null;
+  endDay: number | null;
+  dueDate: string | null;
+  blocked: boolean;
+  blockReason: string | null;
+  tags: string[];
+  description: string | null;
+  acceptance: AcceptanceDto[];
+  deliverables: DeliverableDto[];
+  dependsOn: ItemRef[];
+  downstream: ItemRef[];
+  createdAt: string;
+  updatedAt: string;
+}
+```
+
+### 5.4 AuditLogDto
+
+```ts
+interface AuditLogDto {
+  id: string;
+  actor: UserRef | null;
+  action: 'create' | 'update' | 'accept' | 'reject' | 'approve' | 'block' | 'archive' | 'login' | 'logout';
+  targetType: string | null;
+  targetId: string | null;
+  targetLabel: string;
+  projectId: string | null;
+  ip: string | null;
+  detail: string | null;
+  createdAt: string;
+}
+```
+
+---
+
+## 6. 后续模块契约预留（t1 未实现）
+
+以下端点属于 FR-02/FR-04/FR-05/FR-07/FR-11/FR-13 的后续实现任务；路径和权限遵循本契约的通用约定，具体请求/响应将在对应任务完成时**追加**到本文档（只增不改）。
+
+| 方法 | 路径 | 权限 | 用途 |
+| --- | --- | --- | --- |
+| GET | `/api/projects/:projectId/discussions` | 成员 | 讨论列表（`{items}`） |
+| POST | `/api/projects/:projectId/discussions` | owner/member | 发起讨论 |
+| GET | `/api/discussions/:discussionId` | 成员 | 讨论详情 + `messages` |
+| POST | `/api/discussions/:discussionId/messages` | owner/member | 回复讨论 |
+| POST | `/api/discussions/:discussionId/convert` | owner/member | 讨论转事项 |
+| GET | `/api/projects/:projectId/change-requests` | 成员 | 变更列表（分页） |
+| POST | `/api/projects/:projectId/change-requests` | owner/member | 发起计划变更 |
+| POST | `/api/change-requests/:changeRequestId/approve` | owner | 通过变更 |
+| POST | `/api/change-requests/:changeRequestId/reject` | owner | 驳回变更 |
+| GET | `/api/projects/:projectId/contributions` | 成员 | 贡献矩阵 |
+| POST | `/api/contributions/:rowId/confirm` | owner | 确认贡献 |
+| POST | `/api/contributions/:rowId/dispute` | owner | 标记争议 |
+| GET | `/api/notifications` | 登录 | 我的通知（`{items}`） |
+| POST | `/api/notifications/:notificationId/read` | 登录 | 单条已读 |
+| POST | `/api/notifications/read-all` | 登录 | 全部已读 |
+| GET | `/api/projects/:projectId/delegations` | 成员 | 委派/承接记录 |
+| POST | `/api/items/:itemId/delegate` | owner/member | 委派给 AI 协作成员 |
+| POST | `/api/items/:itemId/accept-delegation` | 成员 | 承接 |
+| POST | `/api/items/:itemId/return-delegation` | 成员 | 退回 |
+| PATCH | `/api/items/:itemId` | owner/member | 更新事项（含状态流转） |
+| POST | `/api/items/:itemId/deliverables` | owner/member | 上传成果元数据 |
+| GET | `/api/projects/:projectId/board` | 成员 | 看板聚合（阶段×状态） |
+
+约定：所有写操作必须写 `audit_log`；`FR-13` 的 AI 协作成员在 `users.type='agent'` 中表示，不接入外部大模型。
+
+---
+
+## 7. 前端接入约定
+
+- 所有请求集中在 `web/src/api/*`（`client.ts` 负责 baseURL、credentials、错误归一化），视图层不得直接 `fetch`。
+- 保留 mock 开关：`VITE_USE_MOCK=true` 时走 `web/src/mock/*`；默认走真实 API。
+- 错误处理统一读取 `error.code`，不要依赖 message 文案做逻辑分支。
+- 登录过期（401）统一跳转登录页；403 提示无权限，不重试。
+- 时间展示使用浏览器本地时区格式化 ISO 字符串。
+
+---
+
+## 8. 版本与变更
+
+| 版本 | 日期 | 变更 |
+| --- | --- | --- |
+| 1.0 | 2025-11-19 | t1：健康检查、Cookie Session 认证、项目/阶段/成员/事项查询与创建、审计查询；建立通用错误/分页/角色约定 |
