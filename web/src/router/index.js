@@ -54,6 +54,18 @@ const routes = [
     meta: { title: '自由画布', nav: 'project' },
   },
   {
+    path: '/project/:projectId/resources',
+    name: 'resources',
+    component: () => import('@/views/ResourcesView.vue'),
+    meta: { title: '项目资料库', nav: 'project' },
+  },
+  {
+    path: '/resources/:resourceId',
+    name: 'resource-detail',
+    component: () => import('@/views/ResourceDetailView.vue'),
+    meta: { title: '资料详情', nav: 'project' },
+  },
+  {
     path: '/item/:itemId',
     alias: ['/items/:itemId'],
     name: 'item',

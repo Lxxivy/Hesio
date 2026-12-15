@@ -48,6 +48,7 @@ public class DatabaseInitializer {
         migrateNotificationKindChecks();
         migrateContributionColumns();
         migrateAgentDelegationChecks();
+        migrateAuditActionCheck();
         createTriggers();
         if (seedEnabled) seedIfEmpty();
     }
@@ -195,6 +196,39 @@ public class DatabaseInitializer {
         }
         if (!actionOk || !statusOk || !toDrop.isEmpty()) {
             log.info("migrated agent_delegations CHECK constraints (action ok={}, status ok={}, dropped={})", actionOk, statusOk, toDrop);
+        }
+    }
+
+    /**
+     * FR-05：资料删除会写入 action='delete' 的审计记录，旧库 audit_log 的 CHECK 还不包含 delete。
+     * 新库 schema.sql 已包含；旧库（含 MySQL 生成的 audit_log_chk_1）幂等重建具名约束。
+     */
+    private void migrateAuditActionCheck() {
+        List<Map<String, Object>> checks = jdbc.queryForList(
+                "SELECT tc.CONSTRAINT_NAME AS name, cc.CHECK_CLAUSE AS clause"
+                        + " FROM information_schema.TABLE_CONSTRAINTS tc"
+                        + " JOIN information_schema.CHECK_CONSTRAINTS cc"
+                        + "   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                        + " WHERE tc.TABLE_SCHEMA = DATABASE() AND tc.TABLE_NAME = 'audit_log'"
+                        + "   AND tc.CONSTRAINT_TYPE = 'CHECK'");
+        boolean deleteOk = false;
+        List<String> toDrop = new ArrayList<>();
+        for (Map<String, Object> chk : checks) {
+            String normalized = String.valueOf(chk.get("clause")).replace("\\", "").replace("`", "")
+                    .replaceAll("\\s+", " ").toLowerCase();
+            if (!normalized.contains("action in")) continue;
+            if (normalized.contains("'delete'")) deleteOk = true;
+            else toDrop.add(String.valueOf(chk.get("name")));
+        }
+        for (String name : toDrop) {
+            jdbc.execute("ALTER TABLE audit_log DROP CHECK `" + name.replace("`", "``") + "`");
+        }
+        if (!deleteOk) {
+            jdbc.execute("ALTER TABLE audit_log ADD CONSTRAINT chk_audit_log_action"
+                    + " CHECK (action IN ('create', 'update', 'delete', 'accept', 'reject', 'approve', 'block', 'archive', 'login', 'logout'))");
+        }
+        if (!deleteOk || !toDrop.isEmpty()) {
+            log.info("migrated audit_log.action CHECK (delete ok={}, dropped={})", deleteOk, toDrop);
         }
     }
 

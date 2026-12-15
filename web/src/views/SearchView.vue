@@ -30,10 +30,18 @@ const scopes = [
   { key: 'matters', label: '事项' },
   { key: 'discussions', label: '讨论' },
   { key: 'changes', label: '变更' },
+  { key: 'resources', label: '资料' },
   { key: 'people', label: '成员' },
 ]
 
-const emptyResults = () => ({ matters: [], discussions: [], changes: [], people: [], hiddenCount: 0 })
+const emptyResults = () => ({
+  matters: [],
+  discussions: [],
+  changes: [],
+  resources: [],
+  people: [],
+  hiddenCount: 0,
+})
 const results = ref(emptyResults())
 
 const groups = computed(() => {
@@ -41,6 +49,7 @@ const groups = computed(() => {
     { key: 'matters', label: '事项', items: results.value.matters || [] },
     { key: 'discussions', label: '讨论', items: results.value.discussions || [] },
     { key: 'changes', label: '变更', items: results.value.changes || [] },
+    { key: 'resources', label: '项目资料', items: results.value.resources || [] },
     { key: 'people', label: '成员', items: results.value.people || [] },
   ]
   if (scope.value === 'all') return all.filter((g) => g.items.length)
@@ -52,7 +61,7 @@ const hiddenCount = computed(() => Number(results.value.hiddenCount) || 0)
 
 function scopeCount(key) {
   if (key === 'all') {
-    return ['matters', 'discussions', 'changes', 'people'].reduce(
+    return ['matters', 'discussions', 'changes', 'resources', 'people'].reduce(
       (n, k) => n + (results.value[k] || []).length,
       0,
     )
@@ -90,6 +99,10 @@ function discussionLink(hit) {
 
 function changeLink(hit) {
   return `/changes?project=${encodeURIComponent(hit.projectId)}&change=${encodeURIComponent(hit.id)}`
+}
+
+function resourceLink(hit) {
+  return `/resources/${hit.id}`
 }
 
 async function runSearch() {
@@ -402,7 +415,7 @@ watch(
     <div class="page-head">
       <div>
         <h1 class="page-title">搜索与通知</h1>
-        <p class="page-sub">一次搜索覆盖事项、讨论、成员与变更；通知可标为已读/未读，并按项目订阅六类事件（含阻塞提醒），只展示你有权查看的内容。</p>
+        <p class="page-sub">一次搜索覆盖事项、讨论、变更、项目资料与成员；通知可标为已读/未读，并按项目订阅六类事件（含阻塞提醒），只展示你有权查看的内容。</p>
       </div>
       <div class="page-actions">
         <button class="btn" :disabled="notifLoading" @click="loadNotifications">
@@ -418,7 +431,7 @@ watch(
         ref="qInput"
         v-model="q"
         class="sb-input"
-        placeholder="搜索事项、讨论、成员、变更…（回车搜索）"
+        placeholder="搜索事项、讨论、变更、项目资料、成员…（回车搜索）"
         autocomplete="off"
       />
       <span class="sb-kbd num">Enter</span>
@@ -528,6 +541,28 @@ watch(
                         </span>
                       </div>
                       <div class="hit-path">{{ hit.projectName }} · {{ hit.status }}</div>
+                    </div>
+                    <Icon name="arrowRight" :size="14" class="hit-go" />
+                  </router-link>
+                </template>
+
+                <template v-else-if="g.key === 'resources'">
+                  <router-link v-for="hit in g.items" :key="hit.id" class="hit" :to="resourceLink(hit)">
+                    <span class="hit-type">资料</span>
+                    <div class="hit-main">
+                      <div class="hit-title">
+                        <span>
+                          <template v-for="(seg, i) in segments(hit.title)" :key="i">
+                            <em v-if="seg.hit" class="hl">{{ seg.text }}</em>
+                            <span v-else>{{ seg.text }}</span>
+                          </template>
+                        </span>
+                        <span class="hit-code">{{ hit.kindLabel }}</span>
+                      </div>
+                      <div class="hit-path">{{ hit.projectName }}</div>
+                      <div v-if="hit.summary" class="hit-path hit-resource-summary">
+                        {{ hit.summary }}
+                      </div>
                     </div>
                     <Icon name="arrowRight" :size="14" class="hit-go" />
                   </router-link>
@@ -891,6 +926,13 @@ watch(
   margin-top: 5px;
   font-size: 11px;
   color: var(--txt-3);
+}
+
+.hit-resource-summary {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hit-go {

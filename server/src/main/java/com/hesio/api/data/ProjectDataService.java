@@ -45,6 +45,7 @@ public class ProjectDataService {
     private static final Set<String> ITEM_TYPES = Set.of("task", "milestone", "decision");
     private static final Set<String> ITEM_STATUSES = Set.of("draft", "todo", "doing", "review", "done");
     private static final Set<String> MEMBER_ROLES = Set.of("owner", "member", "viewer");
+    private static final Set<String> RESOURCE_KINDS = Set.of("doc", "decision", "outcome");
     private static final Set<String> DELEGATION_ACTIONS = Set.of("delegated", "accepted", "completed", "returned");
     private static final Set<String> DELEGATION_STATUSES = Set.of("pending", "accepted", "completed", "returned", "cancelled");
 
@@ -416,6 +417,51 @@ public class ProjectDataService {
                     nowOr(n.get("created_at"), now), nowOr(n.get("updated_at"), now));
         }
 
+        // ----- FR-05 knowledge resources and their bidirectional links
+        Map<String, String> resourceMap = new LinkedHashMap<>();
+        for (Map<String, Object> r : rowsOf(data, "resources")) {
+            String oldId = str(r.get("id"));
+            if (oldId == null || oldId.isBlank()) continue;
+            String resourceId = Ids.newId("res");
+            resourceMap.put(oldId, resourceId);
+            String kind = str(r.get("kind"));
+            if (kind == null || !RESOURCE_KINDS.contains(kind)) kind = "doc";
+            String title = nowOr(r.get("title"), "未命名资料");
+            if (title.length() > 200) title = title.substring(0, 200);
+            String summary = str(r.get("summary"));
+            if (summary != null && summary.length() > 500) summary = summary.substring(0, 500);
+            String source = str(r.get("source"));
+            if (source != null && source.length() > 500) source = source.substring(0, 500);
+            jdbc.update("INSERT INTO resources (id, project_id, kind, title, summary, content, source, created_by, created_at, updated_at)"
+                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    resourceId, newId, kind, title, summary, str(r.get("content")), source,
+                    mapUser(str(r.get("created_by")), snapshot, targetIdByUsername, targetUsernameById),
+                    nowOr(r.get("created_at"), now), nowOr(r.get("updated_at"), now));
+        }
+        for (Map<String, Object> l : rowsOf(data, "resourceLinks")) {
+            String resourceId = resourceMap.get(str(l.get("resource_id")));
+            if (resourceId == null) continue;
+            String targetType = str(l.get("target_type"));
+            String targetId;
+            if ("item".equals(targetType)) targetId = itemMap.get(str(l.get("target_id")));
+            else if ("resource".equals(targetType)) targetId = resourceMap.get(str(l.get("target_id")));
+            else continue;
+            if (targetId == null || resourceId.equals(targetId)) continue;
+            // Keep the same canonical orientation as ResourcesService: resource↔resource stores the smaller id as resource_id.
+            if ("resource".equals(targetType) && resourceId.compareTo(targetId) > 0) {
+                String tmp = resourceId;
+                resourceId = targetId;
+                targetId = tmp;
+            }
+            String context = str(l.get("context"));
+            if (context != null && context.length() > 500) context = context.substring(0, 500);
+            jdbc.update("INSERT IGNORE INTO resource_links (id, project_id, resource_id, target_type, target_id, context, created_by, created_at)"
+                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    Ids.newId("rlnk"), newId, resourceId, targetType, targetId, context,
+                    mapUser(str(l.get("created_by")), snapshot, targetIdByUsername, targetUsernameById),
+                    nowOr(l.get("created_at"), now));
+        }
+
         // ----- agent delegations
         for (Map<String, Object> g : rowsOf(data, "agentDelegations")) {
             String toAgent = mapUser(str(g.get("to_agent_id")), snapshot, targetIdByUsername, targetUsernameById);
@@ -447,6 +493,8 @@ public class ProjectDataService {
         restoredCounts.put("changeRequestItems", count("SELECT COUNT(*) FROM change_request_items ci JOIN change_requests c ON c.id = ci.change_request_id WHERE c.project_id = ?", newId));
         restoredCounts.put("contributionRows", count("SELECT COUNT(*) FROM contribution_rows WHERE project_id = ?", newId));
         restoredCounts.put("canvasNodes", count("SELECT COUNT(*) FROM canvas_nodes WHERE project_id = ?", newId));
+        restoredCounts.put("resources", count("SELECT COUNT(*) FROM resources WHERE project_id = ?", newId));
+        restoredCounts.put("resourceLinks", count("SELECT COUNT(*) FROM resource_links WHERE project_id = ?", newId));
 
         LinkedHashMap<String, Object> info = new LinkedHashMap<>();
         info.put("sourceProjectId", str(srcProject.get("id")));
@@ -502,6 +550,8 @@ public class ProjectDataService {
                         + "WHERE c.project_id = ? ORDER BY c.created_at ASC, c.id ASC, ci.item_id ASC", projectId));
         data.put("contributionRows", jdbc.queryForList("SELECT * FROM contribution_rows WHERE project_id = ? ORDER BY sort_order ASC, id ASC", projectId));
         data.put("canvasNodes", jdbc.queryForList("SELECT * FROM canvas_nodes WHERE project_id = ? ORDER BY z_index ASC, id ASC", projectId));
+        data.put("resources", jdbc.queryForList("SELECT * FROM resources WHERE project_id = ? ORDER BY updated_at DESC, id ASC", projectId));
+        data.put("resourceLinks", jdbc.queryForList("SELECT * FROM resource_links WHERE project_id = ? ORDER BY created_at ASC, id ASC", projectId));
         data.put("users", referencedUsers(data));
         if (includeAudit) {
             data.put("auditLog", jdbc.queryForList("SELECT * FROM audit_log WHERE project_id = ? ORDER BY created_at ASC, id ASC", projectId));
@@ -527,6 +577,8 @@ public class ProjectDataService {
         addIds(ids, data, "contributionRows", "member_id");
         for (Map<String, Object> r : rowsOf(data, "contributionRows")) addContributionMetaActorIds(ids, r.get("meta_json"));
         addIds(ids, data, "canvasNodes", "created_by");
+        addIds(ids, data, "resources", "created_by");
+        addIds(ids, data, "resourceLinks", "created_by");
         List<Map<String, Object>> out = new ArrayList<>();
         for (String id : ids) {
             out.addAll(jdbc.queryForList(
@@ -625,7 +677,7 @@ public class ProjectDataService {
         LinkedHashMap<String, Object> s = new LinkedHashMap<>();
         for (String key : List.of("stages", "members", "projectAgents", "agentDelegations", "items", "acceptance",
                 "deliverables", "dependencies", "discussions", "messages", "changeRequests", "changeRequestItems",
-                "contributionRows", "canvasNodes", "auditLog")) {
+                "contributionRows", "canvasNodes", "resources", "resourceLinks", "auditLog")) {
             Object v = data.get(key);
             if (v instanceof List<?> l) s.put(key, l.size());
         }

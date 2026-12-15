@@ -1,4 +1,4 @@
-// 前端 18 个 hash 路由（含设置页数据面板 ?section=data、项目成员 /members）的 headless Chrome 渲染检查（CDP，无第三方依赖）。
+// 前端 20 个 hash 路由中的 18 个页面（含设置页数据面板 ?section=data、项目成员 /members）的 headless Chrome 渲染检查（CDP，无第三方依赖）；新增的项目资料库、资料详情两路由由专属真实浏览器脚本覆盖完整交互。
 // 断言：路由路径正确、页面有且可读到主标题（h1）、无未捕获异常 / console.error / 非预期失败请求 / 非预期 4xx-5xx。
 
 import path from 'node:path';
@@ -494,7 +494,7 @@ export async function runUiChecks() {
     }
 
     // --- 路由守卫：未登录访问受保护路由 → /login?redirect=…；重新登录后进入贡献页（规范路由为单数 /contribution） ---
-    await runCheck(G, 'UI-LIST', '列表视图：五视图切换含「列表」并高亮、8 列表头、状态快速筛选写回 URL 且仅显示已完成', async (c) => {
+    await runCheck(G, 'UI-LIST', '列表视图：六视图切换含「列表」并高亮、8 列表头、状态快速筛选写回 URL 且仅显示已完成', async (c) => {
       if (!loginSucceeded) {
         c.fail(`前置页面登录未成功，无法验证列表视图：${loginFailure}`);
         return;
@@ -530,7 +530,7 @@ export async function runUiChecks() {
             }))()`,
           )
         : null;
-      c.eq(JSON.stringify(view?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表', '自由画布']), '五视图切换项');
+      c.eq(JSON.stringify(view?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表', '自由画布', '项目资料']), '六视图切换项');
       c.eq(view?.active, '列表', '高亮的视图页签');
       c.eq(JSON.stringify(view?.cols), JSON.stringify(['事项', '状态', '负责人', '阶段', '截止日期', '验收进度', '依赖', '验收人']), '列表表头 8 列');
       c.ok((view?.chips?.length ?? 0) >= 6, `状态快速筛选条应有至少 6 项（全部/待开始/处理中/待验收/已完成/草稿），实际 ${JSON.stringify(view?.chips ?? [])}`);
@@ -571,7 +571,7 @@ export async function runUiChecks() {
     });
 
     // --- 自由画布：真实浏览器内新建资料卡、刷新持久化、删除；从未上画布放入事项、真实鼠标拖动、刷新持久化后移出 ---
-    await runCheck(G, 'UI-CANVAS', '自由画布：五视图高亮「自由画布」、新建资料卡并刷新持久化、放入事项后真实鼠标拖动坐标落库并刷新保留、移出/删除后恢复且无运行时错误', async (c) => {
+    await runCheck(G, 'UI-CANVAS', '自由画布：六视图高亮「自由画布」、新建资料卡并刷新持久化、放入事项后真实鼠标拖动坐标落库并刷新保留、移出/删除后恢复且无运行时错误', async (c) => {
       if (!loginSucceeded) {
         c.fail(`前置页面登录未成功，无法验证自由画布：${loginFailure}`);
         return;
@@ -612,7 +612,7 @@ export async function runUiChecks() {
       );
       c.ok(ready, '自由画布未在 15 秒内渲染标题「自由画布」与画布内容（节点或空态）');
       const before = ready ? await readCanvas() : null;
-      c.eq(JSON.stringify(before?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表', '自由画布']), '五视图切换项');
+      c.eq(JSON.stringify(before?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表', '自由画布', '项目资料']), '六视图切换项');
       c.eq(before?.active, '自由画布', '高亮的视图页签');
       c.eq(before?.zoom, '100%', '默认缩放比例');
       c.eq(before?.save, '布局实时保存', '初始保存状态');

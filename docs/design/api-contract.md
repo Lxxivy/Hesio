@@ -1012,3 +1012,41 @@ interface AuditLogDto {
 - 所有通知/订阅端点要求登录（`401`）；普通成员、只读成员均可读取自己的通知目录和管理自己的订阅；不能通过 `notificationId` 读取或标记他人通知（`404` 统一「通知不存在」）；不能为未加入的项目写订阅（`404`）；退出项目后其历史通知在全局列表保留可读可标记，但 `GET /notifications?projectId=<旧项目>` 不再返回，新的 @/指派等不再向非成员送达，订阅目录也不再列出该项目。重新加入后其已有订阅行按原值生效。
 - 已读/未读/全部已读与订阅保存是个人偏好/状态，不改业务表，不写业务审计日志；通知的产生源自成功的业务动作，该动作本身按其契约记录审计。通知读取接口只返回通知 DTO，不返回被通知业务对象的受保护字段；深链目标路由由各页面/API 再次鉴权，越权时给出无权限/未找到状态，不因曾收到通知而获得访问权。
 - 第 16 章新增/调整代码：`server/src/main/java/com/hesio/api/notifications/{NotificationsController,NotificationsService}.java`、`config/DatabaseInitializer.java`、`resources/db/schema.sql`，以及各生产者的项目归属/通知调用点（`items/ItemsService` 与 `ItemsController`、`changes/ChangesService`、`discussions/DiscussionsService`、`agents/AgentsService`、`contributions/ContributionsService`、`ai/AiExtractionService`）；前端 `web/src/api/{notifications,endpoints}.js`、`web/src/views/SearchView.vue`、`web/src/views/ChangeRequestView.vue`、`web/src/views/DiscussionsView.vue`、`web/src/router/index.js`。界面细节见 `docs/design/Hesio-UI原型设计说明.md` 第 9.8 节；自动化见 `scripts/e2e/notif-checks.mjs` 的 `NF-01`～`NF-06`（接入 `scripts/verify-e2e.mjs`、`pnpm run e2e`）与真实浏览器 `.runtime/ui-notif-check.mjs`；修复记录：通知列表响应统一 `{items, unread}`，旧读取端已同步；旧变更/讨论深链由详情视图自身反查并规范化项目参数；旧库通知表自动补 `project_id` 并重建包含 `blocked` 的 `kind` CHECK。
+
+---
+
+## 17. 项目资料库（FR-05，`ResourcesService`）
+
+### 17.1 模型、权限与错误
+
+- **数据模型**：沿用既有 `resources` 与 `resource_links`（无需迁移）。`resources.kind ∈ {doc, decision, outcome}`，中文标签分别为「文档」「决策记录」「成果」；`title ≤ 200` 必填，`summary ≤ 500`、`content ≤ 20000`、`source ≤ 500` 可选；输出字段 `id, projectId, kind, kindLabel, title, summary, content, source, createdBy, createdAt, updatedAt`。空字符串可选字段落库为 `null`（读取时的默认值由前端处理）；输入字符串一律 `trim`。
+- **权限**：所有端点要求登录（`401`）。资料、引用与事项资料页只读要求当前用户是项目成员（owner/member/viewer），写入（新建、编辑、删除、添加关联、解除关联）仅 owner/member。写请求在权限校验后、写入前检查项目 `archived`：归档项目返回 `409 project_archived`「项目已归档，资料库只读，不能修改资料或引用」；已归档时读端点仍返回内容并带 `archived: true, canEdit: false`。非成员或只读角色写返回 `403 forbidden`；不存在的资料返回 `404 not_found`「资料不存在」。
+- **响应可访问性字段**：列表、详情与事项资料页响应都带 `role, archived, canEdit`；`canEdit = !archived && (role ∈ {owner, member})`，只读/归档不提供写入口，但服务端仍做最终强制校验。
+- **校验**：失败统一 `400 validation_error`，`details[]` 为 `{path, message}`；字段缺失/非字符串给「必须为字符串」、必填为空给「不能为空」、超长给「不能超过 N 个字符」。`PATCH` 至少要出现 `kind/title/summary/content/source` 之一，否则 `details[0] = {path: "body", message: "至少提供一个可修改字段：kind、title、summary、content、source"}`。
+
+### 17.2 端点
+
+| 方法 | 路径 | 成功 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/projects/:projectId/resources` | `200` | 资料列表与类型计数。查询 `kind=doc\|decision\|outcome`（空白忽略，非法 `400`，`path: "kind"`「资料类型须为 doc、decision 或 outcome」）；`q` 最长 100 字符，超出 `400`，在标题、摘要、正文、来源中做不区分大小写的 `LIKE` 包含匹配，`%`、`_`、`\` 按字面匹配。结果按 `updated_at DESC, id ASC` 最多 50 条。响应 `{ projectId, role, archived, canEdit, resources: ResourceDto[], counts: { all, doc, decision, outcome } }`，`counts` 始终统计整个项目的资料，不受 `q/kind` 影响。 |
+| POST | `/api/projects/:projectId/resources` | `201` | 新建资料，必填 `kind, title`；请求体可含 `summary, content, source`。`created_by = 当前用户`，写入后返回完整详情 DTO。审计 `action=create, target_type=resource`。 |
+| GET | `/api/resources/:resourceId` | `200` | 资料详情：在 ResourceDto 基础上增加 `itemLinkCount, resourceLinkCount, linkCount, linkedItems[], relatedResources[], role, archived, canEdit`。`linkedItems[]` 每项 `{linkId, context, linkedBy, linkedAt, item:{id, code, title, type, status, projectName, updatedAt}}`；`relatedResources[]` 每项 `{linkId, context, linkedBy, linkedAt, resource:{id, title, kind, kindLabel, summary, projectId, updatedAt}}`；关联按 `created_at DESC, id DESC`。 |
+| PATCH | `/api/resources/:resourceId` | `200` | 部分更新可编辑字段，校验见 17.1；只改提交的字段并刷新 `updated_at`。成功返回完整详情。审计 `action=update`，记录前后快照（`kind,title,summary,content,source`）。 |
+| DELETE | `/api/resources/:resourceId` | `200` | 删除资料及全部出边/入边关联（包括以它为目标的资料↔资料入边）；事项与对端资料保留。响应 `{ ok: true, id, title, removedLinks }`（`removedLinks` 为删除前关联总数）。审计 `action=delete`。 |
+| POST | `/api/resources/:resourceId/links` | `201` | 添加引用/关联，见 17.3。响应 `{ id, projectId, resourceId, targetType, targetId, context, createdBy, createdAt }`（`resourceId/targetId` 为存储后的规范值）。 |
+| DELETE | `/api/resource-links/:linkId` | `200` | 解除一条关联，只删关联行；成功返回 `{ ok: true, id, resourceId, targetType, targetId }`。不存在 `404 not_found`「关联不存在」。写权限与归档规则同资料写。 |
+| GET | `/api/items/:itemId/resources` | `200` | 事项的引用资料列表（供事项详情读取）。按事项所属项目鉴权；事项不存在 `404`「事项不存在」。响应 `{ itemId, itemCode, itemTitle, projectId, role, archived, canEdit, resources: ResourceDto[] }`，每项额外带 `linkId, context, linkedBy, linkedAt`（`linkedBy` 为 `{id, name, shortName}`，创建者为空时 `null`），按关联时间倒序。 |
+
+### 17.3 关联语义
+
+- 请求体 `{ targetType: "item" | "resource", targetId, context? }`；`targetType` 缺失/非枚举给 `path: "targetType"`「关联对象类型须为 item 或 resource」，`targetId` 必填 ≤ 64（字符串），`context` 可选 ≤ 500。
+- **目标必须在同一项目**：`item` 用 `items.id`（非事项编号 code），`resource` 用 `resources.id`。目标不存在或属于其他项目返回 `404 target_not_found`（事项「关联事项不存在或不属于当前项目」/资料「关联资料不存在或不属于当前项目」）；资料关联自身返回 `400 invalid_link`「资料不能关联自身」。
+- **规范化与去重**：`item` 边存 `(resource_id=资料, target_type='item', target_id=事项)`；`resource` 边只存一条无向边，按两个资源 id 字典序取小者为 `resource_id`、大者为 `target_id`（与发起方向无关）。同一规范三元组重复创建（任意方向）返回 `409 link_exists`「该对象已关联，不能重复添加」；一个资料可关联多个不同目标，一个事项可被多份资料引用。
+- **删除级联**：删除资料时出边随外键级联，指向该资料的 `target_type='resource'` 入边由服务显式清理；另一端资料与所有事项不变。解除单条关联只删该行，`itemLinkCount/resourceLinkCount/linkCount` 与两端详情即时更新。
+- **审计**：新建/编辑/删除资料分别记 `create/update/delete`；添加关联、解除关联记在发起资料上的 `update`（消息「关联资料：…」/「关联事项：<事项编号> <标题>」/「取消资料关联：…」，记录关联差异）。不发送通知，不改变事项状态、负责人或更新时间。
+
+### 17.4 跨模块与自动化
+
+- 全局搜索（FR-11）对有权查看项目中的资料标题/摘要/正文/来源等字段返回命中；FR-12 JSON 导出、完整备份/校验与同库恢复包含资料及引用，恢复为新项目时重建 `resources/resource_links` 并映射创建者/负责人，不产生跨项目或悬空关联。资料与引用属于本地业务数据，不需要新增后台任务或迁移；`server/src/main/resources/db/schema.sql` 中两张表及 `fk_resources_*`/`fk_resource_links_*` 约束是最终来源。
+- 实现：`server/src/main/java/com/hesio/api/resources/{ResourcesController,ResourcesService}.java`；`web/src/api/resources.js`、`web/src/views/{ResourcesView,ResourceDetailView}.vue`、`ItemDetailView.vue` 资料引用区、`ProjectViewTabs.vue` 第 6 页签与路由（`/project/:projectId/resources`、`/resources/:resourceId`）。
+- 自动化：`scripts/e2e/resources-checks.mjs` 的 `RS-01` CRUD/校验/列表计数/删除/审计；`RS-02` 非成员/只读/跨项目写入拒绝与归档只读；`RS-03` 事项与资料引用、反向可见、去重、解除、级联与审计；`RS-04` 全局搜索命中、通配符转义与权限过滤；`RS-05` 备份恢复资料与引用。真实 Chrome 专项 `.runtime/ui-res-check.mjs` 覆盖界面全链路；界面细节见 `docs/design/Hesio-UI原型设计说明.md` 第 9.9 节。

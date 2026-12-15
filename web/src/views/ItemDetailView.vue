@@ -10,6 +10,7 @@ import * as discussionsApi from '@/api/discussions'
 import * as changesApi from '@/api/changes'
 import * as contributionsApi from '@/api/contributions'
 import * as agentsApi from '@/api/agents'
+import * as resourcesApi from '@/api/resources'
 import { useToast } from '@/composables/useToast'
 
 const route = useRoute()
@@ -26,7 +27,11 @@ const tab = ref('overview')
 
 const tabs = computed(() => [
   { key: 'overview', label: '概览' },
-  { key: 'files', label: '资料', count: item.value?.deliverables?.length || 0 },
+  {
+    key: 'files',
+    label: '资料',
+    count: (item.value?.deliverables?.length || 0) + itemResources.value.length,
+  },
   { key: 'changes', label: '变更记录', count: relatedChanges.value.length },
   { key: 'contrib', label: '贡献记录', count: relatedContribs.value.length },
 ])
@@ -147,10 +152,12 @@ async function loadItem() {
     const data = await itemsApi.getItem(itemId)
     item.value = data
     tab.value = 'overview'
+    resLinkOpen.value = false
     await Promise.allSettled([
       loadProject(data.projectId),
       loadRelated(data.projectId),
       loadDelegations(data.projectId, data.id),
+      loadItemResources(data.id),
     ])
   } catch (error) {
     item.value = null
@@ -178,6 +185,110 @@ async function loadRelated(projectId) {
   projectChanges.value = changes.status === 'fulfilled' ? changes.value?.items || [] : []
   projectContributions.value =
     contributions.status === 'fulfilled' ? contributions.value?.items || [] : []
+}
+
+/* ---------- FR-05 事项引用的项目资料 ---------- */
+const RES_KIND_META = {
+  doc: { label: '文档', icon: 'file' },
+  decision: { label: '决策记录', icon: 'flag' },
+  outcome: { label: '成果', icon: 'target' },
+}
+const itemResources = ref([])
+const itemResourcesCanEdit = ref(false)
+const itemResourcesLoading = ref(false)
+const itemResourcesError = ref('')
+const resLinkOpen = ref(false)
+const resLinkLoading = ref(false)
+const resLinkSaving = ref(false)
+const resLinkError = ref('')
+const resPickId = ref('')
+const resPickContext = ref('')
+const projectResources = ref([])
+const resUnlinkSaving = ref('')
+
+const resAvailable = computed(() => {
+  const linked = new Set(itemResources.value.map((r) => r.id))
+  return projectResources.value.filter((r) => !linked.has(r.id))
+})
+
+function resKindMeta(value) {
+  return RES_KIND_META[value] || { label: '资料', icon: 'file' }
+}
+
+async function loadItemResources(itemId) {
+  if (!itemId) return
+  itemResourcesLoading.value = true
+  itemResourcesError.value = ''
+  try {
+    const data = await resourcesApi.getItemResources(itemId)
+    itemResources.value = data?.resources || []
+    itemResourcesCanEdit.value = Boolean(data?.canEdit)
+  } catch (error) {
+    itemResources.value = []
+    itemResourcesError.value = error?.message || '加载引用资料失败，请稍后重试'
+  } finally {
+    itemResourcesLoading.value = false
+  }
+}
+
+async function openResLink() {
+  if (!item.value || !itemResourcesCanEdit.value) return
+  resPickId.value = ''
+  resPickContext.value = ''
+  resLinkError.value = ''
+  resLinkOpen.value = true
+  resLinkLoading.value = true
+  try {
+    const data = await resourcesApi.getResources(item.value.projectId)
+    projectResources.value = data?.resources || []
+  } catch (error) {
+    projectResources.value = []
+    resLinkError.value = error?.message || '加载项目资料失败，请稍后重试'
+  } finally {
+    resLinkLoading.value = false
+  }
+}
+
+function closeResLink() {
+  if (resLinkSaving.value) return
+  resLinkOpen.value = false
+  resLinkError.value = ''
+}
+
+async function submitResLink() {
+  if (resLinkSaving.value || !item.value) return
+  if (!resPickId.value) {
+    resLinkError.value = '请选择要引用的资料'
+    return
+  }
+  resLinkSaving.value = true
+  resLinkError.value = ''
+  try {
+    const payload = { targetType: 'item', targetId: item.value.id }
+    if (resPickContext.value.trim()) payload.context = resPickContext.value.trim()
+    await resourcesApi.linkResource(resPickId.value, payload)
+    resLinkOpen.value = false
+    notifySuccess('已将资料引用到当前事项')
+    await loadItemResources(item.value.id)
+  } catch (error) {
+    resLinkError.value = error?.message || '引用资料失败，请稍后重试'
+  } finally {
+    resLinkSaving.value = false
+  }
+}
+
+async function unlinkItemResource(link) {
+  if (!item.value || resUnlinkSaving.value || !link?.linkId) return
+  resUnlinkSaving.value = link.linkId
+  try {
+    await resourcesApi.unlinkResource(link.linkId)
+    notifySuccess('已解除资料引用')
+    await loadItemResources(item.value.id)
+  } catch (error) {
+    notifyError(error?.message || '解除引用失败，请稍后重试')
+  } finally {
+    resUnlinkSaving.value = ''
+  }
 }
 
 async function refreshItem() {
@@ -829,7 +940,8 @@ watch(() => route.params.itemId, loadItem)
         </template>
 
         <!-- 资料 -->
-        <section v-else-if="tab === 'files'" class="panel">
+          <template v-else-if="tab === 'files'">
+          <section class="panel">
           <header class="panel-head">
             <h3 class="panel-title">关联资料</h3>
             <button class="btn btn--sm btn--ghost" @click="openDeliver">
@@ -856,8 +968,140 @@ watch(() => route.params.itemId, loadItem)
               <Icon name="file" :size="20" />
               尚未提交成果
             </div>
-          </div>
-        </section>
+            </div>
+          </section>
+          <section class="panel ir-panel">
+            <header class="panel-head">
+              <h3 class="panel-title">
+                引用资料
+                <span class="ir-count num">{{ itemResources.length }}</span>
+              </h3>
+              <button
+                v-if="itemResourcesCanEdit"
+                type="button"
+                class="btn btn--sm btn--ghost ir-add-btn"
+                :disabled="resLinkLoading"
+                @click="resLinkOpen ? closeResLink() : openResLink()"
+              >
+                <Icon :name="resLinkOpen ? 'x' : 'plus'" :size="13" />
+                {{ resLinkOpen ? '收起' : '引用资料' }}
+              </button>
+            </header>
+            <div class="panel-body panel-body--flush">
+              <div v-if="resLinkOpen" class="ir-picker">
+                <div class="ir-picker-head">
+                  <span>从项目资料库选择要引用的资料</span>
+                  <button
+                    type="button"
+                    class="ir-picker-close"
+                    aria-label="关闭引用资料"
+                    :disabled="resLinkSaving"
+                    @click="closeResLink"
+                  >
+                    <Icon name="x" :size="13" />
+                  </button>
+                </div>
+                <p v-if="resLinkLoading && !projectResources.length" class="ir-picker-note">
+                  正在加载项目资料…
+                </p>
+                <p v-else-if="resLinkError && !resAvailable.length" class="ir-picker-error" role="alert">
+                  <Icon name="alert" :size="13" /> {{ resLinkError }}
+                </p>
+                <p v-else-if="!projectResources.length" class="ir-picker-note">
+                  项目资料库还没有资料，<router-link :to="`/project/${item.projectId}/resources`">去添加一份</router-link>。
+                </p>
+                <p v-else-if="!resAvailable.length" class="ir-picker-note">
+                  项目里的资料都已引用。
+                  <router-link :to="`/project/${item.projectId}/resources`">打开资料库</router-link>
+                </p>
+                <form v-else class="ir-form" @submit.prevent="submitResLink">
+                  <label class="field">
+                    <span class="label">选择资料</span>
+                    <select v-model="resPickId" class="field ir-select" name="item-resource-pick">
+                      <option value="">请选择一份资料…</option>
+                      <option v-for="r in resAvailable" :key="r.id" :value="r.id">
+                        {{ resKindMeta(r.kind).label }} · {{ r.title }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="label">引用说明 <span class="ir-optional">（可选）</span></span>
+                    <input
+                      v-model="resPickContext"
+                      class="field"
+                      name="item-resource-context"
+                      maxlength="500"
+                      placeholder="说明这份资料与当前事项的关系，如：验收依据、排障参考…"
+                    />
+                  </label>
+                  <p v-if="resLinkError" class="ir-picker-error" role="alert">
+                    <Icon name="alert" :size="13" /> {{ resLinkError }}
+                  </p>
+                  <div class="ir-form-actions">
+                    <button type="button" class="btn btn--sm" :disabled="resLinkSaving" @click="closeResLink">
+                      取消
+                    </button>
+                    <button type="submit" class="btn btn--primary btn--sm ir-submit-btn" :disabled="resLinkSaving">
+                      {{ resLinkSaving ? '引用中…' : '确认引用' }}
+                    </button>
+                  </div>
+                </form>
+              </div>
+              <div v-if="itemResourcesError" class="ir-state ir-state--error" role="alert">
+                <Icon name="alert" :size="16" />
+                <span>{{ itemResourcesError }}</span>
+                <button type="button" class="btn btn--sm btn--ghost" @click="loadItemResources(item.id)">
+                  重试
+                </button>
+              </div>
+              <div v-else-if="itemResourcesLoading && !itemResources.length" class="ir-state">
+                <Icon name="clock" :size="16" /> 正在加载引用资料…
+              </div>
+              <template v-else-if="itemResources.length">
+                <div
+                  v-for="r in itemResources"
+                  :key="r.linkId || r.id"
+                  class="file-row ir-row"
+                  :data-resource-id="r.id"
+                >
+                  <span class="file-kind ir-file-kind" :class="`ir-kind--${r.kind}`">
+                    <Icon :name="resKindMeta(r.kind).icon" :size="15" />
+                  </span>
+                  <div class="file-main ir-main">
+                    <router-link :to="`/resources/${r.id}`" class="ir-title-link">
+                      <span class="file-name ir-name">{{ r.title }}</span>
+                      <span class="ir-kind-label">{{ r.kindLabel || resKindMeta(r.kind).label }}</span>
+                    </router-link>
+                    <div v-if="r.context" class="ir-context">{{ r.context }}</div>
+                    <div class="file-meta ir-meta">
+                      {{ r.linkedBy?.name || '未知成员' }} 引用 · {{ fmtDateTime(r.linkedAt) }}
+                    </div>
+                  </div>
+                  <button
+                    v-if="itemResourcesCanEdit"
+                    type="button"
+                    class="btn btn--sm btn--ghost ir-unlink-btn"
+                    :disabled="resUnlinkSaving === r.linkId"
+                    @click="unlinkItemResource(r)"
+                  >
+                    {{ resUnlinkSaving === r.linkId ? '解除中…' : '解除引用' }}
+                  </button>
+                </div>
+              </template>
+              <div v-else class="ir-state ir-state--empty">
+                <Icon name="link" :size="18" />
+                <span>还没有引用资料。把资料库里的文档、决策记录或成果引用到事项，处理时随手可查。</span>
+                <router-link
+                  v-if="!itemResourcesCanEdit"
+                  class="ir-library-link"
+                  :to="`/project/${item.projectId}/resources`"
+                >
+                  打开项目资料库
+                </router-link>
+              </div>
+            </div>
+          </section>
+          </template>
 
         <!-- 变更记录 -->
         <section v-else-if="tab === 'changes'" class="panel">
@@ -2523,5 +2767,259 @@ watch(() => route.params.itemId, loadItem)
 
 .ad-modal .form-error {
   margin-top: 0;
+}
+
+/* ---------- FR-05 事项引用资料 ---------- */
+.ir-panel {
+  margin-top: 14px;
+}
+
+.ir-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  margin-left: 6px;
+  border-radius: 99px;
+  background: var(--bg-card-2);
+  border: 1px solid var(--line);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--txt-3);
+  vertical-align: middle;
+}
+
+.ir-add-btn {
+  gap: 5px;
+}
+
+.ir-picker {
+  padding: 14px 18px 16px;
+  background: var(--bg-card-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.ir-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--txt);
+}
+
+.ir-picker-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-sm, 6px);
+  border: 0;
+  background: transparent;
+  color: var(--txt-3);
+  cursor: pointer;
+}
+
+.ir-picker-close:hover:not(:disabled) {
+  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+  color: var(--txt);
+}
+
+.ir-picker-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--txt-3);
+}
+
+.ir-picker-note a,
+.ir-library-link {
+  color: var(--brand);
+  text-decoration: none;
+}
+
+.ir-picker-note a:hover,
+.ir-library-link:hover {
+  text-decoration: underline;
+}
+
+.ir-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 11px 14px;
+  align-items: start;
+}
+
+.ir-form .field {
+  min-width: 0;
+}
+
+.ir-form .ir-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.ir-optional {
+  color: var(--txt-3);
+  font-weight: 400;
+}
+
+.ir-picker-error {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--warn-fg);
+}
+
+.ir-form-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ir-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding: 26px 20px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--txt-3);
+  text-align: center;
+}
+
+.ir-state--error {
+  justify-content: flex-start;
+  padding: 14px 18px;
+  color: var(--warn-fg);
+  text-align: left;
+}
+
+.ir-state--empty {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ir-state--empty svg {
+  color: var(--txt-3);
+  margin-bottom: 2px;
+}
+
+.ir-library-link {
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ir-row {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ir-file-kind {
+  margin-top: 1px;
+}
+
+.ir-kind--doc {
+  color: var(--info-fg);
+  background: var(--info-bg);
+  border-color: var(--info-line);
+}
+
+.ir-kind--decision {
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+}
+
+.ir-kind--outcome {
+  color: var(--ok-fg);
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+}
+
+.ir-main {
+  min-width: 0;
+}
+
+.ir-title-link {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  max-width: 100%;
+  text-decoration: none;
+}
+
+.ir-title-link .ir-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--txt);
+}
+
+.ir-title-link:hover .ir-name {
+  color: var(--brand);
+  text-decoration: underline;
+}
+
+.ir-kind-label {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg-card-2);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--txt-3);
+}
+
+.ir-context {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--txt-2, var(--txt));
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.ir-meta {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--txt-3);
+}
+
+.ir-unlink-btn {
+  flex: none;
+  margin-top: -2px;
+  color: var(--txt-3);
+  font-size: 11px;
+}
+
+.ir-unlink-btn:hover:not(:disabled) {
+  color: var(--warn-fg);
+}
+
+@media (max-width: 720px) {
+  .ir-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ir-row {
+    flex-wrap: wrap;
+  }
+
+  .ir-unlink-btn {
+    margin-left: 50px;
+  }
 }
 </style>

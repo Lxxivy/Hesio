@@ -15,6 +15,7 @@ const { notifyError, notifySuccess } = useToast()
 const ACTION_META = {
   create: { label: '新建', key: false },
   update: { label: '更新', key: false },
+  delete: { label: '删除', key: false },
   accept: { label: '验收通过', key: true },
   reject: { label: '验收驳回', key: true },
   approve: { label: '审批通过', key: true },

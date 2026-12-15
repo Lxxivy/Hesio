@@ -258,7 +258,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
   id           VARCHAR(64) PRIMARY KEY,
   actor_id     VARCHAR(64),
   actor_name   VARCHAR(200) NOT NULL,
-  action       VARCHAR(16) NOT NULL CHECK (action IN ('create', 'update', 'accept', 'reject', 'approve', 'block', 'archive', 'login', 'logout')),
+  action       VARCHAR(16) NOT NULL CHECK (action IN ('create', 'update', 'delete', 'accept', 'reject', 'approve', 'block', 'archive', 'login', 'logout')),
   target_type  VARCHAR(64),
   target_id    VARCHAR(64),
   target_label VARCHAR(500) NOT NULL,
@@ -441,4 +441,38 @@ CREATE TABLE IF NOT EXISTS canvas_nodes (
   CONSTRAINT chk_canvas_coords CHECK (x >= 0 AND y >= 0),
   UNIQUE KEY uk_canvas_item (project_id, item_id),
   INDEX idx_canvas_project (project_id, z_index)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- FR-05 项目资料与知识组织：项目内资料（文档/决策记录/成果）及与工作事项、其他资料的双向引用。
+CREATE TABLE IF NOT EXISTS resources (
+  id          VARCHAR(64) PRIMARY KEY,
+  project_id  VARCHAR(64) NOT NULL,
+  kind        VARCHAR(16) NOT NULL CHECK (kind IN ('doc', 'decision', 'outcome')),
+  title       VARCHAR(200) NOT NULL,
+  summary     VARCHAR(500),
+  content     TEXT,
+  source      VARCHAR(500),
+  created_by  VARCHAR(64),
+  created_at  VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at  VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_resources_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_resources_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_resources_project (project_id, kind, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 引用规范化：资料↔事项固定 resource_id=资料；资料↔资料按资源 id 字典序存放（resource_id < target_id），同一对只存一条。
+CREATE TABLE IF NOT EXISTS resource_links (
+  id           VARCHAR(64) PRIMARY KEY,
+  project_id   VARCHAR(64) NOT NULL,
+  resource_id  VARCHAR(64) NOT NULL,
+  target_type  VARCHAR(16) NOT NULL CHECK (target_type IN ('item', 'resource')),
+  target_id    VARCHAR(64) NOT NULL,
+  context      VARCHAR(500),
+  created_by   VARCHAR(64),
+  created_at   VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_resource_links_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_resource_links_resource FOREIGN KEY (resource_id) REFERENCES resources(id) ON DELETE CASCADE,
+  CONSTRAINT fk_resource_links_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  UNIQUE KEY uk_resource_links (resource_id, target_type, target_id),
+  INDEX idx_resource_links_target (project_id, target_type, target_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

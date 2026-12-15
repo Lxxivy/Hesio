@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-01 成员管理 → FR-10 贡献证据 → FR-11 通知/订阅/已读/阻塞事件与旧深链 → FR-12 数据导出/备份/恢复 → 18 条路由（含 /ai、/agents、/members、/contribution、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板/项目成员页/贡献确认页交互 headless Chrome
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-01 成员管理 → FR-10 贡献证据 → FR-11 通知/订阅/已读/阻塞事件与旧深链 → FR-05 项目资料库与引用 → FR-12 数据导出/备份/恢复 → 18 条路由的 headless 渲染（含 /ai、/agents、/members、/contribution、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板/项目成员页/贡献确认页交互 headless Chrome（资料库与资料详情两路由由专属真实浏览器脚本覆盖）
 pnpm run e2e
 ```
 
@@ -77,7 +77,7 @@ pnpm run e2e
 ## 技术结构
 
 ```text
-web/                               Vue 3 + Vite 前端（18 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/members 项目成员、/project/:projectId/list 事项列表、/project/:projectId/canvas 自由画布与 /settings 设置页；统一 API 客户端，5 套外观主题）
+web/                               Vue 3 + Vite 前端（20 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/members 项目成员、/project/:projectId/list 事项列表、/project/:projectId/resources 项目资料库、/resources/:resourceId 资料详情、/project/:projectId/canvas 自由画布与 /settings 设置页；统一 API 客户端，5 套外观主题）
 server/
   build.gradle / gradlew*          Gradle Wrapper（Spring Boot 3.5.5、Java 21）
   src/main/java/com/hesio/
@@ -201,6 +201,17 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **旧深链兼容**：历史通知或书签的 `#/changes/:id`、`#/discussions/:id` 不再依赖调用方附带 `?project=`；`ChangeRequestView` / `DiscussionsView` 在挂载及同页参数变化时以 id 反查所属项目，规范化为 `#/changes?project=…&change=…` 或 `#/discussions?project=…&discussion=…` 后再加载详情，未知 id 与失败有错误态；既有 `/items/:id` 兼容路由保留。
 - **接口**（`docs/design/api-contract.md` 第 16 节）：`GET /api/notifications?unread=1&kind=&projectId=&limit=`（`limit` 1～100，默认 50；未知 `kind`、`limit` 非法返回 `400 validation_error`）、`POST /api/notifications/:id/read`、`POST /api/notifications/:id/unread`、`POST /api/notifications/read-all`、`GET /api/notifications/subscriptions`（事件目录 + 当前用户项目订阅）、`PUT /api/notifications/subscriptions/:projectId`（`{ kinds: { assign?, review?, mention?, change?, system?, blocked? } }`，非空对象、仅接受六类布尔值、先整体校验后原子写入，未提交类型保持不变）。`notifications.project_id` 列与 `notification_subscriptions` 表由 `DatabaseInitializer` 幂等创建/迁移，旧库无需重建；通知与订阅不参加 FR-12 导出/备份/恢复。
 - **自动化验证**：`scripts/e2e/notif-checks.mjs` 的 `NF-01`～`NF-06`（生产者与 DTO/项目归属/去重、已读与未读/筛选/越权/旧行兼容、订阅目录与默认全开/校验原子性/部分更新持久化、退订抑制真实分发与恢复送达/业务不失败、成员移出后项目筛选与历史隔离及新 @ 不再送达/订阅不可写、登记及解除阻塞通知与退订/恢复）；真实无头 Chrome 专项 `.runtime/ui-notif-check.mjs` 的 97 项断言覆盖未读徽标、五条代表通知可见（指派/提及/变更/阻塞/解除）、筛选/标已读/标未读/全部已读、订阅默认全开与保存/撤销/重新开启、运行时业务操作触发新的阻塞/解除与退订抑制、旧链接整页与同页参数变化的规范化、无控制台异常。临时测试账号、项目、通知与浏览器资料已清理；追加式审计日志按设计保留。
+
+### 项目资料库（FR-05 项目知识沉淀与引用）
+
+每个项目的第 6 个页签 **项目资料**（`/#/project/:projectId/resources`，资料详情 `/#/resources/:resourceId`）把规范文档、决策记录与交付成果收进项目，并可用一条无向关联把资料引用到事项或其他资料；入口、接口与搜索结果都按项目成员身份和角色校验，**归档项目、只读成员仍可阅读但不能写入**。
+
+- **资料与列表**：三类 `kind`——`doc` 文档、`decision` 决策记录、`outcome` 成果；字段为标题（必填，最多 200 字符）、摘要（500）、正文（20,000）、来源/出处（500），自动记录创建者与创建/更新时间，打开资料无需重读项目列表。列表按更新时间倒序，支持类型页签（带全会话计数）、关键词检索（标题/摘要/正文/来源，通配符按字面匹配，最长 100 字符）与刷新；`kind` 保留在 URL，空库/筛选无结果/只读空库有独立引导与清除筛选入口；无摘要卡片有占位说明。超长列表最多返回 50 条。
+- **新建、编辑、删除**：新建与编辑共用表单弹层，类型、标题、摘要、正文、来源可编辑；标题与类型同时在服务端与客户端校验；保存后即时更新页面并保留当前筛选。删除需二次确认，说明会移除引用且不可恢复；删除资料会级联清理它作为来源或目标的全部关联，但**不会删除关联的事项或另一端资料**；成功后返回资料库。每次新建/编辑/删除落一条追加式审计（`resource` 目标、`create/update/delete`，带前后快照差异）。
+- **引用与双向关联**：在资料详情「引用与关联」中可把资料引用到本项目事项（一个事项可被多份资料引用，并记录使用上下文）或关联到本项目另一份资料（资料之间是一条无向边，任意一端详情都展示对端及上下文）。同一目标重复关联返回 `409 link_exists`；不能关联自身、跨项目对象或不存在的对象；解除引用只删除这条关联，保留资料与事项本体。事项详情也提供该事项的引用资料列表。关联/解除当前记在资料的 `update` 审计差异中。
+- **归档与兼容**：项目归档后资料、引用和详情继续可读，界面显示「归档只读」，所有写入返回 `409 project_archived`；解除归档后恢复可写。FR-12 项目导出/完整备份已包含资料与引用，恢复为新项目时重建关联并重映射创建者、负责人，不产生跨项目悬空引用；全局搜索纳入有权限查看的资料；`GET /api/notifications` 等既有行为不受影响。
+- **接口**（`docs/design/api-contract.md` 第 17 节）：`GET/POST /api/projects/:projectId/resources`、`GET/PATCH/DELETE /api/resources/:resourceId`、`POST /api/resources/:resourceId/links`、`DELETE /api/resource-links/:linkId`、`GET /api/items/:itemId/resources`。数据来自既有的 `resources` 与 `resource_links` 表，无需新增迁移。
+- **自动化验证**：`scripts/e2e/resources-checks.mjs` 的 `RS-01`～`RS-05` 覆盖资料 CRUD/校验与审计、只读与非成员隔离及归档、事项/资料双向关联与级联、全局搜索和 FR-12 备份恢复；全量 `verify-e2e` 共 106 项全部通过。真实 Chrome 专项脚本（`.runtime/ui-res-check.mjs`，89 项断言）覆盖空库→新建→筛选/搜索→编辑→双向引用/解除→删除→归档/解档→只读观察者与浏览器控制台零异常；证据见 `docs/design/verification.md`。
 
 ## 文档
 

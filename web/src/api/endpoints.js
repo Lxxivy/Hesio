@@ -123,6 +123,16 @@ export const endpoints = {
     layout: (projectId) => `/projects/${seg(projectId)}/canvas/layout`,
   },
 
+  // FR-05 项目资料库：可链接到事项/其他资料的文档、决策与成果记录
+  resources: {
+    list: (projectId) => `/projects/${seg(projectId)}/resources`,
+    create: (projectId) => `/projects/${seg(projectId)}/resources`,
+    detail: (resourceId) => `/resources/${seg(resourceId)}`,
+    links: (resourceId) => `/resources/${seg(resourceId)}/links`,
+    link: (linkId) => `/resource-links/${seg(linkId)}`,
+    itemResources: (itemId) => `/items/${seg(itemId)}/resources`,
+  },
+
   // FR-12 项目数据可携带：导出（JSON/CSV）、owner 完整备份、从备份恢复为新项目
   projectData: {
     export: (projectId) => `/projects/${seg(projectId)}/export`,

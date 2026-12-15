@@ -177,6 +177,39 @@ public class SearchService {
             changes.add(m);
         }
 
+        // ---- resources (FR-05 knowledge library) ---------------------------
+        Scope resourceScope = projectScope("r.project_id", visibleProjectIds);
+        List<Object> resourceParams = new ArrayList<>(resourceScope.params);
+        resourceParams.add(like);
+        resourceParams.add(like);
+        resourceParams.add(like);
+        resourceParams.add(like);
+        resourceParams.add(RESULT_LIMIT);
+        List<Map<String, Object>> resourceRows = jdbc.queryForList(
+                "SELECT r.id, r.project_id, r.title, r.kind, r.summary, r.source, r.updated_at,"
+                        + " p.name AS project_name"
+                        + " FROM resources r JOIN projects p ON p.id = r.project_id"
+                        + " WHERE " + resourceScope.sql
+                        + " AND (r.title" + LIKE + " OR COALESCE(r.summary, '')" + LIKE
+                        + " OR COALESCE(r.content, '')" + LIKE + " OR COALESCE(r.source, '')" + LIKE + ")"
+                        + " ORDER BY r.updated_at DESC, r.id ASC LIMIT ?",
+                resourceParams.toArray());
+        List<Map<String, Object>> resourceItems = new ArrayList<>();
+        for (Map<String, Object> row : resourceRows) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            String kind = String.valueOf(row.get("kind"));
+            m.put("id", row.get("id"));
+            m.put("title", row.get("title"));
+            m.put("kind", kind);
+            m.put("kindLabel", "doc".equals(kind) ? "文档" : "decision".equals(kind) ? "决策记录" : "outcome".equals(kind) ? "成果" : kind);
+            m.put("summary", row.get("summary"));
+            m.put("source", row.get("source"));
+            m.put("projectId", row.get("project_id"));
+            m.put("projectName", row.get("project_name"));
+            m.put("updatedAt", row.get("updated_at"));
+            resourceItems.add(m);
+        }
+
         // ---- people --------------------------------------------------------
         Scope peopleScope = projectScope("pm.project_id", visibleProjectIds);
         List<Object> peopleParams = new ArrayList<>(peopleScope.params);
@@ -203,6 +236,7 @@ public class SearchService {
         result.put("matters", matters);
         result.put("discussions", discussionItems);
         result.put("changes", changes);
+        result.put("resources", resourceItems);
         result.put("people", people);
         result.put("hiddenCount", (projectId != null && !projectId.isEmpty())
                 ? 0 : hiddenCount(like, visibleProjectIds));
@@ -216,7 +250,7 @@ public class SearchService {
                         + " WHERE " + items.sql
                         + " AND (code" + LIKE + " OR title" + LIKE
                         + " OR COALESCE(description, '')" + LIKE + ")",
-                items, like);
+                items, like, like, like);
 
         Scope discussionScope = hiddenScope("project_id", visibleProjectIds);
         long discussionCount = count(
@@ -226,7 +260,7 @@ public class SearchService {
                         + " OR EXISTS (SELECT 1 FROM messages mq"
                         + " WHERE mq.discussion_id = d.id"
                         + " AND mq.body" + LIKE + "))",
-                discussionScope, like);
+                discussionScope, like, like, like);
 
         Scope changeScope = hiddenScope("project_id", visibleProjectIds);
         long changeCount = count(
@@ -234,16 +268,22 @@ public class SearchService {
                         + " WHERE " + changeScope.sql
                         + " AND (code" + LIKE + " OR title" + LIKE
                         + " OR COALESCE(reason, '')" + LIKE + ")",
-                changeScope, like);
+                changeScope, like, like, like);
 
-        return (int) (itemCount + discussionCount + changeCount);
+        Scope resourceScope = hiddenScope("project_id", visibleProjectIds);
+        long resourceCount = count(
+                "SELECT COUNT(*) AS n FROM resources"
+                        + " WHERE " + resourceScope.sql
+                        + " AND (title" + LIKE + " OR COALESCE(summary, '')" + LIKE
+                        + " OR COALESCE(content, '')" + LIKE + " OR COALESCE(source, '')" + LIKE + ")",
+                resourceScope, like, like, like, like);
+
+        return (int) (itemCount + discussionCount + changeCount + resourceCount);
     }
 
-    private long count(String sql, Scope scope, String like) {
+    private long count(String sql, Scope scope, String... likes) {
         List<Object> params = new ArrayList<>(scope.params);
-        params.add(like);
-        params.add(like);
-        params.add(like);
+        for (String like : likes) params.add(like);
         List<Map<String, Object>> rows = jdbc.queryForList(sql, params.toArray());
         if (rows.isEmpty() || rows.get(0).get("n") == null) return 0L;
         return ((Number) rows.get(0).get("n")).longValue();
