@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from './Icon.vue'
-import ThemePicker from './ThemePicker.vue'
 import { listProjects } from '@/api/projects'
 import { useAuth } from '@/composables/useAuth'
 
@@ -97,9 +96,6 @@ const navs = computed(() => [
       <span v-else class="proj-empty">{{ projectsLoaded ? '暂无可访问的项目' : '正在加载项目…' }}</span>
     </div>
 
-    <div class="side-foot">
-      <ThemePicker />
-    </div>
   </aside>
 </template>
 
@@ -252,11 +248,6 @@ const navs = computed(() => [
   font-size: 12px;
   line-height: 1.6;
   color: var(--txt-3);
-}
-
-.side-foot {
-  margin-top: auto;
-  padding-bottom: 12px;
 }
 
 .foot-link {

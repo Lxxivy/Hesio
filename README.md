@@ -102,7 +102,7 @@ docs/design/                        API 契约、验证报告、设计资料与�
 
 鉴权为自建账号（登录页自助注册 `POST /api/auth/register`，或 `HESIO_SEED=true` 时的种子账号）+ HttpOnly / SameSite=Lax Cookie Session（`hesio_session`，会话落库、7 天有效；登录页「在此设备保持登录 7 天」勾选对应 `remember` 参数，取消勾选则为浏览器会话 Cookie）；角色 `owner` / `member` / `viewer` 由服务端强校验（用例对照见 `docs/design/api-contract.md`）。所有写操作落审计表（数据库触发器禁止 UPDATE / DELETE）；错误统一 `{error:{code,message,details?}}`，分页集合统一 `{total,items,page,pageSize}`。
 
-界面入口：左下角「外观」色点或右上角头像菜单 →「外观与主题」/ 设置页可切换 5 套主题（工单板、纸张、蓝图、冷雾、高对比）；顶栏支持 `Ctrl/⌘+K` 聚焦搜索、通知跳转定位、帮助与快捷键弹窗。
+界面入口：右上角头像菜单 →「外观与主题」或设置页可切换 5 套主题（工单板、纸张、蓝图、冷雾、高对比）；顶栏支持 `Ctrl/⌘+K` 聚焦搜索、通知跳转定位、帮助与快捷键弹窗。
 
 ## 文档
 

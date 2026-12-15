@@ -206,8 +206,8 @@ Hesio
 切换方式（优先级从高到低）：
 
 1. URL 参数 —— `?theme=paper#/workbench`；在界面里切换主题时地址栏会同步写入（`history.replaceState`，不新增历史记录，路由跳转后由 `router.afterEach` 补回），可直接复制给队员
-2. 侧栏底部「外观」圆点（`web/src/components/ThemePicker.vue`）
-3. 原型索引页底部的主题卡片
+2. 右上角头像菜单「外观与主题」→ 设置页的主题卡片（`web/src/views/SettingsView.vue`）
+3. 设置页主题区的「恢复默认」按钮（回到「工单板」）
 4. 记忆在上一次选择（`localStorage['hesio-theme']`），首次访问回落 `ledger`
 
 优先级：**URL 参数 > localStorage > 默认**。所以带着 `?theme=` 的链接永远按链接里的主题打开；切回默认主题「工单板」时会移除该参数，地址保持干净。

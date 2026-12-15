@@ -130,7 +130,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
             <div>
               <h3 class="help-h3">外观、账号与通知</h3>
               <p class="help-p">
-                点右上角头像打开账号菜单，即可进入「设置」或「外观与主题」，地址栏的 ?theme= 参数会随主题切换同步；左下角的「外观」色点也能快速切换。设置页里还能查看账号信息与快捷键，顶栏「通知」角标则提示未读事项。
+                点右上角头像打开账号菜单，即可进入「设置」或「外观与主题」，地址栏的 ?theme= 参数会随主题切换同步。设置页里还能查看账号信息与快捷键，顶栏「通知」角标则提示未读事项。
               </p>
             </div>
             <button type="button" class="btn btn--sm" @click="emit('goto-settings')">

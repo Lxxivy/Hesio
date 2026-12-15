@@ -196,7 +196,6 @@ onMounted(async () => {
           <Icon name="info" :size="13" />
           <span>
             主题只改变配色，不改布局、字体与字号。切换会更新地址栏的 <code>?theme=</code> 参数并保存在本机，复制链接可把同一主题分享给队员。
-            左下角的「外观」色点也可以快速切换。
           </span>
         </footer>
       </section>
