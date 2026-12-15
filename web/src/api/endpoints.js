@@ -113,4 +113,11 @@ export const endpoints = {
     node: (projectId, nodeId) => `/projects/${seg(projectId)}/canvas/nodes/${seg(nodeId)}`,
     layout: (projectId) => `/projects/${seg(projectId)}/canvas/layout`,
   },
+
+  // FR-12 项目数据可携带：导出（JSON/CSV）、owner 完整备份、从备份恢复为新项目
+  projectData: {
+    export: (projectId) => `/projects/${seg(projectId)}/export`,
+    backup: (projectId) => `/projects/${seg(projectId)}/backup`,
+    restore: () => '/projects/restore',
+  },
 }

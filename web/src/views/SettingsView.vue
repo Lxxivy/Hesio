@@ -11,6 +11,7 @@ import { THEMES, theme, setTheme } from '@/composables/theme'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 import { listProjects } from '@/api/projects'
+import { downloadProjectBackup, exportProject, restoreProjectBackup } from '@/api/data'
 
 const route = useRoute()
 const router = useRouter()
@@ -46,6 +47,137 @@ const previewOf = (id) => PREVIEW[id] || PREVIEW.ledger
 
 const projectCount = ref(null)
 const loggingOut = ref(false)
+
+// ----- FR-12 数据导出 / 备份 / 恢复 -----
+const dataProjects = ref([])
+const dataProjectId = ref(typeof route.query.project === 'string' ? route.query.project : '')
+const dataBusy = ref('')
+const restoreInput = ref(null)
+const selectedDataProject = computed(() => dataProjects.value.find((p) => p.id === dataProjectId.value) || null)
+const canBackup = computed(() => selectedDataProject.value?.role === 'owner')
+const dataScopeText = computed(() => {
+  const p = selectedDataProject.value
+  if (!p) return '当前账号暂无可导出的项目'
+  if (p.role === 'owner') return '负责人：可导出 JSON / CSV，并下载含审计日志与 AI 成员配置的完整备份'
+  if (p.role === 'member') return '成员：可导出 JSON / CSV；JSON 不含审计日志，完整备份仅负责人可下载'
+  return '只读成员：可导出 JSON / CSV；JSON 不含审计日志'
+})
+
+function fileStem(p) {
+  const key = String(p?.projectKey || p?.project_key || p?.id || 'project').replace(/[^A-Za-z0-9_-]+/g, '-')
+  return key || 'project'
+}
+
+function triggerBrowserDownload(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
+async function loadDataProjects() {
+  try {
+    const data = await listProjects({}, { silent: true })
+    const list = Array.isArray(data?.items) ? data.items : []
+    dataProjects.value = list
+    if (!dataProjectId.value || !list.some((p) => p.id === dataProjectId.value)) {
+      dataProjectId.value = list[0]?.id || ''
+    }
+  } catch {
+    dataProjects.value = []
+  }
+}
+
+async function handleExport(format) {
+  const project = selectedDataProject.value
+  if (!project || dataBusy.value) return
+  dataBusy.value = `export-${format}`
+  try {
+    const { blob, filename } = await exportProject(project.id, format)
+    const fallback = format === 'csv' ? `hesio-items-${fileStem(project)}.csv` : `hesio-export-${fileStem(project)}.json`
+    triggerBrowserDownload(blob, filename || fallback)
+    notifySuccess(format === 'csv' ? '已导出事项 CSV' : project.role === 'owner' ? '已导出项目 JSON（含审计日志）' : '已导出项目 JSON')
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    dataBusy.value = ''
+  }
+}
+
+async function handleBackup() {
+  const project = selectedDataProject.value
+  if (!project || dataBusy.value) return
+  if (project.role !== 'owner') {
+    notifyError('只有项目负责人可以下载完整备份')
+    return
+  }
+  dataBusy.value = 'backup'
+  try {
+    const { blob, filename } = await downloadProjectBackup(project.id)
+    triggerBrowserDownload(blob, filename || `hesio-backup-${fileStem(project)}.json`)
+    notifySuccess('完整备份已生成并下载，请妥善保管备份文件')
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    dataBusy.value = ''
+  }
+}
+
+function pickRestoreFile() {
+  if (dataBusy.value) return
+  restoreInput.value?.click()
+}
+
+async function handleRestoreFile(event) {
+  const input = event.target
+  const file = input?.files?.[0]
+  if (!file || dataBusy.value) {
+    if (input) input.value = ''
+    return
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    notifyError('备份文件过大（上限 8 MB）')
+    input.value = ''
+    return
+  }
+  dataBusy.value = 'restore'
+  try {
+    // 关键：读取原始文本并原样 POST，不能 JSON.parse → JSON.stringify 往返，
+    // 否则 48.0 这类小数的字面形式被改写，服务端 SHA-256 校验会失败。
+    const raw = await file.text()
+    let preview = null
+    try {
+      preview = JSON.parse(raw)
+    } catch {
+      throw new Error('备份文件不是有效的 JSON')
+    }
+    if (preview?.format !== 'hesio.backup.v1') {
+      throw new Error('请选择 Hesio 生成的完整备份文件（format 应为 hesio.backup.v1）')
+    }
+    const data = await restoreProjectBackup(raw)
+    const restored = data?.restore?.restored || {}
+    const skipped = Array.isArray(data?.restore?.skippedMembers) ? data.restore.skippedMembers.length : 0
+    const name = data?.project?.name || preview?.project?.name || '未命名项目'
+    notifySuccess(
+      `已恢复为新项目「${name}」：${restored.items ?? 0} 个事项、${restored.discussions ?? 0} 条讨论、${restored.canvasNodes ?? 0} 个画布节点` +
+        (skipped ? `；${skipped} 位原成员未匹配已跳过` : ''),
+    )
+    await loadDataProjects()
+    if (data?.project?.id) {
+      router.push({ path: `/project/${data.project.id}/board` })
+    }
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    dataBusy.value = ''
+    if (input) input.value = ''
+  }
+}
 
 const keys = [
   { label: '打开搜索', keys: ['Ctrl / ⌘', 'K'] },
@@ -85,7 +217,12 @@ function scrollToSection() {
   const section = typeof route.query.section === 'string' ? route.query.section : ''
   if (!section) return
   nextTick(() => {
-    const el = section === 'appearance' ? document.getElementById('settings-appearance') : null
+    const el =
+      section === 'appearance'
+        ? document.getElementById('settings-appearance')
+        : section === 'data'
+          ? document.getElementById('settings-data')
+          : null
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
@@ -100,6 +237,7 @@ onMounted(async () => {
   } catch {
     projectCount.value = null
   }
+  await loadDataProjects()
 })
 </script>
 
@@ -198,6 +336,106 @@ onMounted(async () => {
             主题只改变配色，不改布局、字体与字号。切换会更新地址栏的 <code>?theme=</code> 参数并保存在本机，复制链接可把同一主题分享给队员。
           </span>
         </footer>
+      </section>
+
+      <!-- FR-12 数据导出 / 备份 / 恢复 -->
+      <section id="settings-data" class="panel data-panel">
+        <header class="panel-head">
+          <div class="ap-title">
+            <h3 class="panel-title">数据导出、备份与恢复</h3>
+            <span class="panel-note">FR-12 · 项目数据可携带</span>
+          </div>
+          <span class="panel-note data-format-note">JSON / CSV · 备份 SHA-256 校验</span>
+        </header>
+        <div class="panel-body data-body">
+          <div class="data-scope">
+            <label class="data-label" for="data-project">项目范围</label>
+            <select
+              id="data-project"
+              v-model="dataProjectId"
+              class="data-select"
+              :disabled="!!dataBusy || !dataProjects.length"
+              aria-label="选择要导出或备份的项目"
+            >
+              <option v-if="!dataProjects.length" value="">暂无可导出的项目</option>
+              <option v-for="p in dataProjects" :key="p.id" :value="p.id">
+                {{ p.name }} ·
+                {{ p.role === 'owner' ? '负责人' : p.role === 'member' ? '成员' : '只读成员' }}
+              </option>
+            </select>
+            <span class="data-hint">{{ dataScopeText }}</span>
+          </div>
+
+          <div class="data-actions">
+            <button
+              type="button"
+              class="btn btn--sm data-export-json"
+              :disabled="!dataProjectId || !!dataBusy"
+              @click="handleExport('json')"
+            >
+              <Icon name="download" :size="14" />
+              导出项目 JSON
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm data-export-csv"
+              :disabled="!dataProjectId || !!dataBusy"
+              @click="handleExport('csv')"
+            >
+              <Icon name="file" :size="14" />
+              导出事项 CSV
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm btn--primary data-backup"
+              :disabled="!canBackup || !!dataBusy"
+              :title="canBackup ? '生成含校验和的完整备份并下载' : '仅项目负责人可下载完整备份'"
+              @click="handleBackup"
+            >
+              <Icon name="download" :size="14" />
+              {{ dataBusy === 'backup' ? '正在生成备份…' : '生成并下载完整备份' }}
+            </button>
+            <span class="data-divider" aria-hidden="true"></span>
+            <button
+              type="button"
+              class="btn btn--sm data-restore-btn"
+              :disabled="!!dataBusy"
+              @click="pickRestoreFile"
+            >
+              <Icon name="refresh" :size="14" />
+              {{ dataBusy === 'restore' ? '正在恢复…' : '从备份恢复…' }}
+            </button>
+            <input
+              ref="restoreInput"
+              class="data-restore-input"
+              type="file"
+              accept=".json,application/json"
+              hidden
+              @change="handleRestoreFile"
+            />
+          </div>
+
+          <div class="data-restore-result" aria-live="polite">
+            <span v-if="dataBusy === 'restore'">正在校验备份并创建新项目，请稍候…</span>
+            <span v-else-if="!dataProjects.length">当前账号没有任何项目，无法导出或备份；可先从已有备份恢复一个新项目。</span>
+            <span v-else>恢复不会覆盖任何既有项目：校验通过后会创建一个归你所有的新项目，并自动跳转到该项目。</span>
+          </div>
+
+          <ul class="data-notes">
+            <li>
+              <b>项目 JSON</b>：项目、阶段、成员、事项与验收条件、交付物、依赖、讨论与消息、变更申请、贡献记录、自由画布、AI 成员与委派历史。不包含密码、会话、AI 密钥与钱包流水；审计日志仅负责人导出时附带。
+            </li>
+            <li>
+              <b>事项 CSV</b>：仅事项明细（编号、标题、类型、状态、阶段、负责人、验收进度、依赖、截止日期、阻塞情况、创建/更新时间），UTF-8 带 BOM，可直接用表格软件打开。
+            </li>
+            <li>
+              <b>完整备份</b>：仅项目负责人可下载，在项目 JSON 基础上附带完整审计日志与 SHA-256 校验和；恢复时校验和不匹配会被拒绝。
+            </li>
+            <li>
+              <b>恢复规则</b>：只接受 <code>hesio.backup.v1</code> 备份文件（上限 8 MB），请在下载后保持文件原样。恢复出的新项目会分配新的项目键与事项编号；原成员按用户名匹配到本系统已有账号，未匹配的成员及其 AI 成员、委派会被跳过；不恢复通知、AI 抽取建议、AI 设置与钱包。
+            </li>
+          </ul>
+        </div>
       </section>
 
       <div class="cols">
@@ -725,6 +963,120 @@ kbd {
   }
   .cols {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ----- FR-12 数据导出 / 备份 / 恢复 ----- */
+.data-panel {
+  scroll-margin-top: 4px;
+}
+
+.data-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.data-format-note {
+  white-space: nowrap;
+}
+
+.data-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.data-label {
+  font-size: 12px;
+  color: var(--txt-3);
+  white-space: nowrap;
+}
+
+.data-select {
+  min-width: 240px;
+  max-width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md, 8px);
+  background: var(--bg-sunken);
+  color: var(--txt);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.data-select:focus-visible {
+  outline: 2px solid var(--accent-ring, var(--accent));
+  outline-offset: 1px;
+}
+
+.data-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.data-hint {
+  font-size: 11.5px;
+  color: var(--txt-3);
+  line-height: 1.5;
+}
+
+.data-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.data-divider {
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--line);
+}
+
+.data-restore-result {
+  padding: 9px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md, 8px);
+  background: var(--bg-sunken);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--txt-2, var(--txt-3));
+}
+
+.data-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 0 16px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--txt-3);
+}
+
+.data-notes b {
+  color: var(--txt-2, var(--txt));
+  font-weight: 600;
+}
+
+.data-notes code {
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+  font-size: 11px;
+  color: var(--txt-2, var(--txt-3));
+}
+
+@media (max-width: 640px) {
+  .data-select {
+    min-width: 0;
+    width: 100%;
+  }
+  .data-divider {
+    display: none;
   }
 }
 </style>

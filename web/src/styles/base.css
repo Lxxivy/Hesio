@@ -158,6 +158,12 @@ ul {
   color: var(--txt);
 }
 
+/* 禁用态统一基线：半透明 + 禁止指针，避免不可用按钮看起来仍可点击 */
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .btn--primary {
   background: var(--btn-solid);
   border-color: var(--btn-solid);

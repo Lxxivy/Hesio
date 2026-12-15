@@ -768,3 +768,43 @@ interface AuditLogDto {
 - `scripts/e2e/canvas-checks.mjs`：`CV-01` 权限/初始空画布/新增事项与资料卡/字段校验与错误路径；`CV-02` 批量保存（updated/received）、重复保存幂等、越权/跨项目/404/校验、事项业务字段与 `updated_at` 不变；`CV-03` 资料卡编辑/删除、事项节点只读、viewer 只读、移出后再次放入、归档后所有写入 409 且无部分修改；`CV-04` 表结构/外键/唯一键/CHECK 约束终态、`canvas_nodes` 持久化、审计计数与说明。
 - `scripts/e2e/ui-checks.mjs`：`UI-ROUTE-16` 验证 `/project/:projectId/canvas` 路由渲染与接口请求；`UI-CANVAS` 在全新种子库的空画布上验证五视图切换高亮、新建资料卡并刷新持久、从托盘放入事项、真实鼠标拖动并落库、刷新保留、移出恢复托盘、无运行时错误。
 - 真实浏览器全流程另见 `.runtime/ui-canvas-check.mjs`（临时项目 4 事项 + 资料卡：空态、放入全部、四类状态/类型/阻塞/里程碑标签、新建与校验、真实鼠标拖动事项与资料卡、120% 缩放与刷新保留、仅我负责/类型筛选、viewer 只读、member 协作、归档只读、390px 窄屏、删除资料卡/移出事项确认与取消、再次放入，截图 `.runtime/shots/canvas-*.png`）。
+
+## 13. 数据导出、备份与恢复（FR-12 数据可携带）
+
+实现：`server/src/main/java/com/hesio/api/data/ProjectDataController.java`、`ProjectDataService.java`；前端 `web/src/views/SettingsView.vue`（设置页「数据导出、备份与恢复」面板，`#settings-data` / `?section=data`）、`web/src/api/data.js`；端到端用例 `scripts/e2e/data-checks.mjs`。
+
+### 13.1 角色、格式与安全边界
+
+- **导出**：项目任意成员（owner / member / viewer）可调用 `export`；非成员 `403 forbidden`，未登录 `401`，项目不存在 `404 project_not_found`。JSON 导出 `hesio.export.v1` 的 `scope` 对 owner 为 `"owner"`（含 `data.auditLog`），对 member/viewer 为 `"read"`（不含审计）；其余业务数据范围相同。CSV 仅事项明细，任何项目成员可导出。
+- **备份**：仅项目 owner 可调用 `backup`（`ProjectAccessService.OWNER_ONLY`，member/viewer `403 forbidden`）；备份恒含审计日志。
+- **恢复**：任意已登录的账号可调用 `restore`（不要求是备份来源项目的成员）；`type=agent` 的 AI 协作成员账号 `403 forbidden`（"AI 协作成员账号不能执行备份恢复"）；未登录 `401`。
+- **不导出的数据**：密码哈希、会话、AI API 密钥（`ai_settings` 整体不导出）、AI 提取建议 `ai_proposals`、AI 运行记录 `ai_runs`、钱包 `ai_wallets` 与额度流水 `ai_credit_ledger`、通知 `notifications`；`users` 快照仅含公开资料字段（用户名、姓名、头像色等，不含密码/邮箱隐私以外的凭证）。`project_agents` 与 `agent_delegations` 属于项目协作数据，随导出与备份返回。
+- **大小与响应头**：前端读取备份文件上限 8 MB 并原样提交原始文本；JSON/备份响应 `Content-Type: application/json`，CSV 为 `text/csv; charset=UTF-8`；三个下载端点均带 `Content-Disposition: attachment; filename="…"`。
+
+### 13.2 端点清单
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/projects/:projectId/export?format=json\|csv` | `format` 省略或空白按 `json`；不支持的格式 `400`（"不支持的导出格式：…（仅支持 json 或 csv）"）。JSON 文件名 `hesio-export-<key>.json`、CSV 文件名 `hesio-items-<key>.csv`（`<key>` 为项目 key 过滤 `[A-Za-z0-9_-]` 后的值）。JSON 响应顶层 `{format:"hesio.export.v1", exportedAt, exportedBy:{id,name,username?}, scope:"owner"\|"read", project:项目头, summary:各集合计数, data}`。 |
+| GET | `/api/projects/:projectId/backup` | 文件名 `hesio-backup-<key>.json`。响应顶层 `{format:"hesio.backup.v1", version:1, exportedAt, exportedBy, project, summary, checksum, data}`。 |
+| POST | `/api/projects/restore` | 请求体为备份文件**原始文本**（`Content-Type: application/json` 或 `text/plain`，不要求先解析再序列化；校验和基于服务端收到的 `data` 重新计算）。成功 `201`：`{project:<新项目详情>, restore:{sourceProjectId, sourceProjectKey, sourceProjectName, backupExportedAt, checksum, restored:{stages,members,projectAgents,agentDelegations,items,acceptance,deliverables,dependencies,discussions,messages,changeRequests,changeRequestItems,contributionRows,canvasNodes}, skippedMembers:[{userId,username,role}], skippedAgents:[userId…], aiSettingsRestored:false}}`。 |
+
+`data` 集合：`project`（项目自身字段）、`stages`、`members`（成员 + 用户公开资料）、`projectAgents`、`agentDelegations`、`items`、`acceptance`、`deliverables`、`dependencies`、`discussions`、`messages`、`changeRequests`、`changeRequestItems`、`contributionRows`、`canvasNodes`、`users`（用户快照）、`auditLog`（仅 owner 导出与备份）。`summary` 为这些集合的计数摘要；`checksum` 为 `"sha256:" + 十六进制(SHA-256(服务端 JSON 序列化后的 data))`，对同一份数据连续备份结果稳定。
+
+### 13.3 CSV 事项表
+
+- 列顺序固定 13 列：`编号,标题,类型,状态,阶段,负责人,验收完成/总数,依赖,截止日期,是否阻塞,阻塞原因,创建时间,更新时间`；每个项目一行表头，行序按 `position, code`；验收列为 `已完成/总数`（无验收 `0/0`），依赖为前置（该事项依赖的）事项编号以 `; ` 连接，阻塞为 `是`/`否`。
+- UTF-8 BOM 开头（原始字节 `EF BB BF`），行结束符 CRLF；字段含逗号、双引号、换行或回车时用双引号包裹并把内部 `"` 转义为 `""`；字段以 `= + - @ \t \r` 开头时前置单引号 `'` 防表格公式注入（先加单引号再按需加引号）。状态/类型/阶段等为存储原值（如 `doing` / `task` / 阶段名）。
+
+### 13.4 恢复校验与映射规则
+
+- 校验顺序（失败均为 `400 invalid_backup`，不写入任何数据，不消耗或改动原项目）：空体/纯空白 → `备份文件为空，请选择有效的 Hesio 备份 JSON 文件`；非 JSON → `备份文件不是有效的 JSON`；非对象 → `备份文件格式不正确`；`format != hesio.backup.v1` → `不支持的备份格式：仅接受 Hesio 生成的 hesio.backup.v1 备份文件`；`version != 1` → `不支持的备份版本`；缺 `data` 对象 → `备份文件缺少 data 数据`；缺 `checksum` 或不匹配 → `备份校验失败：文件可能已被修改或损坏`；缺 `project` → `备份文件缺少项目信息`。
+- 恢复在单个事务中创建**新项目**，从不覆盖已有项目；`project_key` 与原 key 冲突时追加 `-2`、`-3`…（截断 24 字符以内），项目 `id` 同步唯一化，新事项编号前缀取新 key 大写；恢复者成为新项目 `owner`，原 `owner`（若能按用户名映射到现有账号且不是恢复者）保留为 `member`，其余成员按用户名映射并保留 `member`/`viewer` 角色，无法映射的人类成员跳过并列入 `skippedMembers`；同名用户由当前账号接管。
+- 恢复的项目状态一律为 `active`，`current_stage` 指向映射后的阶段；阶段、成员、AI 成员配置 `project_agents`（角色头衔、职责、能力标签、工具、访问范围，`created_by` 映射不到时归恢复者）、委派历史、事项（标题/类型/状态/负责人/验收人/日期/阻塞/标签/协作人/位置与时间戳）、验收条件、交付物、依赖、讨论与消息、计划变更、贡献确认、画布节点（含浮点坐标与资料卡内容）全部以新主键重建，原内部引用关系保持；各表写入时会话安全地限制取值域（如非法类型/状态回退默认值）。AI 成员无法按用户名映射到既有 `type=agent` 用户时跳过并列入 `skippedAgents`（不新建 AI 用户）。
+- **不恢复**：通知、AI 提取建议与运行记录、AI 设置（因此页面提示恢复后需重新配置官方/自定义 AI）、钱包与额度流水；恢复本身只在新项目写一条 `create` 审计（`target_type=project`，说明「从备份恢复项目」并附恢复统计 diff）。`ai_settings` 等敏感数据保留在源项目，不受恢复影响。数据约束错误在事务内回滚并转换为 `400 invalid_backup`（"备份数据无法恢复：…"）。
+
+### 13.5 前端面板与自动化验证对照
+
+- 设置页（任何已登录用户可见）：项目下拉仅列出当前账号有权访问的项目，显示 `名称 · 角色`；`导出项目 JSON`、`导出事项 CSV` 对所有角色可用（浏览器下载对应附件）；`生成并下载完整备份` 仅 owner 可用，非 owner 按钮禁用并提示；`从备份恢复…` 打开本地文件选择，读取上限 8 MB，提交前在前端先判断是否为 JSON 及 `format`，最终以服务端校验为准；成功后提示恢复摘要（事项/讨论/画布节点数）并跳转到新项目看板 `/project/<新 id>/board`。无项目时面板显示空态说明。导出/备份通过 Blob 下载并提示成功；失败显示服务端可读消息。
+- `scripts/e2e/data-checks.mjs`：`DT-01` 导出权限与范围（viewer/member/owner 均可、非成员 403、匿名 401）、JSON 结构/脱敏（无密码、无 aiSettings、无凭证）、CSV 字节级 BOM/表头/转义/公式注入防护；`DT-02` 备份仅 owner、格式/版本/校验和稳定性与摘要、连续两次 checksum 一致、备份附件头；`DT-03` 恢复参数校验（匿名 401、空体/非 JSON/错误 format/错误 version/缺 data/篡改 data/伪造 checksum/直接提交导出文件均 400 且不创建项目）；`DT-04` 同库往返恢复（成员映射、原 owner 降级、引用重建、画布小数坐标与 checksum 保持、审计仅一条、原项目不被修改、再次恢复生成独立副本、项目隔离）。
+- `scripts/e2e/ui-checks.mjs` 的 `UI-ROUTE-17` 验证 `/settings?section=data` 路由渲染；真实浏览器全流程见 `.runtime/ui-data-check.mjs`（导出下载、owner 生成备份、member 禁用备份、上传损坏备份报错、合法备份恢复跳转新项目并核对事项与审计、截图 `.runtime/shots/data-*.png`）。

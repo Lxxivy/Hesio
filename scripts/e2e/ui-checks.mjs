@@ -1,4 +1,4 @@
-// 前端 14 个 hash 路由的 headless Chrome 渲染检查（CDP，无第三方依赖）。
+// 前端 17 个 hash 路由（含设置页数据面板 ?section=data）的 headless Chrome 渲染检查（CDP，无第三方依赖）。
 // 断言：路由路径正确、页面有且可读到主标题（h1）、无未捕获异常 / console.error / 非预期失败请求 / 非预期 4xx-5xx。
 
 import path from 'node:path';
@@ -165,6 +165,13 @@ function routeList(targets) {
         new RegExp(`^/api/items\\?project=${pid}(&|$)`),
         new RegExp(`^/api/projects/${pid}/canvas$`),
       ],
+    },
+    {
+      id: 'UI-ROUTE-17',
+      path: '/settings?section=data',
+      expectPath: '/settings',
+      label: '设置 · 数据导出、备份与恢复',
+      apiExpect: [/^\/api\/projects$/],
     },
   ];
 }
@@ -359,7 +366,7 @@ export async function runUiChecks() {
       c.note(`hash=${probe?.hash}；h1=「${probe?.h1s?.[0] ?? ''}」；title=「${probe?.title ?? ''}」；bodyLength=${probe?.bodyLength}；API ${apiOk.length} 个 2xx 调用（${apiBrief.slice(0, 300)}）${apiExpectNote}；预期 401 守卫探针 ${collector.authProbe401 ?? 0} 次`);
     };
 
-    // --- 14 个路由：先以匿名态打开 /login 与 /register ---
+    // --- 16 个路由：先以匿名态打开 /login 与 /register ---
     const anonymousRoutes = routes.filter((route) => route.anonymous);
     const appRoutes = routes.filter((route) => !route.anonymous);
     let loginSucceeded = false;
@@ -467,7 +474,7 @@ export async function runUiChecks() {
       c.note(`hash=${probe?.hash}；h1=「${probe?.h1s?.[0] ?? ''}」；bodyLength=${probe?.bodyLength}；API：${apiBrief.slice(0, 300)}；未知路径 → ${probe2?.hash}`);
     });
 
-    // --- 其余 10 个已登录路由 ---
+    // --- 其余已登录路由 ---
     for (const route of appRoutes) {
       await runCheck(G, route.id, `路由 ${route.path}（${route.label}）渲染`, async (c) => {
         if (!loginSucceeded) {

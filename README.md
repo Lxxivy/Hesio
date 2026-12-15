@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → 16 条路由（含 /ai、/agents、/project/:id/list、/project/:id/canvas）+ 设置页/顶栏/列表视图/自由画布交互 headless Chrome
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-12 数据导出/备份/恢复 → 17 条路由（含 /ai、/agents、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板交互 headless Chrome
 pnpm run e2e
 ```
 
@@ -157,6 +157,15 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **留痕与通知**：每次委派/接受/完成/退回都写 `agent_delegations`（保留完整历史）与只追加的审计日志；接受、完成、退回会通知发出人，新委派会通知承接的 AI 成员（成员页展示该 AI 成员的待办委派与项目内全部委派记录）。
 - 接口契约见 `docs/design/api-contract.md` 第 10 节。
 
+### 数据导出、备份与恢复（FR-12 数据可携带）
+
+设置页新增「数据导出、备份与恢复」面板（`/#/settings?section=data`）：选择有权限的项目即可把项目资料带出 Hesio，或从完整备份恢复成一个新项目。入口只对已登录用户展示其有权限的项目，**只读成员也可导出**，完整备份与恢复有更严格的限制：
+
+- **项目导出 JSON / 事项 CSV**（项目任意成员 owner / member / viewer）：`GET /api/projects/:projectId/export?format=json|csv`，浏览器直接下载。JSON 为 `hesio.export.v1` 业务快照：项目、阶段、成员（仅公开资料）、事项、验收、交付物、依赖、标签、讨论与消息、计划变更、贡献确认、画布节点、AI 成员配置与委派历史；**审计日志只随 owner 的导出返回**，其他成员不含；任何导出都不含密码哈希、会话、AI API Key、AI 提取建议与钱包/额度流水。CSV 仅事项表（13 列：编号、标题、类型、状态、阶段、负责人、验收完成/总数、依赖、截止日期、是否阻塞、阻塞原因、创建时间、更新时间），UTF-8 带 BOM、CRLF 换行、字段内逗号/引号/换行按 RFC 4180 转义，对以 `= + - @` 开头的文本及公式型标题加前导单引号防表格公式注入。
+- **完整备份**（仅项目负责人）：`GET /api/projects/:projectId/backup`，下载 `hesio-backup-<key>.json`，格式 `hesio.backup.v1`、`version: 1`，带 `checksum`（`data` 规范化 JSON 的 SHA-256）。包含上述全部协作数据、AI 成员配置、委派记录与审计日志，并附带各集合计数摘要；不含凭证（无密码、无 API Key）。同一份数据连续备份校验和稳定，便于核对文件未被改动。
+- **从备份恢复**（任意已登录的人类账号；AI 协作成员账号不可恢复）：`POST /api/projects/restore`，请求体为备份文件**原始文本**。`format`/`version`/`data`/`checksum` 全部通过校验才会在一个事务中创建**新项目**，不覆盖任何已有项目（重复恢复会再生成独立副本）；新项目编号自动追加后缀（如原 `HESIO` → `HESIO-2`、`HESIO-3`），恢复者成为新项目 owner，原 owner 若在成员中降为 member、其他成员角色保持，AI 成员按用户名重新绑定为 `type=agent` 成员并恢复 `project_agents` 配置（职责、能力、工具、访问范围），委派历史、画布坐标、讨论消息、验收与依赖等原 id 引用关系完整重建。**不恢复**通知、AI 提取建议/运行记录、AI 设置与密钥、钱包与额度流水；恢复本身只在新项目写一条审计（`target_type=project`，动作 `create`，说明来自备份恢复）。校验或解析失败统一返回 `400 invalid_backup`（可读消息区分空文件、非 JSON、格式/版本不支持、缺 data、校验失败），且不产生部分数据；未登录 `401`。备份文件上限 8 MB（前端读取后原样提交）。
+- 接口契约见 `docs/design/api-contract.md` 第 13 节；自动化验证见 `scripts/e2e/data-checks.mjs`（`DT-01`～`DT-04`：导出权限与脱敏/CSV 转义与注入防护、备份结构与校验和稳定、坏备份拒绝、同库往返恢复含成员映射与项目隔离），浏览器回归见 `.runtime/ui-data-check.mjs`（截图 `.runtime/shots/data-*.png`）。
+
 ## 文档
 
 - 需求：`docs/requirements/`
@@ -168,7 +177,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 
 ## 范围与非目标
 
-- 已实现需求 v0.7 的主要业务闭环；FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕（AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为本轮新增的付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。
+- 已实现需求 v0.7 的主要业务闭环；FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕（AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为本轮新增的付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。FR-12 支持项目 JSON/CSV 导出、带 SHA-256 校验和的完整备份与同库恢复为新项目；恢复按用户名映射人类成员，不恢复通知、AI 提取建议、AI 设置/密钥与钱包流水（跨实例迁移还需按部署手册另行迁移库或文件介质）。
 - 不引入状态管理库、UI 组件库、WebSocket/实时推送、SSO、多租户。
 - 单实例 Spring Boot + 单机 MySQL 8 部署，不面向多实例/高并发横向扩展。
 
