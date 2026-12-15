@@ -866,6 +866,99 @@ interface AuditLogDto {
 
 ### 14.5 前端与自动化对照
 
-- 前端入口「项目成员」页 `/#/members?project=…`（侧栏及 `web/src/router/index.js`，`api/projects.js` 的 `listMembers / searchMemberCandidates / addProjectMember / updateProjectMemberRole / removeProjectMember`）。页面结构、交互与截图说明见 `docs/design/Hesio-UI原型设计说明.md` 第 9.6 节。UI 为纯前端调用既有 REST 接口，无额外后端专用端点。
+- 前端入口「项目成员」页 `/#/members?project=…`（侧栏及 `web/src/router/index.js`，`api/projects.js` 的 `listMembers / searchMemberCandidates / addProjectMember / updateProjectMemberRole / removeProjectMember`）。页面结构、交互与截图说明见 `docs/design/Hesio-UI原型设计说明.md` 第 9.7 节。UI 为纯前端调用既有 REST 接口，无额外后端专用端点。
 - `scripts/e2e/members-checks.mjs`：`MB-01` 候选检索（仅 owner；姓名/用户名/不区分大小写、`%` 字面、排除已有成员与 AI 账号、分页边界、非法查询）；`MB-02` 邀请成员与角色权限（201、立即生效、只读不可写/不可管理、重复/非法/越权拒绝并写审计）；`MB-03` 角色变更与负责人转让（成员↔只读、角色未变/非法/非成员/负责人自降被拒、转让后新负责人完整管理权、唯一 owner 不变量）；`MB-04` 移除成员（权限、立即失效、重复 404、重新邀请恢复、候选恢复）；`MB-05` AI 成员隔离（成员接口不得邀请/改角色/移除 AI 账号，AI 协作接口移除后成员关系同步清理）；`MB-06` 审计与不变量（每条成功写操作恰一条审计、失败不写、目标/动作/前后值、`owner_id` 与成员角色一致）。
 - 修复记录（2026-12-16）：此前通用成员写接口未限制账号类型——owner 可通过 `POST/PATCH/DELETE /members` 直接操作 AI 成员账号，可能生成缺少 `project_agents` 画像的 AI 成员或移除成员后残留画像；本轮新增 `assertHumanMemberTarget` 硬化并由 `MB-05` 回归。成员管理界面此前完全缺失，本轮补齐前端与自动化。
+
+## 15. 贡献证据生命周期（FR-10，`/api/contributions`）
+
+实现位于 `server/src/main/java/com/hesio/api/contributions/`（`ContributionsController`、`ContributionsService`），前端入口 `web/src/views/ContributionView.vue`（`/#/contribution?project=…`）与 `web/src/api/contributions.js`。旧版 `POST /contributions/:id/confirm`、`POST /contributions/:id/dispute` 保持兼容；本轮新增手工提交、按事实生成、补充、更正与负责人处理异议。所有接口要求已登录（未登录 `401`），错误体统一 `{error:{code,message,details?}}`；校验失败 `400 validation_error` 时 `details` 为 `[{path,message}]` 数组。
+
+### 15.1 权限总览
+
+- 读取列表：项目 `owner` / `member` / `viewer` 均可；非项目成员 `403`（或项目不存在 `404`）。
+- 手工提交 / 按事实生成 / 补充 / 更正：项目 `owner` 或 `member`；`viewer` 拒绝（`403 forbidden`）；AI 协作成员账号同样 `403`（「AI 协作成员不能提交/生成/修改贡献记录」）。普通成员只能为本人提交、生成，且只能确认/异议/补充/更正**本人**的记录；替他人操作 `403`。负责人可对任意人类成员（`owner`/`member`，不含 `viewer` 与 AI 成员）执行上述操作。
+- `confirm` / `dispute`（旧版决策接口）：负责人任意记录；成员仅本人；`viewer` `403`（「查看者无权确认贡献」）。`resolve`（处理异议）：**仅项目负责人**。历史汇总行（`member_id` 指向旧成员 id 且无对应本系统成员）仍可读，列表不受影响。
+
+### 15.2 贡献记录 DTO
+
+```json
+{
+  "id": "ctr...", "projectId": "p...",
+  "member": { "id": "u...", "name": "张三", "username": "zhangsan", "type": "human" },
+  "title": "完成接口联调", "summary": "…", "source": "manual | generated | legacy", "revision": 3,
+  "submittedBy": { "id": "u...", "name": "张三" }, "submittedAt": "ISO-8601",
+  "items": [{ "itemId": "i...", "title": "接口联调" }],
+  "types": ["交付", "复核"], "kinds": ["delivery", "review"],
+  "evidence": [{ "label": "压测报告", "ref": "report:loadtest-9" }],
+  "history": [{ "id": "cev...", "type": "submit|confirm|dispute|supplement|correct|resolve", "actor": { "id": "u...", "name": "…" }, "at": "ISO-8601", "note": "…" }],
+  "status": "pending | confirmed | disputed", "note": "确认备注或异议说明", "createdAt": "…", "updatedAt": "…"
+}
+```
+
+- `types` 为中文标签、`kinds` 为规范键；固定顺序 **交付 `delivery` → 协助 `assistance` → 决策 `decision` → 复核 `review`**。请求只接受英文 `kinds`（字符串数组，非空、≤4、不重复、仅上述四值；否则 `issues` 指向 `kinds`），落库 `types_json` 为中文标签。
+- `source=manual|generated` 的 `title/summary/history/submittedBy/submittedAt` 保存在 `meta_json`；历史种子行 `meta_json` 为空，读取时回退旧列：`source=legacy`、`revision=1`、`history=[]`、`title` 可能为 `null`，并按旧自由文本 `types` 派生 `kinds`（不改写旧数据）。
+- `history` 事件类型：`submit`（提交，初始）、`confirm`（确认，note 可空）、`dispute`（异议，note 为理由）、`supplement`（补充，note 为补充说明，附 `addedEvidence:[…]`）、`correct`（更正，note 为原因，附 `changes:[{field,label,from,to}]`）、`resolve`（负责人处理，note 为处理说明，附 `outcome:"confirmed"|"pending"`）。每次实际变化 `revision+1`。
+
+### 15.3 端点详情
+
+**列表 `GET /api/contributions?project=<id>&member=<userId>&status=<pending|confirmed|disputed>`**
+
+- `project` 必填；`member`、`status` 选填（`status` 仅接受三种枚举，否则 `400 validation_error`；`member` 传空串报校验错误）。返回 `200 { items: [DTO…] }`，按项目内 `sort_order ASC, member_name ASC, created_at ASC`。`project` 缺省或空为 `400 validation_error`，非项目成员 `403`。
+
+**手工提交 `POST /api/contributions`**（成功 `201`，返回创建后的 DTO）
+
+- 请求体 `{ projectId, title, summary?, kinds:[...], itemIds?:[itemId], evidence?:[{label,ref?}], memberId? }`。
+- `projectId` 必填非空字符串；`title` 必填字符串、trim 后 2–120 字；`summary` 选填、trim 后 ≤1000 字（可空）；`kinds` 必填合法；`itemIds` 选填字符串数组 ≤10，每项须为**本项目**已有事项 id（错误 path `itemIds`：「链接不存在或不属于该项目」等）；`evidence` 选填数组 ≤10，每项对象 `{label, ref?}`：`label` 必填字符串 trim 非空 ≤120，`ref` 选填字符串 trim 后 ≤300（空串视为无）。
+- `memberId` 缺省为操作者本人；非负责人指定他人 `403 forbidden`「只有项目负责人可以为其他成员提交贡献记录」；目标不是本项目 `owner/member` → `400 validation_error`（path `memberId`「贡献成员不存在或不属于该项目」）；目标是 AI 成员 → `400 bad_request`「AI 协作成员不能作为贡献主体」。
+- 创建 `contribution_rows`：`status=pending`、`note=NULL`、`types_json` 中文标签、`evidence_json` 规整后的数组、`meta_json` 初始 `version:1, source:"manual", submittedBy, submittedAt, revision:1, history:[submit]`，`sort_order` 项目内递增。
+
+**按客观事实生成草稿 `POST /api/contributions/generate`**（`200`）
+
+- 请求体 `{ projectId, memberId? }`；不调用任何 AI 模型，纯 SQL 事实汇总。
+- 目标成员：负责人省略 `memberId` → 本项目全部人类 `owner/member`（负责人优先、加入时间、姓名排序）；指定则仅该成员（须为合法人类贡献者）；普通成员只能本人（传他人 `403 forbidden`「只能为自己生成贡献证据」）；查看者由写权限拦截 `403`。
+- 事实来源与 `ref`（同一套事实已出现在任一现存贡献记录的 `evidence[].ref` 中即视为已引用）：
+  - `delivery`：`items.status='done' AND owner_id=成员` → `item:<itemId>`，label「完成事项 <code>「<title>」」；
+  - `review`：`items.status='done' AND reviewer_id=成员` → `review:<itemId>`，label「验收通过事项 <code>「<title>」」；
+  - `decision`：`change_requests.status='approved' AND applicant_id=成员` → `change:<changeId>`，label「发起并获批变更 <code>「<title>」」；
+  - `assistance`：`messages.author_id=成员 AND kind='text'` 按讨论聚合 → `discussion:<discussionId>`，label「参与讨论「<title>」并发言 <n> 次」。
+- 对每个目标：过滤已引用事实；无任何事实 → `skipped:[{memberId, memberName, reason:"no_facts"}]`；事实全部已引用 → `skipped:[…, reason:"duplicate"}]`；否则新建一条草稿：`title="项目事实贡献汇总"`、`summary="根据已完成事项、验收记录、已批准变更与讨论发言自动生成，请成员确认、补充或更正。"`、`source=generated`、`status=pending`、`revision=1`，`types/kinds` 按出现事实类型规范排序，`items` 为有事实关联的事项去重列表，`evidence` 含对应 `label/ref`，初始事件 `submit`（note 说明由事实生成的类型与条数）。返回 `200 { items:[新 DTO…], skipped:[…] }`。负责人未传 `memberId` 时仅给**新建了草稿**的成员发「贡献证据草稿已生成：<成员名>」，并给负责人发「贡献待确认：<title>」（操作者本人不发）；无新草稿时 `items:[]`。
+
+**确认 `POST /api/contributions/:id/confirm`**（`200`，返回 DTO）
+
+- 请求体 `{ note? }`：`note` 选填字符串，trim 后 ≤2000（超限或非字符串 `400 validation_error`）。
+- 记录不存在 `404 not_found`「贡献记录不存在」；无权限 `403`；当前 `status=disputed` → `409 conflict`「贡献记录存在待处理的异议，请由项目负责人先处理异议」。其余状态更新为 `confirmed` 并写入 `note`（未传则清空）；若已是 `confirmed` 且 `note` 未变（或未传）则**幂等**返回原 DTO，不升版、不追加事件/审计。实际变化时追加 `confirm` 事件、`revision+1`、`updated_at`，写一条 `action=accept` 审计（`target_type=contribution,target_id=<id>`，detail「确认贡献：<note>」或「确认贡献」）。通知：本接口不额外发确认通知（确认由本人或负责人执行）。
+
+**提出异议 `POST /api/contributions/:id/dispute`**（`200`，返回 DTO）
+
+- 请求体必须是对象且 `note` 必填字符串、trim 后非空 ≤2000（缺省/null → `400 validation_error`；理由全空白 → `400`「提出异议时必须填写理由」）。
+- 权限同上（owner 任意、成员本人）。对 `pending`/`confirmed` 记录提出异议 → `status=disputed`、`note=理由`；已是 `disputed` 且理由相同则幂等返回，不升版；已是 `disputed` 且理由不同则追加新的 `dispute` 事件、`revision+1`。实际变化追加 `dispute` 事件并写 `action=reject` 审计（detail「异议贡献：<note>」）。通知：操作者不是负责人时通知负责人；操作者不是贡献成员时通知贡献成员；标题均为「贡献异议：<成员名>」，detail「<操作者> 对「<项目名>」的贡献记录提出异议：<note>」，`kind=system`，`linkTo=/contribution?project=<projectId>`，同标题不去重（每次实际异议各发一条，幂等调用不重复发）。
+
+**补充证据 `POST /api/contributions/:id/supplement`**（`200`，返回 DTO）
+
+- 请求体 `{ note, evidence? }`：`note` 必填字符串 trim 1–1000（错误 path `note`）；`evidence` 选填，若提供须为合法数组（≤10，每条校验同创建）并**追加**到原佐证末尾，原有佐证不删除、不覆盖；可只补充说明不追加佐证。
+- 当前 `status=disputed` → `409 conflict`「贡献记录存在待处理的异议，请由项目负责人先处理异议」；必须由负责人先 `resolve` 为 `confirmed`（再提出新异议前可补充）或 `pending`（退回补充）后才可补充，防止绕过异议处理直接改回待确认。
+- 成功：`status` 强制回到 `pending`、`note=NULL`、`revision+1`，追加 `supplement` 事件（含 `note` 与 `addedEvidence`），写 `action=update` 审计（detail「补充贡献证据：<note>」）。通知：负责人不是操作者时通知负责人「贡献已补充：<title>」；贡献成员不是操作者时通知成员「贡献记录已更新：<title>」；detail 均为「<操作者> 补充了贡献证据：<note>」，link 同贡献页。
+
+**更正证据 `POST /api/contributions/:id/correct`**（`200`，返回 DTO）
+
+- 请求体 `{ note, title?, summary?, kinds?, itemIds?, evidence? }`：`note` 必填字符串 trim 1–1000；至少提供一个可更正字段（出现 key 即算提供，否则 `400 validation_error` path `body`「至少提供一个需要更正的字段（title、summary、kinds、itemIds、evidence）」）。提供字段的校验规则：`title` 2–120；`summary` ≤1000（可空串）；`kinds` 合法非空；`itemIds` ≤10 且均属本项目；`evidence` 为 ≤10 的合法数组（按完整新数组替换旧佐证）。
+- 服务端逐字段与旧值比较，仅值变化的字段进入 `changes`：`title`(标题)、`summary`(说明)、`kinds`(贡献类型，from/to 为中文标签数组)、`itemIds`(关联事项，from/to 为 `{itemId,title}` 数组)、`evidence`(佐证，from/to 为完整佐证数组)。**所有提供字段均无实际变化**时直接返回更新前 DTO，不升版、不写历史/审计、不发通知。
+- 有变化：追加 `correct` 事件（含 `changes`）、`revision+1`、`updated_at`；状态迁移：原 `confirmed` → 退回 `pending` 并 `note=NULL`；原 `pending` 保持 `pending`；原 `disputed` 保持 `disputed` 与原 `note`（异议仍待负责人处理）。写 `action=update` 审计（detail「更正贡献证据：<note>（<变更字段中文标签、>）」）。通知：负责人不是操作者 →「贡献已更正：<title>」；贡献成员不是操作者 →「贡献记录已更新：<title>」；detail「<操作者> 更正了贡献证据：<note>（<字段标签…>）」。
+
+**处理异议 `POST /api/contributions/:id/resolve`**（`200`，返回 DTO）
+
+- 请求体 `{ outcome:"confirmed"|"pending", note }`：仅负责人（其他角色 `403 forbidden`「只有项目负责人可以处理贡献异议」）；`outcome` 缺失或非枚举 → `400 validation_error`（path `outcome`「必须指定处理结果（confirmed 或 pending）」/「处理结果只能为 confirmed 或 pending」）；`note` 必填 trim 1–2000（path `note`）；当前状态不是 `disputed` → `409 conflict`「贡献记录当前没有待处理的异议」。
+- `outcome=confirmed`：`status=confirmed`、`note=处理说明`（保留为确认备注），追加 `resolve` 事件（`outcome:"confirmed"`），写 `action=accept` 审计 detail「处理贡献异议（确认贡献）：<note>」；`outcome=pending`：`status=pending`、`note=NULL`（退回成员补充），追加 `resolve` 事件（`outcome:"pending"`），写 `action=update` 审计 detail「处理贡献异议（退回补充）：<note>」。两者均 `revision+1`、`updated_at` 更新。通知：贡献成员不是操作者时通知成员，标题「贡献异议已处理：<title>（确认贡献|退回补充）」，detail「<操作者> 处理了「<项目名>」的贡献异议：<note>；结果：<确认贡献|退回补充>」，link 贡献页；同标题不去重。
+
+### 15.4 持久化、迁移与审计
+
+- `contribution_rows` 仍以 `types_json`（中文标签数组）、`items_json`（`[{itemId,title}]`）、`evidence_json`（`[{label,ref?}]`）保存列表字段，以 `title/summary/submittedBy/submittedAt/source/revision/history` 存入 `meta_json`（`version:1`）。`DatabaseInitializer` 启动时检查 `information_schema.COLUMNS`，旧库缺少 `meta_json` 时幂等执行 `ALTER TABLE contribution_rows ADD COLUMN meta_json TEXT NULL`；旧行 `meta_json` 为 `NULL` 不回填，按 15.2 兼容读取。新库由 `db/schema.sql` 直接建列。
+- 审计动作与明细：`create`（手工提交「提交贡献证据：…」/生成「由项目事实生成贡献证据：…」）、`update`（补充、更正、处理异议退回补充）、`accept`（确认贡献、处理异议确认贡献）、`reject`（提出异议）。全部 `target_type=contribution, target_id=<贡献 id>`，label 为「<成员名> 的贡献记录」。拒绝的请求不写审计、不改记录、不发通知。
+- 通知 `kind=system`，链接统一 `/contribution?project=<projectId>`，`dedupeWindowMs=0`。手工提交：非负责人操作通知负责人「贡献待确认：<title>」；非贡献成员操作通知成员同标题（代提交提醒）。生成：见 15.3。确认/异议/补充/更正/处理：见各端点。通知读取走既有 `GET /api/notifications`。
+
+### 15.5 前端与自动化对照
+
+- `web/src/api/contributions.js` 封装 `listContributions / submitContribution / generateContributions / confirmContribution / disputeContribution / supplementContribution / correctContribution / resolveContribution`（旧 `confirmContribution`、`disputeContribution` 兼容沿用）。界面说明见 `docs/design/Hesio-UI原型设计说明.md` 第 9.6 节；前端 `补充` 按钮在 `disputed` 记录上隐藏，与后端 409 防护一致；CSV 由浏览器对当前项目全部记录生成（不新增导出端点）。
+- `scripts/e2e/contrib-checks.mjs`：`CT-01` 权限与校验（提交、生成、确认/异议/处理/补充/更正的 401/403/404/409/400，成员/负责人/查看者/AI 账户边界）；`CT-02` 客观事实生成与幂等（四类事实、跳过原因、重复生成不重复、通知）；`CT-03` 生命周期与版本（确认、重复幂等、异议、异议期间禁止确认与补充、处理异议两种结果、补充/更正/字段级 changes、已确认更正退回待确认、disputed 更正保持 disputed）；`CT-04` 权限与输入边界（权限、空白/超长、数组上限、kinds 顺序与重复/非法、跨项目事项、额外字段或错误结构拒绝等）；`CT-05` 持久化与留痕（`meta_json` 与响应一致、版本/历史、审计动作/明细计数、通知矩阵、历史种子行向后兼容）。真实浏览器全流程 `scripts/e2e/contrib-ui-checks.mjs`（`UI-CONTRIB`）覆盖提交→确认→异议→退回→成员补充/更正→确认→CSV 导出并核对最终 DTO/历史/通知。
+- 修复记录（2026-12-16）：本轮把原先仅「确认/异议」的接口扩成 FR-10 全生命周期并补齐证据元数据；`POST /contributions` 返回 `201 Created`；`disputed` 期间禁止 `supplement`（否则会清空异议备注、回到待确认），由 `CT-03` 回归。

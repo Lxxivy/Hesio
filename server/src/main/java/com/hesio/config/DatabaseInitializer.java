@@ -44,6 +44,7 @@ public class DatabaseInitializer {
     @PostConstruct
     public void init() throws Exception {
         runSchema();
+        migrateContributionColumns();
         migrateAgentDelegationChecks();
         createTriggers();
         if (seedEnabled) seedIfEmpty();
@@ -67,6 +68,21 @@ public class DatabaseInitializer {
             count++;
         }
         log.info("schema ready ({} statements)", count);
+    }
+
+    /**
+     * FR-10 贡献证据流程：旧库的 contribution_rows 没有 meta_json（证据标题、摘要、来源与确认过程历史）。
+     * 新库 schema.sql 已包含该列；这里只对旧库幂等补列，历史种子行保持 NULL，由服务层按旧记录兼容读取。
+     */
+    private void migrateContributionColumns() {
+        Integer exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'contribution_rows' AND COLUMN_NAME = 'meta_json'",
+                Integer.class);
+        if (exists == null || exists == 0) {
+            jdbc.execute("ALTER TABLE contribution_rows ADD COLUMN meta_json TEXT NULL");
+            log.info("migrated contribution_rows: added meta_json column");
+        }
     }
 
     /**

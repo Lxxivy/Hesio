@@ -22,3 +22,31 @@ export function disputeContribution(contributionId, payload = {}) {
   if (body.note === undefined && body.reason !== undefined) body.note = body.reason
   return http.post(endpoints.contributions.dispute(contributionId), body)
 }
+
+/**
+ * FR-10 贡献证据全流程。
+ * - createContribution({ projectId, memberId?, title, summary?, kinds, itemIds?, evidence? }) → 201 DTO
+ * - generateContributions({ projectId, memberId? }) → { items, skipped }
+ * - supplementContribution(id, { note, evidence? }) → DTO（重新待确认）
+ * - correctContribution(id, { note, title?, summary?, kinds?, itemIds?, evidence? }) → DTO
+ * - resolveContribution(id, { outcome: 'confirmed' | 'pending', note }) → DTO（负责人处理异议）
+ */
+export function createContribution(payload) {
+  return http.post(endpoints.contributions.create(), payload)
+}
+
+export function generateContributions(payload) {
+  return http.post(endpoints.contributions.generate(), payload)
+}
+
+export function supplementContribution(contributionId, payload) {
+  return http.post(endpoints.contributions.supplement(contributionId), payload)
+}
+
+export function correctContribution(contributionId, payload) {
+  return http.post(endpoints.contributions.correct(contributionId), payload)
+}
+
+export function resolveContribution(contributionId, payload) {
+  return http.post(endpoints.contributions.resolve(contributionId), payload)
+}

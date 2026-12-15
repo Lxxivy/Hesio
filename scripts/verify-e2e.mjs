@@ -36,7 +36,9 @@ import { runAiChecks } from './e2e/ai-checks.mjs';
 import { runCanvasChecks } from './e2e/canvas-checks.mjs';
 import { runDataChecks } from './e2e/data-checks.mjs';
 import { runMembersChecks } from './e2e/members-checks.mjs';
+import { runContribChecks } from './e2e/contrib-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
+import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 
 const USAGE = [
   'Hesio 端到端验证脚本（Spring Boot + MySQL 8）',
@@ -142,7 +144,7 @@ function renderReport(meta) {
     lines.push('');
   }
   if (meta.runnerError) lines.push('## 运行器异常', '', '```', meta.runnerError, '```', '');
-  lines.push('> 本报告由 `node scripts/verify-e2e.mjs --local` 自动生成；覆盖 API 契约、四条主流程、FR-01 成员管理与 FR-12 数据可携带与 18 路由 headless Chrome 渲染（含事项列表、自由画布、数据面板与项目成员）。');
+  lines.push('> 本报告由 `node scripts/verify-e2e.mjs --local` 自动生成；覆盖 API 契约、四条主流程、AI 提取与协作、FR-01 成员管理、FR-10 贡献证据、FR-12 数据可携带与 18 路由 headless Chrome 渲染（含事项列表、自由画布、数据面板、项目成员与贡献确认页）。');
   return { markdown: lines.join('\n'), counts, exitCode };
 }
 
@@ -377,6 +379,8 @@ async function main() {
     await runDataChecks();
     // --- FR-01 项目成员管理（邀请候选 / 角色 / 转让 / 移除 / AI 成员隔离 / 成员审计） ---
     await runMembersChecks();
+    // --- FR-10 贡献证据（人工提交 / 确认与异议 / 补充更正 / 按客观事实生成 / 审计通知 / 旧行兼容） ---
+    await runContribChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---
@@ -384,6 +388,8 @@ async function main() {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约与主流程已执行）');
     } else if (uiReady) {
       await runUiChecks();
+      // --- FR-10 贡献证据真实浏览器界面全流程（提交/生成/确认/异议/补充/更正/只读/筛选/CSV/通知） ---
+      await runContribUiChecks();
     } else {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }

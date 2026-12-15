@@ -389,12 +389,14 @@ public class ProjectDataService {
             String itemsJson = str(r.get("items_json"));
             String typesJson = str(r.get("types_json"));
             String evidenceJson = str(r.get("evidence_json"));
+            // FR-10：贡献证据流程元数据（标题/摘要/提交人/确认与更正历史）随备份恢复，并把其中的用户引用重映射到目标库用户。
+            String restoredMeta = remapContributionMeta(str(r.get("meta_json")), snapshot, targetIdByUsername, targetUsernameById);
             jdbc.update("INSERT INTO contribution_rows (id, project_id, member_id, member_name, items_json, types_json, "
-                            + "evidence_json, status, note, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            + "evidence_json, meta_json, status, note, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     Ids.newId("ctr"), newId,
                     mapUser(str(r.get("member_id")), snapshot, targetIdByUsername, targetUsernameById),
                     nowOr(r.get("member_name"), ""), itemsJson == null ? "[]" : itemsJson, typesJson == null ? "[]" : typesJson,
-                    evidenceJson == null ? "[]" : evidenceJson, status, str(r.get("note")),
+                    evidenceJson == null ? "[]" : evidenceJson, restoredMeta, status, str(r.get("note")),
                     intVal(r.get("sort_order"), 0), nowOr(r.get("created_at"), now), nowOr(r.get("updated_at"), now));
         }
 
@@ -523,6 +525,7 @@ public class ProjectDataService {
         addIds(ids, data, "messages", "author_id");
         addIds(ids, data, "changeRequests", "applicant_id", "decided_by");
         addIds(ids, data, "contributionRows", "member_id");
+        for (Map<String, Object> r : rowsOf(data, "contributionRows")) addContributionMetaActorIds(ids, r.get("meta_json"));
         addIds(ids, data, "canvasNodes", "created_by");
         List<Map<String, Object>> out = new ArrayList<>();
         for (String id : ids) {
@@ -541,6 +544,61 @@ public class ProjectDataService {
 
     private static void addId(Set<String> ids, Object v) {
         if (v != null && !String.valueOf(v).isBlank()) ids.add(String.valueOf(v));
+    }
+
+    /** 贡献证据元数据里的提交人与历史操作人同样属于被引用用户，备份的 users 清单必须带上他们。 */
+    private static void addContributionMetaActorIds(Set<String> ids, Object raw) {
+        Map<String, Object> meta = metaOf(raw);
+        if (meta.isEmpty()) return;
+        addActorId(ids, meta.get("submittedBy"));
+        if (meta.get("history") instanceof List<?> history) {
+            for (Object e : history) {
+                if (e instanceof Map<?, ?> em) addActorId(ids, em.get("actor"));
+            }
+        }
+    }
+
+    private static void addActorId(Set<String> ids, Object ref) {
+        if (ref instanceof Map<?, ?> m) addId(ids, m.get("id"));
+    }
+
+    /** meta_json 可能是 JSON 文本（新库）或已解析结构；兼容两者，坏数据按无元数据降级。 */
+    private static Map<String, Object> metaOf(Object raw) {
+        if (raw == null) return new LinkedHashMap<>();
+        if (raw instanceof Map<?, ?> m) return castMap(m);
+        String text = String.valueOf(raw).trim();
+        if (text.isEmpty() || "null".equals(text)) return new LinkedHashMap<>();
+        return Json.readMap(text);
+    }
+
+    private String remapContributionMeta(String raw, Map<String, Map<String, Object>> snapshot,
+                                         Map<String, String> targetIdByUsername, Map<String, String> targetUsernameById) {
+        if (raw == null || raw.isBlank()) return null;
+        Map<String, Object> meta = Json.readMap(raw);
+        if (meta.isEmpty()) return null;
+        if (meta.get("submittedBy") instanceof Map<?, ?> sb) {
+            Map<String, Object> copy = new LinkedHashMap<>(castMap(sb));
+            String remapped = mapUser(str(copy.get("id")), snapshot, targetIdByUsername, targetUsernameById);
+            if (remapped != null) copy.put("id", remapped);
+            meta.put("submittedBy", copy);
+        }
+        if (meta.get("history") instanceof List<?> history) {
+            List<Object> out = new ArrayList<>();
+            for (Object e : history) {
+                if (e instanceof Map<?, ?> em) {
+                    Map<String, Object> copy = new LinkedHashMap<>(castMap(em));
+                    if (copy.get("actor") instanceof Map<?, ?> am) {
+                        Map<String, Object> actor = new LinkedHashMap<>(castMap(am));
+                        String remapped = mapUser(str(actor.get("id")), snapshot, targetIdByUsername, targetUsernameById);
+                        if (remapped != null) actor.put("id", remapped);
+                        copy.put("actor", actor);
+                    }
+                    out.add(copy);
+                } else out.add(e);
+            }
+            meta.put("history", out);
+        }
+        return Json.write(meta);
     }
 
     // ------------------------------------------------------------------ serialization helpers

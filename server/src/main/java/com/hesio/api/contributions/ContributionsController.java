@@ -6,6 +6,8 @@ import com.hesio.common.AuthUser;
 import com.hesio.common.ProjectAccess;
 import com.hesio.common.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,6 +28,7 @@ import java.util.Map;
 public class ContributionsController {
     private static final List<String> STATUSES = List.of("pending", "confirmed", "disputed");
     private static final String[] READ_ROLES = ProjectAccessService.READ_ROLES.toArray(new String[0]);
+    private static final String[] WRITE_ROLES = ProjectAccessService.WRITE_ROLES.toArray(new String[0]);
 
     private final ContributionsService contributions;
     private final ProjectAccessService access;
@@ -91,6 +94,77 @@ public class ContributionsController {
         }
         String note = parseDisputeNote(body);
         return contributions.disputeContribution(actor, row, granted.role(), note);
+    }
+
+    // ------------------------------------------------------------------ FR-10 贡献证据流程
+
+    /** 成员或负责人提交一条贡献证据（manual）。 */
+    @PostMapping("/contributions")
+    public ResponseEntity<Map<String, Object>> create(@RequestBody(required = false) Map<String, Object> raw) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> body = bodyOrEmpty(raw);
+        ProjectAccess granted = access.requireProjectAccess(requireProjectRef(body), actor.id, WRITE_ROLES);
+        body.put("projectId", String.valueOf(granted.project().get("id")));
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(contributions.createContribution(actor, granted.role(), body));
+    }
+
+    /** 按项目客观事实（完成事项/验收记录/已批准变更/讨论发言）为成员生成待确认的贡献证据草稿；幂等跳过已引用事实。 */
+    @PostMapping("/contributions/generate")
+    public Map<String, Object> generate(@RequestBody(required = false) Map<String, Object> raw) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> body = bodyOrEmpty(raw);
+        ProjectAccess granted = access.requireProjectAccess(requireProjectRef(body), actor.id, WRITE_ROLES);
+        String projectId = String.valueOf(granted.project().get("id"));
+        return contributions.generateContribution(actor, granted.role(), projectId, body);
+    }
+
+    /** 补充证据或说明（仅负责人或贡献本人；重新进入待确认）。 */
+    @PostMapping("/contributions/{contributionId}/supplement")
+    public Map<String, Object> supplement(@PathVariable("contributionId") String contributionId,
+                                          @RequestBody(required = false) Map<String, Object> raw) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = contributions.getContributionRow(contributionId);
+        ProjectAccess granted = access.requireProjectAccess(
+                String.valueOf(row.get("project_id")), actor.id, READ_ROLES);
+        return contributions.supplementContribution(actor, row, granted.role(), bodyOrEmpty(raw));
+    }
+
+    /** 更正证据内容（仅负责人或贡献本人；逐字段记录变化，已确认记录退回待确认）。 */
+    @PostMapping("/contributions/{contributionId}/correct")
+    public Map<String, Object> correct(@PathVariable("contributionId") String contributionId,
+                                       @RequestBody(required = false) Map<String, Object> raw) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = contributions.getContributionRow(contributionId);
+        ProjectAccess granted = access.requireProjectAccess(
+                String.valueOf(row.get("project_id")), actor.id, READ_ROLES);
+        return contributions.correctContribution(actor, row, granted.role(), bodyOrEmpty(raw));
+    }
+
+    /** 负责人处理贡献异议：确认贡献（confirmed）或退回补充（pending）。 */
+    @PostMapping("/contributions/{contributionId}/resolve")
+    public Map<String, Object> resolve(@PathVariable("contributionId") String contributionId,
+                                       @RequestBody(required = false) Map<String, Object> raw) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = contributions.getContributionRow(contributionId);
+        ProjectAccess granted = access.requireProjectAccess(
+                String.valueOf(row.get("project_id")), actor.id, READ_ROLES);
+        return contributions.resolveContribution(actor, row, granted.role(), bodyOrEmpty(raw));
+    }
+
+    private static Map<String, Object> bodyOrEmpty(Map<String, Object> raw) {
+        return raw == null ? new LinkedHashMap<>() : new LinkedHashMap<>(raw);
+    }
+
+    private static String requireProjectRef(Map<String, Object> body) {
+        Object raw = body.get("projectId");
+        if (raw == null) {
+            throw ApiException.validation(List.of(issue("projectId", "必须指定项目")));
+        }
+        if (!(raw instanceof String) || ((String) raw).isBlank()) {
+            throw ApiException.validation(List.of(issue("projectId", "项目标识必须为非空字符串")));
+        }
+        return ((String) raw).trim();
     }
 
     /** z.object({ note: z.string().trim().max(2000).optional() }) */

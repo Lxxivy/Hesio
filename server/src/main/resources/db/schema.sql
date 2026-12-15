@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS contribution_rows (
   items_json    TEXT NOT NULL DEFAULT ('[]'),
   types_json    TEXT NOT NULL DEFAULT ('[]'),
   evidence_json TEXT NOT NULL DEFAULT ('[]'),
+  meta_json     TEXT NULL,
   status        VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'disputed')),
   note          TEXT,
   sort_order    INT NOT NULL DEFAULT 0,

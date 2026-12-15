@@ -77,6 +77,11 @@ export const endpoints = {
     list: () => '/contributions',
     confirm: (contributionId) => `/contributions/${seg(contributionId)}/confirm`,
     dispute: (contributionId) => `/contributions/${seg(contributionId)}/dispute`,
+    create: () => '/contributions',
+    generate: () => '/contributions/generate',
+    supplement: (contributionId) => `/contributions/${seg(contributionId)}/supplement`,
+    correct: (contributionId) => `/contributions/${seg(contributionId)}/correct`,
+    resolve: (contributionId) => `/contributions/${seg(contributionId)}/resolve`,
   },
 
   search: () => '/search',
