@@ -44,10 +44,6 @@ const PREVIEW = {
 const current = computed(() => THEMES.find((t) => t.id === theme.value) || THEMES[0])
 const previewOf = (id) => PREVIEW[id] || PREVIEW.ledger
 
-const avatarText = computed(
-  () => user.value?.shortName || user.value?.name?.slice(0, 1) || '·',
-)
-
 const projectCount = ref(null)
 const loggingOut = ref(false)
 
@@ -213,14 +209,11 @@ onMounted(async () => {
             <span class="panel-note">当前登录</span>
           </header>
           <div class="panel-body acc-body">
-            <div class="acc-hero">
-              <span class="acc-av">{{ avatarText }}</span>
-              <div class="acc-id">
-                <b>{{ user?.name || '未登录' }}</b>
-                <small>{{ user?.title || '团队成员' }}</small>
-              </div>
-            </div>
             <dl class="acc-list">
+              <div class="kv">
+                <dt class="kv-k">姓名</dt>
+                <dd class="kv-v">{{ user?.name || '未登录' }}{{ user?.title ? ` · ${user.title}` : '' }}</dd>
+              </div>
               <div class="kv">
                 <dt class="kv-k">用户名</dt>
                 <dd class="kv-v num">{{ user?.username ? `@${user.username}` : '—' }}</dd>
@@ -555,43 +548,6 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-
-.acc-hero {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.acc-av {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: var(--bg-card-2);
-  border: 1px solid var(--line);
-  font-size: 15px;
-  color: var(--txt-2);
-}
-
-.acc-id {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.acc-id b {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--txt);
-}
-
-.acc-id small {
-  font-size: 11.5px;
-  color: var(--txt-3);
 }
 
 .acc-list {

@@ -99,14 +99,6 @@ const navs = computed(() => [
 
     <div class="side-foot">
       <ThemePicker />
-      <router-link to="/settings" class="foot-user" title="个人设置">
-        <span class="av">{{ user?.shortName || user?.name?.slice(0, 1) || '·' }}</span>
-        <div class="fu-txt">
-          <b>{{ user?.name || '未登录' }}</b>
-          <i>{{ user?.title || '团队成员' }}</i>
-        </div>
-        <Icon name="sliders" :size="15" />
-      </router-link>
     </div>
   </aside>
 </template>
@@ -284,52 +276,4 @@ const navs = computed(() => [
   color: var(--txt-2);
 }
 
-.foot-user {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 6px 4px;
-  margin: 0 -4px;
-  border-top: 1px solid var(--line);
-  border-radius: 0 0 var(--r-md) var(--r-md);
-  color: var(--txt-3);
-  transition: background var(--dur-fast) var(--ease);
-}
-
-.foot-user:hover {
-  background: var(--bg-card);
-  color: var(--txt-2);
-}
-
-.av {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--bg-card-2);
-  border: 1px solid var(--line);
-  font-size: 11px;
-  color: var(--txt-2);
-}
-
-.fu-txt {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.3;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.fu-txt b {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--txt);
-}
-
-.fu-txt i {
-  font-size: 10.5px;
-  font-style: normal;
-  color: var(--txt-3);
-}
 </style>
