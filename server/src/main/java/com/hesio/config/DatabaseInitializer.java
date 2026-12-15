@@ -27,7 +27,7 @@ public class DatabaseInitializer {
     private static final Logger log = LoggerFactory.getLogger(DatabaseInitializer.class);
 
     private static final List<String> SEED_TABLES = List.of(
-            "users", "projects", "stages", "project_members", "items", "item_dependencies",
+            "notification_subscriptions", "users", "projects", "stages", "project_members", "items", "item_dependencies",
             "item_acceptance", "item_deliverables", "discussions", "messages",
             "change_requests", "change_request_items", "contribution_rows",
             "notifications", "audit_log", "agent_delegations");
@@ -44,10 +44,27 @@ public class DatabaseInitializer {
     @PostConstruct
     public void init() throws Exception {
         runSchema();
+        migrateNotificationColumns();
+        migrateNotificationKindChecks();
         migrateContributionColumns();
         migrateAgentDelegationChecks();
         createTriggers();
         if (seedEnabled) seedIfEmpty();
+    }
+
+    /**
+     * FR-11 通知订阅：旧库的 notifications 没有 project_id（事件所属项目），新库 schema.sql 已包含。
+     * 历史种子通知保持 NULL（不参与按项目筛选，也不受订阅开关影响），这里只对旧库幂等补列。
+     */
+    private void migrateNotificationColumns() {
+        Integer exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notifications' AND COLUMN_NAME = 'project_id'",
+                Integer.class);
+        if (exists == null || exists == 0) {
+            jdbc.execute("ALTER TABLE notifications ADD COLUMN project_id VARCHAR(64) NULL");
+            log.info("migrated notifications: added project_id column");
+        }
     }
 
     private void runSchema() throws Exception {
@@ -82,6 +99,52 @@ public class DatabaseInitializer {
         if (exists == null || exists == 0) {
             jdbc.execute("ALTER TABLE contribution_rows ADD COLUMN meta_json TEXT NULL");
             log.info("migrated contribution_rows: added meta_json column");
+        }
+    }
+
+    /**
+     * FR-11：旧库 notifications / notification_subscriptions 的 kind CHECK 还不包含 'blocked'（阻塞/解除阻塞）。
+     * schema.sql 的 CREATE TABLE IF NOT EXISTS 不会改动旧表，这里幂等重建具名 CHECK；
+     * 新库（已含 blocked）与已迁移库直接跳过。CHECK_CLAUSE 同样需要去掉反斜杠再比较。
+     */
+    private void migrateNotificationKindChecks() {
+        String[][] targets = {
+                {"notifications", "chk_notifications_kind"},
+                {"notification_subscriptions", "chk_notif_subscription_kind"},
+        };
+        for (String[] target : targets) {
+            String table = target[0];
+            String constraint = target[1];
+            List<Map<String, Object>> checks = jdbc.queryForList(
+                    "SELECT tc.CONSTRAINT_NAME AS name, cc.CHECK_CLAUSE AS clause"
+                            + " FROM information_schema.TABLE_CONSTRAINTS tc"
+                            + " JOIN information_schema.CHECK_CONSTRAINTS cc"
+                            + "   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                            + " WHERE tc.TABLE_SCHEMA = DATABASE() AND tc.TABLE_NAME = ?"
+                            + "   AND tc.CONSTRAINT_TYPE = 'CHECK'",
+                    table);
+            boolean blockedOk = false;
+            List<String> toDrop = new ArrayList<>();
+            for (Map<String, Object> chk : checks) {
+                String normalized = String.valueOf(chk.get("clause")).replace("\\", "").replace("`", "")
+                        .replaceAll("\\s+", " ").toLowerCase();
+                if (!normalized.contains("kind in")) continue;
+                if (normalized.contains("'blocked'")) {
+                    blockedOk = true;
+                } else {
+                    toDrop.add(String.valueOf(chk.get("name")));
+                }
+            }
+            for (String name : toDrop) {
+                jdbc.execute("ALTER TABLE " + table + " DROP CHECK `" + name.replace("`", "``") + "`");
+            }
+            if (!blockedOk) {
+                jdbc.execute("ALTER TABLE " + table + " ADD CONSTRAINT " + constraint
+                        + " CHECK (kind IN ('assign', 'review', 'mention', 'change', 'system', 'blocked'))");
+            }
+            if (!blockedOk || !toDrop.isEmpty()) {
+                log.info("migrated {}.kind CHECK (blocked ok={}, dropped={})", table, blockedOk, toDrop);
+            }
         }
     }
 

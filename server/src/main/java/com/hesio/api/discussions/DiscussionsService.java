@@ -241,7 +241,8 @@ public class DiscussionsService {
             if (!mentioned) continue;
             notifications.notify(new NotifyInput(memberId, "mention", actor.name + " 在讨论中提到了你")
                     .detail(snippet)
-                    .linkTo("/discussions/" + discussionId));
+                    .linkTo("/discussions?project=" + projectId + "&discussion=" + discussionId)
+                    .projectId(projectId));
         }
     }
 

@@ -178,14 +178,16 @@ public class ContributionsService {
         if (truthy(ownerId) && !String.valueOf(ownerId).equals(actor.id)) {
             notifyUser(String.valueOf(ownerId), "system", "贡献异议：" + row.get("member_name"),
                     actor.name + " 对「" + context.get("projectName") + "」的贡献记录提出异议：" + trimmed,
-                    "/contribution?project=" + encodeURIComponent(String.valueOf(row.get("project_id"))));
+                    "/contribution?project=" + encodeURIComponent(String.valueOf(row.get("project_id"))),
+                    str(row.get("project_id")));
         }
         // 负责人（或他人）对成员的贡献提出异议时，同步通知贡献成员本人，便于其补充佐证或更正说明。
         Object memberId = row.get("member_id");
         if (truthy(memberId) && !String.valueOf(memberId).equals(actor.id)) {
             notifyUser(String.valueOf(memberId), "system", "贡献异议：" + row.get("member_name"),
                     actor.name + " 对「" + context.get("projectName") + "」的贡献记录提出异议：" + trimmed,
-                    "/contribution?project=" + encodeURIComponent(String.valueOf(row.get("project_id"))));
+                    "/contribution?project=" + encodeURIComponent(String.valueOf(row.get("project_id"))),
+                    str(row.get("project_id")));
         }
         return dto;
     }
@@ -278,12 +280,12 @@ public class ContributionsService {
         if (!actor.id.equals(str(context.get("ownerId")))) {
             notifyUser(str(context.get("ownerId")), "system", "贡献待确认：" + title,
                     actor.name + " 提交了贡献证据「" + title + "」",
-                    "/contribution?project=" + encodeURIComponent(projectId));
+                    "/contribution?project=" + encodeURIComponent(projectId), projectId);
         }
         if (!actor.id.equals(memberId)) {
             notifyUser(memberId, "system", "贡献待确认：" + title,
                     actor.name + " 为你提交了贡献证据「" + title + "」，请确认、补充或更正。",
-                    "/contribution?project=" + encodeURIComponent(projectId));
+                    "/contribution?project=" + encodeURIComponent(projectId), projectId);
         }
         return toContributionDto(getContributionRow(id));
     }
@@ -392,11 +394,11 @@ public class ContributionsService {
             String link = "/contribution?project=" + encodeURIComponent(projectId);
             if (!actor.id.equals(memberId)) {
                 notifyUser(memberId, "system", "贡献证据草稿已生成：" + memberName,
-                        actor.name + " 根据项目事实为你生成了 " + evidence.size() + " 条贡献佐证，请确认、补充或更正。", link);
+                        actor.name + " 根据项目事实为你生成了 " + evidence.size() + " 条贡献佐证，请确认、补充或更正。", link, projectId);
             }
             if (!actor.id.equals(ownerId)) {
                 notifyUser(ownerId, "system", "贡献待确认：" + title,
-                        actor.name + " 提交了贡献证据「" + title + "」", link);
+                        actor.name + " 提交了贡献证据「" + title + "」", link, projectId);
             }
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -653,7 +655,7 @@ public class ContributionsService {
             Map<String, Object> context = projectInfo(projectId);
             notifyUser(str(row.get("member_id")), "system", "贡献异议已处理：" + title + "（" + label + "）",
                     actor.name + " 处理了「" + context.get("projectName") + "」的贡献异议：" + note + "；结果：" + label,
-                    "/contribution?project=" + encodeURIComponent(projectId));
+                    "/contribution?project=" + encodeURIComponent(projectId), projectId);
         }
         return toContributionDto(getContributionRow(id));
     }
@@ -956,10 +958,10 @@ public class ContributionsService {
                 Json.write(meta), sortOrder, now, now);
     }
 
-    private void notifyUser(String userId, String kind, String title, String detail, String linkTo) {
+    private void notifyUser(String userId, String kind, String title, String detail, String linkTo, String projectId) {
         if (!truthy(userId)) return;
         notifications.notify(new NotificationsService.NotifyInput(userId, kind, title)
-                .detail(detail).linkTo(linkTo).dedupeWindowMs(0L));
+                .detail(detail).linkTo(linkTo).projectId(projectId).dedupeWindowMs(0L));
     }
 
     /** 补充/更正后的通知：负责人不是操作人时通知负责人；贡献成员不是操作人时通知成员。 */
@@ -970,10 +972,10 @@ public class ContributionsService {
         String memberId = str(row.get("member_id"));
         String link = "/contribution?project=" + encodeURIComponent(projectId);
         if (!actor.id.equals(ownerId)) {
-            notifyUser(ownerId, "system", ownerTitlePrefix, actor.name + " " + actionDetail, link);
+            notifyUser(ownerId, "system", ownerTitlePrefix, actor.name + " " + actionDetail, link, projectId);
         }
         if (!actor.id.equals(memberId)) {
-            notifyUser(memberId, "system", "贡献记录已更新：" + title, actor.name + " " + actionDetail, link);
+            notifyUser(memberId, "system", "贡献记录已更新：" + title, actor.name + " " + actionDetail, link, projectId);
         }
     }
 

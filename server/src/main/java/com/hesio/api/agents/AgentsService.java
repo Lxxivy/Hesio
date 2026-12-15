@@ -579,6 +579,7 @@ public class AgentsService {
                 agentId, "assign", "你收到新的委派：" + item.get("code") + " " + item.get("title"))
                 .detail(note)
                 .linkTo("/items/" + item.get("id"))
+                .projectId(projectId)
                 // 委派生命周期事件不参与 60s 去重：同一事项的连续委派/退回都是独立事件
                 .dedupeWindowMs(0L));
 
@@ -605,6 +606,7 @@ public class AgentsService {
         notifications.notify(new NotificationsService.NotifyInput(String.valueOf(row.get("from_user_id")), "system", "委派已被接受")
                 .detail(row.get("note") != null ? String.valueOf(row.get("note")) : null)
                 .linkTo(row.get("item_id") != null ? "/items/" + row.get("item_id") : null)
+                .projectId(String.valueOf(row.get("project_id")))
                 .dedupeWindowMs(0L));
 
         return toDelegationDto(getDelegationRow(delegationId));
@@ -633,6 +635,7 @@ public class AgentsService {
         notifications.notify(new NotificationsService.NotifyInput(String.valueOf(row.get("from_user_id")), "system", "委派已完成")
                 .detail(note)
                 .linkTo(row.get("item_id") != null ? "/items/" + row.get("item_id") : null)
+                .projectId(String.valueOf(row.get("project_id")))
                 .dedupeWindowMs(0L));
 
         return toDelegationDto(getDelegationRow(delegationId));
@@ -683,6 +686,7 @@ public class AgentsService {
         notifications.notify(new NotificationsService.NotifyInput(String.valueOf(fromUserId), "system", "委派被退回")
                 .detail(cleanReason.isEmpty() ? null : cleanReason)
                 .linkTo(itemId != null ? "/items/" + itemId : null)
+                .projectId(projectId)
                 .dedupeWindowMs(0L));
 
         return toDelegationDto(getDelegationRow(delegationId));

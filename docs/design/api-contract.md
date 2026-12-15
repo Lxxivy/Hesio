@@ -962,3 +962,53 @@ interface AuditLogDto {
 - `web/src/api/contributions.js` 封装 `listContributions / submitContribution / generateContributions / confirmContribution / disputeContribution / supplementContribution / correctContribution / resolveContribution`（旧 `confirmContribution`、`disputeContribution` 兼容沿用）。界面说明见 `docs/design/Hesio-UI原型设计说明.md` 第 9.6 节；前端 `补充` 按钮在 `disputed` 记录上隐藏，与后端 409 防护一致；CSV 由浏览器对当前项目全部记录生成（不新增导出端点）。
 - `scripts/e2e/contrib-checks.mjs`：`CT-01` 权限与校验（提交、生成、确认/异议/处理/补充/更正的 401/403/404/409/400，成员/负责人/查看者/AI 账户边界）；`CT-02` 客观事实生成与幂等（四类事实、跳过原因、重复生成不重复、通知）；`CT-03` 生命周期与版本（确认、重复幂等、异议、异议期间禁止确认与补充、处理异议两种结果、补充/更正/字段级 changes、已确认更正退回待确认、disputed 更正保持 disputed）；`CT-04` 权限与输入边界（权限、空白/超长、数组上限、kinds 顺序与重复/非法、跨项目事项、额外字段或错误结构拒绝等）；`CT-05` 持久化与留痕（`meta_json` 与响应一致、版本/历史、审计动作/明细计数、通知矩阵、历史种子行向后兼容）。真实浏览器全流程 `scripts/e2e/contrib-ui-checks.mjs`（`UI-CONTRIB`）覆盖提交→确认→异议→退回→成员补充/更正→确认→CSV 导出并核对最终 DTO/历史/通知。
 - 修复记录（2026-12-16）：本轮把原先仅「确认/异议」的接口扩成 FR-10 全生命周期并补齐证据元数据；`POST /contributions` 返回 `201 Created`；`disputed` 期间禁止 `supplement`（否则会清空异议备注、回到待确认），由 `CT-03` 回归。
+
+## 16. 搜索与事件通知（FR-11）
+
+搜索端点继续沿用前文契约，按项目成员身份过滤可见结果。本章描述既有通知接口的 FR-11 扩展、分发语义与新增订阅端点；第 6 节末早期端点总表中的 `GET /notifications`、`POST /notifications/:id/read`、`POST /notifications/read-all` 仍然可用，响应以本章为准（列表由旧分页形状统一为 `{ items, unread }`，已读/未读/全部已读均幂等）。
+
+### 16.1 数据模型与迁移
+
+- **`notifications`**：沿用既有列 `id, user_id, kind, title, detail, link_to, read, created_at, read_at`，新增可空列 `project_id VARCHAR(64)`（事件所属项目；不设外键，删除项目不自动清理既有通知，删除用户时通知随 `user_id` 外键级联清理）。`kind` 六类：`assign`（事项指派）、`review`（验收与审核，含验收通过与驳回、AI 提取待审核提醒）、`mention`（讨论 @ 提及）、`change`（计划变更待审批/退回/已生效）、`system`（AI 委派动态、贡献确认/复核/补充更正/异议等协作动态）、`blocked`（登记阻塞与解除阻塞）。`read` 为 `0/1`，`read_at` 为 UTC ISO 时间或 `NULL`。
+- **`notification_subscriptions`**：`user_id, project_id, kind` 联合主键，`enabled TINYINT(0/1) NOT NULL DEFAULT 1`，`updated_at VARCHAR(32) NOT NULL`；`user_id` 外键 `users(id) ON DELETE CASCADE`，`project_id` 外键 `projects(id) ON DELETE CASCADE`，`kind` 受 `chk_notif_subscription_kind` CHECK 约束为上述六类。无记录等价于该类已订阅，因此默认全部开启，不为新成员/新项目预填行。
+- **幂等迁移**：`DatabaseInitializer` 启动时检查 `information_schema.COLUMNS`，旧库缺少 `notifications.project_id` 时执行 `ALTER TABLE notifications ADD COLUMN project_id VARCHAR(64) NULL`；旧库两张通知表的 `kind` CHECK 缺少 `blocked` 时重建为六类具名约束（`chk_notifications_kind`、`chk_notif_subscription_kind`），先去掉 MySQL `CHECK_CLAUSE` 中反斜杠/反引号并压缩空白再识别，重复启动跳过。`notification_subscriptions` 由 `CREATE TABLE IF NOT EXISTS` 幂等建立。旧通知 `project_id IS NULL` 不回填，仍可在全局列表读取和标记已读/未读，但不参与按项目筛选，也不受订阅开关影响；新通知均由服务端事件生产者写入所属 `projectId`。不新增搜索/通知相关的业务数据导出格式，通知与订阅仍不进入 FR-12 备份/恢复。
+
+### 16.2 通知 DTO 与端点
+
+- **通知 DTO**：`{ id, userId, projectId, kind, title, detail, linkTo, read: boolean, createdAt, readAt }`。`id` 形如 `ntf_<uuid-no-dash>`，`createdAt` 为 UTC `YYYY-MM-DDTHH:mm:ss.SSSZ`。
+- **列表** `GET /api/notifications?unread=&kind=&projectId=&limit=`（登录；仅当前会话用户）：
+  - `unread` 传 `1`/`true`/`yes`（不区分大小写）只看未读；省略或其他值不过滤。`kind` 先 `trim`，非空时必须是六类之一，否则 `400 validation_error`，`details` 项 `{ path: "kind", message: "未知的通知事件类型：<kind>" }`。`limit` 省略默认 `50`，传值按整数强制转换并限制 `1..100`，非法（非数字、非整数、越界）`400 validation_error`（`path: "limit"`）。多个参数问题一次收集在同一次 400 中。
+  - `projectId` 非空时先校验当前用户仍为该项目的成员：**非成员不报错，直接返回空 `items`**；成员仅得到该项目归属的通知。不传 `projectId` 时返回当前用户全部通知（包括退出项目前留下的历史及 `project_id IS NULL` 旧通知）。无通知/无项目/未读为 0 均为正常 `200`。
+  - 排序：未读在前、已读在后（`read ASC`），同组按 `created_at DESC, id DESC`；`items` 长度最多 `limit`。`unread` 始终是当前用户的**全部未读总数**，不受 `unread/kind/projectId/limit` 筛选影响。响应 `{ items: NotificationDto[], unread: number }`。
+- **标记已读** `POST /api/notifications/{notificationId}/read`（登录；请求体可省略）→ `200` 更新后的完整通知 DTO。仅可操作 `user_id` 等于当前用户的通知；不存在或属于他人统一 `404 not_found`「通知不存在」，不泄露存在性。未读→`read=true` 并写 `read_at`；已读重复调用幂等，返回最新 DTO。副作用仅限通知表，不改变事项/验收/贡献状态，不追加业务审计。
+- **标回未读** `POST /api/notifications/{notificationId}/unread` → `200` 更新后的完整通知 DTO。权限与不存在语义同上；已读→`read=false` 且 `read_at=NULL`；已未读重复调用幂等。
+- **全部已读** `POST /api/notifications/read-all` → `200 { updated: number }`，将当前用户全部未读通知置已读并写 `read_at`，只统计并更新实际从未读变为已读的行数；无未读时 `{ updated: 0 }`。不触及其他用户。
+
+### 16.3 通知订阅端点
+
+- **读取目录** `GET /api/notifications/subscriptions`（登录）→ `200 { kinds: [{ key, label, description }], projects: [ProjectSubscription] }`。
+  - `kinds` 顺序固定：`assign` 事项指派「事项被指派或转交给我」；`review` 验收与审核「验收通过 / 驳回，以及 AI 提取的待审核提醒」；`mention` @ 提及「讨论消息中被 @ 提及」；`change` 计划变更「变更申请被退回、驳回、审批与生效」；`system` 系统与协作「AI 委派动态、贡献确认与更正等协作通知」；`blocked` 阻塞提醒「事项被登记阻塞或解除阻塞」。
+  - `projects` 列出当前用户作为成员加入的**全部项目**（含已归档；归档排在活动项目之后，再按名称/id 稳定排序）。`ProjectSubscription = { projectId, name, status, role, kinds: { assign, review, mention, change, system, blocked: boolean }, pausedKinds: string[], updatedAt: string|null }`：`kinds` 对六类逐一给出有效值（缺少行→`true`，否则 `enabled`）；`pausedKinds` 是当前为 `false` 的 key 列表；`updatedAt` 是该用户在该项目所有订阅行中最大的 `updated_at`，从未保存过为 `null`。不是成员的项目不会出现在目录中。
+- **保存订阅** `PUT /api/notifications/subscriptions/{projectId}`（登录，仅能为自己的订阅写入；请求体 `{ "kinds": { ... } }`）：
+  - 权限：当前用户不是 `projectId` 的项目成员（包括项目不存在）→ `404 not_found`「项目不存在或你不是项目成员」；无需 owner，普通成员/只读成员可管理自己的订阅。
+  - 校验（先全量校验再写入）：请求体缺失/非对象或 `kinds` 不是非空对象 → `400 validation_error`（`path: "kinds"`，如「kinds 必须是非空的订阅对象」）；出现六类之外的 key → `400`，`path: "kinds.<key>"`，消息「未知的通知事件类型：<key>」；值不是布尔 `true/false` → `400`，`path: "kinds.<key>"`，消息「订阅开关必须是布尔值」。多个问题在一次响应中返回，**任一项非法则不落任何一行**。
+  - 写入语义：部分更新，只为请求中出现的 key 以 `INSERT ... ON DUPLICATE KEY UPDATE` 写入 `enabled` 与 `updated_at`（UTC ISO）；未出现的类型保持原值（无行仍默认开启）。可用 `{ "kinds": { "blocked": false } }` 只关闭阻塞提醒，不会隐式打开/关闭其他类型。成功 `200 { ok: true, kinds: {六类当前有效布尔值}, project: ProjectSubscription|null }`（保存后当前用户必然仍是成员，因此返回该项目的订阅条目；`kinds` 与目录同形）。
+  - 生效边界：订阅只影响**之后**由通知服务分发的新通知。关闭某类时，匹配 `(user_id, project_id, kind)` 的订阅为 `false` 就跳过写入并返回 `null`：不新增通知、不占去重记录，业务动作继续成功并正常响应；已经存在的通知不删除、不标已读，仍可全局读取/筛选/标记。重新打开并成功保存后，后续新事件重新送达；不会补发关闭期间的事件。
+
+### 16.4 分发规则、生产者与去重
+
+- **入口统一**：业务模块在业务校验与写入成功后调用 `NotificationsService.notify(NotifyInput)`（字段 `userId, kind, title, detail, linkTo, projectId, dedupeWindowMs`，后四项可链式设置）。标题 `trim` 后为空直接忽略；对带 `projectId` 的项目事件，先验证接收人当前是该项目成员且 `(user_id, project_id, kind)` 未暂停，否则跳过写入并返回 `null`，不产生通知也不抛业务错误。通知写入与业务动作在同一数据库事务内完成，本契约不承诺通知表自身故障时业务可独立提交；被订阅/成员校验抑制的通知不影响业务成功。
+- **60 秒去重**：`dedupeWindowMs` 默认 `60000`，按 `(user_id, kind, title, COALESCE(link_to, ''))` 在 `created_at >= now - window` 内查找已有通知；命中则返回既有通知 DTO、不插入新行。调用方传 `0` 关闭去重窗口（用于同一事项连续委派生命周期、贡献状态流转、AI 定时提取的待审核提醒等必须逐条可见的事件）；单次 `notify` 内去重与订阅判定均在插入前完成。
+- **事件生产者与实际文案/链接**（所有项目事件均带所属 `projectId`，链接不带域名；前端 `linkTo` 进入对应路由并在目标页按权限加载）：
+  - `assign`：`ItemsController` 创建/更新事项导致负责人变更走 `notifyItemAssigned`；`ChangesService` 审批通过应用变更事项变更后走同一 helper；`AgentsService` 新委派直接向 AI 接受者写 `assign`。只有新负责人非操作人且（更新场景）确实改变时才通知；同一人重复指派给自己不通知。
+  - `review`：`ItemsController` 验收通过/驳回走 `notifyReviewResult`（仅 `fromStatus=review` 且负责人非操作人；通过标题「验收通过：<code>」、驳回标题「验收驳回：<code>」，驳回带原因时详情含原因，指向 `/items/<id>`）；`AiExtractionService` 为项目负责人生成待审核事项草稿时写「AI 提取了 N 条待审核事项」，链接 `/ai?project=<pid>&tab=review`，定时触发去重窗为 0、手动触发默认去重；`AgentsService` 委派生命周期 `accept/complete/return` 写 `system` 类。
+  - `mention`：`DiscussionsService` 解析讨论新消息中 `@成员姓名` / `@成员简称` 的提及（当前项目成员名单中的 `name`/`short_name`，不按 `@username` 匹配），被提及的成员（非发言人，每人一次）收到「<操作人> 在讨论中提到了你」，详情为截断至 120 字符并加省略号的消息摘要，链接 `/discussions?project=<pid>&discussion=<did>`；接收人只来自项目当前成员，非项目成员不会被提及分发。
+  - `change`：`ChangesService` 在待审批（通知指定审批人，未指定时通知项目负责人；均排除提交人）、需修改/驳回（通知申请人）、审批通过并应用后通知受影响事项及递归下游事项的负责人（排除操作人）时写入。标题如「待审批变更 <code>：<title>」「<code> 需要修改」「<code> 已被驳回」「计划变更 <code> 已生效」；退回/驳回的详情为原因，生效详情含影响事项数量与预览，链接指向对应变更上下文或首个受影响事项。
+  - `system`：`AgentsService` 的「委派已被接受 / 委派已完成 / 委派被退回」通知委派发起人，链接事项；`ContributionsService` 的待确认、提交/生成、补充/更正、异议与处理结果通知相关人员，链接 `/contribution?project=<pid>`；去重窗均为 0，确保状态连续变化可见。
+  - `blocked`：`ItemsService.blockItem` 登记阻塞后调用 `notifyItemBlocked(..., true, reason)`，通知项目负责人（当前事项负责人本人）；`unblockItem` 成功解除后调用 `notifyItemBlocked(..., false, null)`，通知该负责人。操作人就是负责人时不通知自己；阻塞被拒、无权限或重复同态操作不产生通知；防重窗默认 60 秒。详情：登记「<操作人> 将「<标题>」登记为阻塞」并在有原因时追加「：<原因>」，解除「<操作人> 解除了「<标题>」的阻塞」；链接 `/items/<itemId>`。退订 `blocked` 时仅抑制通知，阻塞/解除业务与状态不变；恢复订阅后新事件重新送达。
+
+### 16.5 权限、审计与兼容摘要
+
+- 所有通知/订阅端点要求登录（`401`）；普通成员、只读成员均可读取自己的通知目录和管理自己的订阅；不能通过 `notificationId` 读取或标记他人通知（`404` 统一「通知不存在」）；不能为未加入的项目写订阅（`404`）；退出项目后其历史通知在全局列表保留可读可标记，但 `GET /notifications?projectId=<旧项目>` 不再返回，新的 @/指派等不再向非成员送达，订阅目录也不再列出该项目。重新加入后其已有订阅行按原值生效。
+- 已读/未读/全部已读与订阅保存是个人偏好/状态，不改业务表，不写业务审计日志；通知的产生源自成功的业务动作，该动作本身按其契约记录审计。通知读取接口只返回通知 DTO，不返回被通知业务对象的受保护字段；深链目标路由由各页面/API 再次鉴权，越权时给出无权限/未找到状态，不因曾收到通知而获得访问权。
+- 第 16 章新增/调整代码：`server/src/main/java/com/hesio/api/notifications/{NotificationsController,NotificationsService}.java`、`config/DatabaseInitializer.java`、`resources/db/schema.sql`，以及各生产者的项目归属/通知调用点（`items/ItemsService` 与 `ItemsController`、`changes/ChangesService`、`discussions/DiscussionsService`、`agents/AgentsService`、`contributions/ContributionsService`、`ai/AiExtractionService`）；前端 `web/src/api/{notifications,endpoints}.js`、`web/src/views/SearchView.vue`、`web/src/views/ChangeRequestView.vue`、`web/src/views/DiscussionsView.vue`、`web/src/router/index.js`。界面细节见 `docs/design/Hesio-UI原型设计说明.md` 第 9.8 节；自动化见 `scripts/e2e/notif-checks.mjs` 的 `NF-01`～`NF-06`（接入 `scripts/verify-e2e.mjs`、`pnpm run e2e`）与真实浏览器 `.runtime/ui-notif-check.mjs`；修复记录：通知列表响应统一 `{items, unread}`，旧读取端已同步；旧变更/讨论深链由详情视图自身反查并规范化项目参数；旧库通知表自动补 `project_id` 并重建包含 `blocked` 的 `kind` CHECK。

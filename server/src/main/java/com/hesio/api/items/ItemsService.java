@@ -1,6 +1,7 @@
 package com.hesio.api.items;
 
 import com.hesio.common.ApiException;
+import com.hesio.api.notifications.NotificationsService;
 import com.hesio.common.AuditEntry;
 import com.hesio.common.AuditService;
 import com.hesio.common.AuthUser;
@@ -50,10 +51,12 @@ public class ItemsService {
 
     private final JdbcTemplate jdbc;
     private final AuditService audit;
+    private final NotificationsService notifications;
 
-    public ItemsService(JdbcTemplate jdbc, AuditService audit) {
+    public ItemsService(JdbcTemplate jdbc, AuditService audit, NotificationsService notifications) {
         this.jdbc = jdbc;
         this.audit = audit;
+        this.notifications = notifications;
     }
 
     // -----------------------------------------------------------------------
@@ -738,7 +741,9 @@ public class ItemsService {
                 "登记阻塞",
                 Maps.of("blocked", false, "blockReason", item.get("block_reason")),
                 after, null);
-        return toItemDto(updated);
+        Map<String, Object> dto = toItemDto(updated);
+        notifications.notifyItemBlocked(actor, dto, true, reason);
+        return dto;
     }
 
     /** Returns null when the item was not blocked (already unblocked). */
@@ -761,7 +766,9 @@ public class ItemsService {
                 Maps.of("blocked", true, "blockReason", item.get("block_reason")),
                 Maps.of("blocked", false, "blockReason", null, "status", item.get("status")),
                 null);
-        return toItemDto(updated);
+        Map<String, Object> dto = toItemDto(updated);
+        notifications.notifyItemBlocked(actor, dto, false, null);
+        return dto;
     }
 
     @Transactional

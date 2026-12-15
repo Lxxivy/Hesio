@@ -6,6 +6,8 @@ import com.hesio.common.AuthUser;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,16 +30,24 @@ public class NotificationsController {
 
     @GetMapping("/notifications")
     public Map<String, Object> list(@RequestParam(required = false) String unread,
-                                    @RequestParam(required = false) String limit) {
+                                    @RequestParam(required = false) String limit,
+                                    @RequestParam(required = false) String kind,
+                                    @RequestParam(required = false) String projectId) {
         AuthUser actor = AuthContext.require();
         List<Map<String, Object>> issues = new ArrayList<>();
         Integer parsedLimit = null;
         if (limit != null) {
             parsedLimit = coerceInt(limit, issues, "limit", 1, 100);
         }
+        String kindFilter = kind == null ? "" : kind.trim();
+        String projectFilter = projectId == null ? "" : projectId.trim();
+        if (!kindFilter.isEmpty() && !NotificationsService.KINDS.contains(kindFilter)) {
+            issues.add(issue("kind", "未知的通知事件类型：" + kindFilter));
+        }
         if (!issues.isEmpty()) throw ApiException.validation(issues);
 
-        List<Map<String, Object>> items = notifications.listNotifications(actor.id, truthy(unread), parsedLimit);
+        List<Map<String, Object>> items = notifications.listNotifications(actor.id, truthy(unread), kindFilter,
+                projectFilter, parsedLimit);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("items", items);
         out.put("unread", notifications.unreadCount(actor.id));
@@ -56,6 +66,28 @@ public class NotificationsController {
     public Map<String, Object> read(@PathVariable("notificationId") String notificationId) {
         AuthUser actor = AuthContext.require();
         return notifications.markRead(actor.id, notificationId);
+    }
+
+    /** FR-11：把一条已读通知标回未读（只改通知，不影响事项）。 */
+    @PostMapping("/notifications/{notificationId}/unread")
+    public Map<String, Object> unread(@PathVariable("notificationId") String notificationId) {
+        AuthUser actor = AuthContext.require();
+        return notifications.markUnread(actor.id, notificationId);
+    }
+
+    /** FR-11：当前用户按「项目 × 事件类型」的订阅设置目录。 */
+    @GetMapping("/notifications/subscriptions")
+    public Map<String, Object> subscriptions() {
+        AuthUser actor = AuthContext.require();
+        return notifications.listSubscriptions(actor.id);
+    }
+
+    /** FR-11：保存某项目的通知订阅开关（仅项目成员可改自己的订阅）。 */
+    @PutMapping("/notifications/subscriptions/{projectId}")
+    public Map<String, Object> saveSubscriptions(@PathVariable String projectId,
+                                                 @RequestBody(required = false) Map<String, Object> body) {
+        AuthUser actor = AuthContext.require();
+        return notifications.saveSubscriptions(actor.id, projectId, body == null ? Map.of() : body);
     }
 
     private static boolean truthy(String value) {

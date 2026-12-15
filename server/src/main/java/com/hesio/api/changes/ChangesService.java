@@ -399,7 +399,8 @@ public class ChangesService {
             if (role == null || role.isEmpty()) continue;
             notifications.notify(new NotifyInput(userId, "change", "待审批变更 " + code + "：" + title)
                     .detail(actor.name + " 提交了计划变更：" + reason)
-                    .linkTo("/changes/" + id));
+                    .linkTo("/changes?project=" + projectId + "&change=" + id)
+                    .projectId(projectId));
         }
 
         return getChangeRequest(id);
@@ -544,7 +545,8 @@ public class ChangesService {
             notifications.notify(new NotifyInput(applicantId, "change",
                     rowCode + " " + ("revise".equals(decision) ? "需要修改" : "已被驳回"))
                     .detail(reason)
-                    .linkTo("/changes/" + rowId));
+                    .linkTo("/changes?project=" + projectId + "&change=" + rowId)
+                    .projectId(projectId));
         }
 
         return updatedDto;
@@ -582,7 +584,8 @@ public class ChangesService {
             String linkTo = "/items/" + its.get(0).get("id");
             notifications.notify(new NotifyInput(ownerId, "change", "计划变更 " + rowCode + " 已生效")
                     .detail(detail)
-                    .linkTo(linkTo));
+                    .linkTo(linkTo)
+                    .projectId(Json.str(row.get("project_id"))));
         }
     }
 

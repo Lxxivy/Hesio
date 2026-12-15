@@ -5,9 +5,12 @@ import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import { search as searchApi } from '@/api/search'
 import {
+  getNotificationSubscriptions,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
+  markNotificationUnread,
+  saveNotificationSubscriptions,
 } from '@/api/notifications'
 import { useToast } from '@/composables/useToast'
 
@@ -124,10 +127,28 @@ const notices = ref([])
 const unread = ref(0)
 const notifLoading = ref(false)
 const unreadOnly = ref(false)
+const kindFilter = ref('')
+
+const fallbackKinds = [
+  { key: 'assign', label: '事项指派' },
+  { key: 'review', label: '验收与审核' },
+  { key: 'mention', label: '@ 提及' },
+  { key: 'change', label: '计划变更' },
+  { key: 'system', label: '系统与协作' },
+  { key: 'blocked', label: '阻塞提醒' },
+]
 
 const noticeList = computed(() =>
-  unreadOnly.value ? notices.value.filter((n) => !n.read) : notices.value,
+  notices.value.filter(
+    (n) => (!unreadOnly.value || !n.read) && (!kindFilter.value || n.kind === kindFilter.value),
+  ),
 )
+
+const noticeEmptyText = computed(() => {
+  if (unreadOnly.value) return '没有未读通知'
+  if (kindFilter.value) return '该类型下暂无通知'
+  return '暂无通知'
+})
 
 const kindDot = {
   assign: 'd-change',
@@ -135,6 +156,7 @@ const kindDot = {
   change: 'd-change',
   mention: 'd-done',
   system: 'd-todo',
+  blocked: 'd-block',
   delegation: 'd-review',
 }
 
@@ -173,6 +195,20 @@ async function openNotice(n) {
   if (n.linkTo) router.push(n.linkTo)
 }
 
+/** FR-11：把已读通知标回未读——只影响通知状态，不改变事项。 */
+async function markNoticeUnread(n) {
+  if (!n || !n.read) return
+  try {
+    await markNotificationUnread(n.id)
+    notices.value = notices.value.map((it) => (it.id === n.id ? { ...it, read: false, readAt: null } : it))
+    unread.value += 1
+    emitUnread()
+    notifySuccess('已标记为未读')
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
 async function markAll() {
   try {
     const data = await markAllNotificationsRead()
@@ -191,6 +227,113 @@ function formatAt(value) {
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return value
   return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+/* ------------------------------ FR-11 通知订阅 ------------------------------ */
+
+const subPanel = ref(null)
+const subLoading = ref(false)
+const subSaving = ref(false)
+const subKinds = ref([])
+const subProjects = ref([])
+const subProjectId = ref('')
+const subDraft = ref({})
+const subError = ref('')
+const subSavedAt = ref('')
+
+const subProject = computed(() => subProjects.value.find((p) => p.projectId === subProjectId.value) || null)
+const subDirty = computed(() => {
+  const current = subProject.value
+  if (!current) return false
+  return (subKinds.value.length ? subKinds.value : fallbackKinds).some(
+    (k) => (current.kinds?.[k.key] !== false) !== (subDraft.value[k.key] !== false),
+  )
+})
+const subOffCount = computed(() =>
+  (subKinds.value.length ? subKinds.value : fallbackKinds).filter((k) => subDraft.value[k.key] === false).length,
+)
+
+const kindChoices = computed(() => [
+  { key: '', label: '全部类型' },
+  ...(subKinds.value.length ? subKinds.value : fallbackKinds),
+])
+
+function kindLabel(kind) {
+  const list = subKinds.value.length ? subKinds.value : fallbackKinds
+  return list.find((k) => k.key === kind)?.label || kind
+}
+
+function roleLabel(role) {
+  return { owner: '负责人', member: '成员', viewer: '只读' }[role] || role || ''
+}
+
+function syncDraftFromSelected() {
+  const p = subProject.value
+  subDraft.value = p ? { ...p.kinds } : {}
+  subError.value = ''
+  subSavedAt.value = ''
+}
+
+async function loadSubscriptions() {
+  subLoading.value = true
+  subError.value = ''
+  try {
+    const data = await getNotificationSubscriptions()
+    subKinds.value = Array.isArray(data?.kinds) ? data.kinds : []
+    subProjects.value = Array.isArray(data?.projects) ? data.projects : []
+    if (!subProjects.value.some((p) => p.projectId === subProjectId.value)) {
+      subProjectId.value = subProjects.value[0]?.projectId || ''
+    }
+    syncDraftFromSelected()
+  } catch (err) {
+    subError.value = err?.message || '加载订阅设置失败'
+    notifyError(err)
+  } finally {
+    subLoading.value = false
+  }
+}
+
+function toggleSubKind(key) {
+  const next = subDraft.value[key] !== false
+  subDraft.value = { ...subDraft.value, [key]: !next }
+  subError.value = ''
+  subSavedAt.value = ''
+}
+
+function resetSubDraft() {
+  syncDraftFromSelected()
+}
+
+async function saveSubscriptions() {
+  const project = subProject.value
+  if (!project || subSaving.value) return
+  const kinds = {}
+  for (const k of subKinds.value.length ? subKinds.value : fallbackKinds) {
+    kinds[k.key] = subDraft.value[k.key] !== false
+  }
+  subSaving.value = true
+  subError.value = ''
+  try {
+    const data = await saveNotificationSubscriptions(project.projectId, kinds)
+    if (Array.isArray(data?.kinds)) subKinds.value = data.kinds
+    if (data?.project) {
+      subProjects.value = subProjects.value.map((p) =>
+        p.projectId === data.project.projectId ? data.project : p,
+      )
+      subDraft.value = { ...data.project.kinds }
+    }
+    subSavedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    notifySuccess(`已保存「${project.name}」的通知订阅`)
+  } catch (err) {
+    subError.value = err?.message || '保存订阅失败'
+    notifyError(err)
+  } finally {
+    subSaving.value = false
+  }
+}
+
+function scrollToSubscriptions() {
+  subPanel.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 /* ------------------------------ 顶栏入口定位 ------------------------------ */
@@ -227,6 +370,7 @@ function onQueryEntry() {
 
 onMounted(() => {
   loadNotifications()
+  loadSubscriptions()
   if (q.value.trim()) runSearch()
   onQueryEntry()
   window.addEventListener('hesio:focus-search', focusSearch)
@@ -258,7 +402,7 @@ watch(
     <div class="page-head">
       <div>
         <h1 class="page-title">搜索与通知</h1>
-        <p class="page-sub">一次搜索覆盖事项、讨论、成员与变更；结果按权限过滤，只展示你有权查看的内容。</p>
+        <p class="page-sub">一次搜索覆盖事项、讨论、成员与变更；通知可标为已读/未读，并按项目订阅六类事件（含阻塞提醒），只展示你有权查看的内容。</p>
       </div>
       <div class="page-actions">
         <button class="btn" :disabled="notifLoading" @click="loadNotifications">
@@ -432,35 +576,127 @@ watch(
       <!-- 通知 -->
       <aside ref="notifPanel" class="side">
         <section class="panel" :class="{ 'is-focus': notifFocus }">
-          <header class="panel-head">
+          <header class="panel-head nt-head">
             <h3 class="panel-title">
               事件与通知
               <span class="badge num">{{ unread }}</span>
             </h3>
-            <button class="link-btn" :disabled="!unread" @click="markAll">全部已读</button>
+            <div class="nt-head-actions">
+              <button class="link-btn" type="button" @click="scrollToSubscriptions">订阅设置</button>
+              <button class="link-btn" type="button" :disabled="!unread" @click="markAll">全部已读</button>
+            </div>
           </header>
-          <div class="seg-seg">
-            <button class="chip" :class="{ 'is-on': !unreadOnly }" @click="unreadOnly = false">全部</button>
-            <button class="chip" :class="{ 'is-on': unreadOnly }" @click="unreadOnly = true">未读 {{ unread }}</button>
+          <div class="seg-seg nt-seg">
+            <button class="chip" type="button" :class="{ 'is-on': !unreadOnly }" @click="unreadOnly = false">全部</button>
+            <button class="chip" type="button" :class="{ 'is-on': unreadOnly }" @click="unreadOnly = true">未读 {{ unread }}</button>
+            <select v-model="kindFilter" class="chip nt-kind-select" aria-label="按通知类型筛选">
+              <option v-for="k in kindChoices" :key="k.key" :value="k.key">{{ k.label }}</option>
+            </select>
           </div>
-          <div class="panel-body panel-body--flush">
+          <div class="panel-body panel-body--flush nt-list">
             <div v-if="notifLoading && !notices.length" class="state-panel state-panel--sm">加载通知…</div>
-            <button
+            <div
               v-for="n in noticeList"
               :key="n.id"
-              class="nt nt--btn"
+              class="nt-row"
               :class="{ 'is-unread': !n.read }"
-              @click="openNotice(n)"
+              :data-kind="n.kind"
+              :data-read="n.read ? '1' : '0'"
             >
-              <span class="nt-dot" :class="kindDot[n.kind] || 'd-todo'" />
-              <div class="nt-main">
-                <div class="nt-title">{{ n.title }}</div>
-                <div v-if="n.detail" class="nt-detail">{{ n.detail }}</div>
-                <div class="nt-at">{{ formatAt(n.createdAt) }}</div>
-              </div>
-            </button>
+              <button class="nt nt--btn" type="button" @click="openNotice(n)">
+                <span class="nt-dot" :class="kindDot[n.kind] || 'd-todo'" />
+                <div class="nt-main">
+                  <div class="nt-title">{{ n.title }}</div>
+                  <div v-if="n.detail" class="nt-detail">{{ n.detail }}</div>
+                  <div class="nt-at">
+                    <span class="nt-kind">{{ kindLabel(n.kind) }}</span>
+                    · {{ formatAt(n.createdAt) }}
+                  </div>
+                </div>
+              </button>
+              <button
+                v-if="n.read"
+                class="nt-unread-btn"
+                type="button"
+                :aria-label="`将「${n.title}」标为未读`"
+                @click="markNoticeUnread(n)"
+              >标为未读</button>
+            </div>
             <div v-if="!notifLoading && !noticeList.length" class="state-panel state-panel--sm">
-              {{ unreadOnly ? '没有未读通知' : '暂无通知' }}
+              {{ noticeEmptyText }}
+            </div>
+          </div>
+        </section>
+
+        <section ref="subPanel" class="panel sub-panel">
+          <header class="panel-head">
+            <h3 class="panel-title">
+              通知订阅
+              <span class="sub-state" :class="{ 'is-dirty': subDirty }">{{ subDirty ? '有未保存更改' : '已同步' }}</span>
+            </h3>
+            <button class="link-btn" type="button" :disabled="subLoading" @click="loadSubscriptions">刷新</button>
+          </header>
+          <div v-if="subLoading && !subProjects.length" class="state-panel state-panel--sm">加载订阅设置…</div>
+          <div v-else-if="!subProjects.length" class="state-panel state-panel--sm">
+            加入项目后，可按项目设置要接收的通知类型
+          </div>
+          <div v-else class="panel-body sub-body">
+            <label class="sub-row" for="sub-project">
+              <span class="label">项目</span>
+              <select
+                id="sub-project"
+                v-model="subProjectId"
+                class="input sub-project"
+                :disabled="subSaving"
+                @change="syncDraftFromSelected"
+              >
+                <option v-for="p in subProjects" :key="p.projectId" :value="p.projectId">
+                  {{ p.name }}{{ p.status === 'archived' ? '（已归档）' : '' }} · {{ roleLabel(p.role) }}
+                </option>
+              </select>
+            </label>
+            <p class="sub-note">
+              关闭某类事件后，该项目不再为你生成这类通知；已产生的通知仍保留。已读只影响通知本身，不代表事项完成。
+            </p>
+            <div class="sub-switches">
+              <label
+                v-for="k in (subKinds.length ? subKinds : fallbackKinds)"
+                :key="k.key"
+                class="switch-row sub-switch"
+                :class="{ 'is-off': subDraft[k.key] === false }"
+              >
+                <input
+                  type="checkbox"
+                  :checked="subDraft[k.key] !== false"
+                  :disabled="subSaving"
+                  :aria-label="`接收「${k.label}」通知`"
+                  :data-kind="k.key"
+                  @change="toggleSubKind(k.key)"
+                />
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span class="switch-text">
+                  {{ k.label }}
+                  <em v-if="k.description">{{ k.description }}</em>
+                </span>
+              </label>
+            </div>
+            <p v-if="subError" class="sub-error" role="alert">
+              <Icon name="alert" :size="12" />
+              {{ subError }}
+            </p>
+            <p v-else-if="subSavedAt" class="sub-ok" role="status">
+              <Icon name="check" :size="12" />
+              订阅已保存于 {{ subSavedAt }} · 本项目的 {{ subOffCount }} 类通知已暂停
+            </p>
+            <p v-else-if="subDirty" class="sub-dirty">有未保存的更改，保存后新的通知才会按新订阅分发。</p>
+            <p v-if="subProject && subProject.updatedAt" class="sub-meta">
+              上次保存：{{ formatAt(subProject.updatedAt) }} · 已暂停 {{ subProject.pausedKinds?.length || 0 }} 类
+            </p>
+            <div class="sub-actions">
+              <button class="btn btn--sm btn--primary" type="button" :disabled="subSaving || !subDirty" @click="saveSubscriptions">
+                {{ subSaving ? '保存中…' : '保存订阅' }}
+              </button>
+              <button class="btn btn--sm" type="button" :disabled="subSaving || !subDirty" @click="resetSubDraft">撤销更改</button>
             </div>
           </div>
         </section>
@@ -756,12 +992,43 @@ watch(
   padding: 0 16px 12px;
 }
 
+.nt-seg {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.nt-kind-select {
+  margin-left: auto;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11px;
+  color: var(--txt-2);
+}
+
+.nt-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.nt-row {
+  display: flex;
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line);
+}
+
+.nt-row.is-unread {
+  background: var(--hairline);
+}
+
 .nt {
   display: flex;
+  flex: 1 1 auto;
   gap: 11px;
-  width: 100%;
+  min-width: 0;
+  width: auto;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
+  background: transparent;
   text-align: left;
 }
 
@@ -773,8 +1040,19 @@ watch(
   background: var(--bg-hover);
 }
 
-.nt.is-unread {
-  background: var(--hairline);
+.nt-unread-btn {
+  flex: 0 0 auto;
+  align-self: center;
+  margin: 0 10px 0 0;
+  padding: 4px 7px;
+  border-radius: var(--r-xs);
+  font-size: 10.5px;
+  color: var(--brand);
+  white-space: nowrap;
+}
+
+.nt-unread-btn:hover {
+  background: var(--bg-hover);
 }
 
 .nt-dot {
@@ -826,6 +1104,173 @@ watch(
   font-size: 10.5px;
   color: var(--txt-3);
   opacity: 0.8;
+}
+
+.nt-at .nt-kind {
+  font-weight: 500;
+  color: var(--txt-2);
+}
+
+.sub-state {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--txt-3);
+}
+
+.sub-state.is-dirty {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.sub-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sub-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sub-project {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-sm, 6px);
+  font-size: 12px;
+}
+
+.sub-note {
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--txt-3);
+}
+
+.sub-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.sub-switch.is-off .switch-text {
+  color: var(--txt-3);
+}
+
+.switch-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.switch-row input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.switch-ui {
+  position: relative;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 18px;
+  margin-top: 1px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--bg-card-2);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.switch-ui::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--txt-3);
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.switch-row input:checked + .switch-ui {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.switch-row input:checked + .switch-ui::after {
+  transform: translateX(14px);
+  background: var(--txt-inverse);
+}
+
+.switch-row input:focus-visible + .switch-ui {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 25%, transparent);
+}
+
+.switch-row input:disabled ~ * {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.switch-text {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--txt);
+}
+
+.switch-text em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--txt-3);
+}
+
+.sub-error,
+.sub-ok,
+.sub-dirty,
+.sub-meta {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.sub-error {
+  color: var(--warn-fg);
+}
+
+.sub-ok {
+  color: var(--ok-fg);
+}
+
+.sub-dirty {
+  color: var(--warn-fg);
+}
+
+.sub-meta {
+  color: var(--txt-3);
+}
+
+.sub-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .recent {

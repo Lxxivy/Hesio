@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-01 成员管理 → FR-10 贡献证据 → FR-12 数据导出/备份/恢复 → 18 条路由（含 /ai、/agents、/members、/contribution、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板/项目成员页/贡献确认页交互 headless Chrome
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-01 成员管理 → FR-10 贡献证据 → FR-11 通知/订阅/已读/阻塞事件与旧深链 → FR-12 数据导出/备份/恢复 → 18 条路由（含 /ai、/agents、/members、/contribution、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板/项目成员页/贡献确认页交互 headless Chrome
 pnpm run e2e
 ```
 
@@ -191,6 +191,17 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **接口**（`docs/design/api-contract.md` 第 14 节）：`GET /api/projects/:projectId/members`、`GET /api/projects/:projectId/member-candidates?q=&limit=`、`POST /api/projects/:projectId/members`、`PATCH /api/projects/:projectId/members/:userId`、`DELETE /api/projects/:projectId/members/:userId`；写操作仅项目负责人，每次成功写一条只追加审计（新增成员 / 变更成员角色 / 移除成员），失败尝试不写审计；负责人唯一性、不能移除或直接降级负责人、AI 成员隔离均由服务端强校验。
 - **自动化验证**：`scripts/e2e/members-checks.mjs` 的 `MB-01`～`MB-06`（候选检索、邀请与角色权限、角色变更与转让、移除与重新邀请、AI 成员隔离、审计与不变量）；`scripts/e2e/ui-checks.mjs` 的 `UI-ROUTE-18` 与成员页浏览器全流程（`.runtime/ui-members-check.mjs`，截图 `.runtime/shots/members-*.png`）。
 
+### 搜索与事件通知（FR-11 通知中心、已读管理与订阅）
+
+搜索页（`/#/search`）右侧补全「事件与通知」中心与「通知订阅」面板；搜索本身继续由服务端按项目权限过滤，通知从生成到读取均按当前用户隔离：
+
+- **六类事件与分发**：`assign` 事项指派（新负责人不是操作人且负责人变更）、`review` 验收与审核（验收通过/驳回、AI 提取出待审核事项的负责人提醒）、`mention` 讨论 @ 提及（识别项目成员的姓名/简称并去重）、`change` 计划变更（待审批、需修改/驳回、审批生效通知受影响及下游事项的负责人）、`system` 协作动态（AI 委派接受/完成/退回，贡献待确认、补充/更正、异议与处理结果）、`blocked` 阻塞提醒（登记阻塞带原因/解除阻塞）。通知携带 `projectId`，只向项目当前成员且未关闭该类型订阅的接收人落库；接收人非成员或关闭订阅时跳过通知写入，事项、验收、阻塞、讨论等业务仍正常成功并保持原响应。
+- **已读管理与业务跳转**：通知按未读优先、时间倒序展示标题、详情、类型中文标签与时间；未读徽标与「全部 / 未读 N」切换、按类型下拉筛选；点击通知先标记已读（不改变事项状态），再跳转 `linkTo` 指向的事项、讨论、变更、AI 待审核或贡献页面；已读行提供「标为未读」，「全部已读」清零当前用户未读。重复标已读/未读幂等，只能操作自己的通知，`GET` 返回 `{ items, unread }`。
+- **通知订阅（按「当前成员 × 项目 × 事件类型」）**：每个参与项目（含归档，标注「已归档」）独立保存六类开关，缺省全开；关闭某类后该项目不再为该用户生成这类新通知，**历史通知保留**且可读/可操作；恢复开启后仅后续新事件送达。面板显示项目与角色、六类开关的中文名与说明、「已同步 / 有未保存更改」状态、保存后暂停类数与上次保存时间；修改后可「保存订阅」或「撤销更改」，前端提交当前项目六类开关的完整布尔值（服务端支持仅提交部分类型的增量更新）、保存中禁用防重复，失败显示错误并保留草稿；非项目成员不能读取该项目订阅条目（登录用户的目录只列出其参与的项目），不能写入该项目的订阅（`404`）。重复标题/类型/链接在 60 秒内去重（委派、贡献事件、AI 调度触发等显式关闭去重窗）；旧通知 `project_id IS NULL` 仍可读、可标记。
+- **旧深链兼容**：历史通知或书签的 `#/changes/:id`、`#/discussions/:id` 不再依赖调用方附带 `?project=`；`ChangeRequestView` / `DiscussionsView` 在挂载及同页参数变化时以 id 反查所属项目，规范化为 `#/changes?project=…&change=…` 或 `#/discussions?project=…&discussion=…` 后再加载详情，未知 id 与失败有错误态；既有 `/items/:id` 兼容路由保留。
+- **接口**（`docs/design/api-contract.md` 第 16 节）：`GET /api/notifications?unread=1&kind=&projectId=&limit=`（`limit` 1～100，默认 50；未知 `kind`、`limit` 非法返回 `400 validation_error`）、`POST /api/notifications/:id/read`、`POST /api/notifications/:id/unread`、`POST /api/notifications/read-all`、`GET /api/notifications/subscriptions`（事件目录 + 当前用户项目订阅）、`PUT /api/notifications/subscriptions/:projectId`（`{ kinds: { assign?, review?, mention?, change?, system?, blocked? } }`，非空对象、仅接受六类布尔值、先整体校验后原子写入，未提交类型保持不变）。`notifications.project_id` 列与 `notification_subscriptions` 表由 `DatabaseInitializer` 幂等创建/迁移，旧库无需重建；通知与订阅不参加 FR-12 导出/备份/恢复。
+- **自动化验证**：`scripts/e2e/notif-checks.mjs` 的 `NF-01`～`NF-06`（生产者与 DTO/项目归属/去重、已读与未读/筛选/越权/旧行兼容、订阅目录与默认全开/校验原子性/部分更新持久化、退订抑制真实分发与恢复送达/业务不失败、成员移出后项目筛选与历史隔离及新 @ 不再送达/订阅不可写、登记及解除阻塞通知与退订/恢复）；真实无头 Chrome 专项 `.runtime/ui-notif-check.mjs` 的 97 项断言覆盖未读徽标、五条代表通知可见（指派/提及/变更/阻塞/解除）、筛选/标已读/标未读/全部已读、订阅默认全开与保存/撤销/重新开启、运行时业务操作触发新的阻塞/解除与退订抑制、旧链接整页与同页参数变化的规范化、无控制台异常。临时测试账号、项目、通知与浏览器资料已清理；追加式审计日志按设计保留。
+
 ## 文档
 
 - 需求：`docs/requirements/`
@@ -202,7 +213,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 
 ## 范围与非目标
 
-- 已实现需求 v0.7 的主要业务闭环；FR-01 成员与角色提供项目成员页（负责人检索邀请、角色调整、转让负责人、移除，成员只读可见，AI 成员由 AI 协作页单独管理）。FR-10 贡献确认提供手工提交、基于客观事实的确定性草稿生成、版本化补充/更正、异议与处理、CSV 复盘导出与通知审计闭环（不调用 AI 为成员自动撰写贡献文案）。FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕（AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为本轮新增的付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。FR-12 支持项目 JSON/CSV 导出、带 SHA-256 校验和的完整备份与同库恢复为新项目；恢复按用户名映射人类成员，不恢复通知、AI 提取建议、AI 设置/密钥与钱包流水（跨实例迁移还需按部署手册另行迁移库或文件介质）。
+- 已实现需求 v0.7 的主要业务闭环；FR-01 成员与角色提供项目成员页（负责人检索邀请、角色调整、转让负责人、移除，成员只读可见，AI 成员由 AI 协作页单独管理）。FR-10 贡献确认提供手工提交、基于客观事实的确定性草稿生成、版本化补充/更正、异议与处理、CSV 复盘导出与通知审计闭环（不调用 AI 为成员自动撰写贡献文案）。FR-11 提供按关键词与项目权限检索、六类业务事件通知（指派/验收与审核/@ 提及/计划变更/系统协作/阻塞提醒）、通知已读与退回未读、按项目×类型订阅及旧变更/讨论深链规范化，读取与分发由服务端按成员身份与归属校验；通知为进入页面/手动刷新加载，不含实时推送。FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕（AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。FR-12 支持项目 JSON/CSV 导出、带 SHA-256 校验和的完整备份与同库恢复为新项目；恢复按用户名映射人类成员，不恢复通知、AI 提取建议、AI 设置/密钥与钱包流水（跨实例迁移还需按部署手册另行迁移库或文件介质）。
 - 不引入状态管理库、UI 组件库、WebSocket/实时推送、SSO、多租户。
 - 单实例 Spring Boot + 单机 MySQL 8 部署，不面向多实例/高并发横向扩展。
 

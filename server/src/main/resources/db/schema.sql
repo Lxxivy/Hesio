@@ -230,7 +230,8 @@ CREATE TABLE IF NOT EXISTS contribution_rows (
 CREATE TABLE IF NOT EXISTS notifications (
   id         VARCHAR(64) PRIMARY KEY,
   user_id    VARCHAR(64) NOT NULL,
-  kind       VARCHAR(16) NOT NULL DEFAULT 'system' CHECK (kind IN ('assign', 'review', 'mention', 'change', 'system')),
+  project_id VARCHAR(64),
+  kind       VARCHAR(16) NOT NULL DEFAULT 'system' CHECK (kind IN ('assign', 'review', 'mention', 'change', 'system', 'blocked')),
   title      VARCHAR(500) NOT NULL,
   detail     TEXT,
   link_to    VARCHAR(500),
@@ -239,6 +240,18 @@ CREATE TABLE IF NOT EXISTS notifications (
   read_at    VARCHAR(32),
   CONSTRAINT fk_notifications_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_notifications_user (user_id, `read`, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- FR-11 通知订阅：按「成员 × 项目 × 事件类型」保存分发开关；没有记录的类型默认视为订阅。
+CREATE TABLE IF NOT EXISTS notification_subscriptions (
+  user_id    VARCHAR(64) NOT NULL,
+  project_id VARCHAR(64) NOT NULL,
+  kind       VARCHAR(16) NOT NULL CHECK (kind IN ('assign', 'review', 'mention', 'change', 'system', 'blocked')),
+  enabled    TINYINT NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  updated_at VARCHAR(32) NOT NULL,
+  PRIMARY KEY (user_id, project_id, kind),
+  CONSTRAINT fk_notif_sub_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_notif_sub_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS audit_log (

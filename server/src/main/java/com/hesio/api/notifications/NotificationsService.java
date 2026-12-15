@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,13 +19,32 @@ import java.util.Map;
 /**
  * The single write path for notifications (port of modules/notifications/service.ts).
  * Other modules call {@link #notify(NotifyInput)} / {@link #notifyItemAssigned} /
- * {@link #notifyReviewResult} so dedupe and DTO shape stay consistent.
+ * {@link #notifyReviewResult} so permission checks, subscription filtering, dedupe and DTO shape stay consistent.
  */
 @Service
 public class NotificationsService {
     /** `read` is a MySQL reserved word and must stay backticked. */
     private static final String NOTIFICATION_SELECT =
-            "SELECT id, user_id, kind, title, detail, link_to, `read`, created_at, read_at FROM notifications";
+            "SELECT id, user_id, project_id, kind, title, detail, link_to, `read`, created_at, read_at FROM notifications";
+
+    /** FR-11 六类通知事件（数据库 CHECK 与前端订阅面板共用此目录）。 */
+    public static final List<String> KINDS = List.of("assign", "review", "mention", "change", "system", "blocked");
+
+    private static final Map<String, String> KIND_LABELS = Map.of(
+            "assign", "事项指派",
+            "review", "验收与审核",
+            "mention", "@ 提及",
+            "change", "计划变更",
+            "system", "系统与协作",
+            "blocked", "阻塞提醒");
+
+    private static final Map<String, String> KIND_DESCRIPTIONS = Map.of(
+            "assign", "事项被指派或转交给我",
+            "review", "验收通过 / 驳回，以及 AI 提取的待审核提醒",
+            "mention", "讨论消息中被 @ 提及",
+            "change", "变更申请被退回、驳回、审批与生效",
+            "system", "AI 委派动态、贡献确认与更正等协作通知",
+            "blocked", "事项被登记阻塞或解除阻塞");
 
     private static final DateTimeFormatter JS_ISO =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
@@ -42,6 +62,7 @@ public class NotificationsService {
         public String title;
         public String detail;
         public String linkTo;
+        public String projectId;
         public Long dedupeWindowMs;
 
         public NotifyInput(String userId, String kind, String title) {
@@ -60,6 +81,12 @@ public class NotificationsService {
             return this;
         }
 
+        /** 事件所属项目：用于权限复核、按项目筛选与订阅分发。 */
+        public NotifyInput projectId(String v) {
+            this.projectId = v;
+            return this;
+        }
+
         public NotifyInput dedupeWindowMs(Long v) {
             this.dedupeWindowMs = v;
             return this;
@@ -71,6 +98,7 @@ public class NotificationsService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", row.get("id"));
         m.put("userId", row.get("user_id"));
+        m.put("projectId", row.get("project_id"));
         m.put("kind", row.get("kind"));
         m.put("title", row.get("title"));
         m.put("detail", row.get("detail"));
@@ -86,15 +114,164 @@ public class NotificationsService {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    // -----------------------------------------------------------------------
+    // FR-11 订阅与分发：默认订阅；退订的事件不再落库；已离开项目的成员也不再收到该项目通知。
+    // -----------------------------------------------------------------------
+
+    private static Map<String, Object> issue(String path, String message) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("path", path);
+        m.put("message", message);
+        return m;
+    }
+
+    /** 当前用户与项目的成员关系（用于按项目订阅与筛选）。 */
+    private boolean isProjectMember(String userId, String projectId) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_members WHERE project_id = ? AND user_id = ?",
+                Integer.class, projectId, userId);
+        return n != null && n > 0;
+    }
+
+    /** 没有订阅记录的事件类型默认开启；显式关闭后为 false。 */
+    public boolean isSubscribed(String userId, String projectId, String kind) {
+        if (userId == null || projectId == null || projectId.isEmpty() || kind == null) return true;
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT enabled FROM notification_subscriptions WHERE user_id = ? AND project_id = ? AND kind = ?",
+                userId, projectId, kind);
+        if (rows.isEmpty()) return true;
+        return Json.bool(rows.get(0).get("enabled"));
+    }
+
+    public List<Map<String, Object>> kindCatalog() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String kind : KINDS) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("key", kind);
+            m.put("label", KIND_LABELS.get(kind));
+            m.put("description", KIND_DESCRIPTIONS.get(kind));
+            out.add(m);
+        }
+        return out;
+    }
+
+    private List<Map<String, Object>> projectSubscriptionEntries(String userId) {
+        List<Map<String, Object>> projects = jdbc.queryForList(
+                "SELECT p.id AS project_id, p.name AS project_name, p.status AS project_status, pm.role AS role"
+                        + " FROM project_members pm JOIN projects p ON p.id = pm.project_id"
+                        + " WHERE pm.user_id = ?"
+                        + " ORDER BY CASE WHEN p.status = 'archived' THEN 1 ELSE 0 END, p.name, p.id",
+                userId);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT project_id, kind, enabled, updated_at FROM notification_subscriptions WHERE user_id = ?",
+                userId);
+        Map<String, Boolean> switches = new LinkedHashMap<>();
+        Map<String, String> updatedAt = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            String key = row.get("project_id") + "|" + row.get("kind");
+            switches.put(key, Json.bool(row.get("enabled")));
+            String at = row.get("updated_at") == null ? null : String.valueOf(row.get("updated_at"));
+            if (at != null && (updatedAt.get(String.valueOf(row.get("project_id"))) == null
+                    || at.compareTo(updatedAt.get(String.valueOf(row.get("project_id")))) > 0)) {
+                updatedAt.put(String.valueOf(row.get("project_id")), at);
+            }
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> p : projects) {
+            String pid = String.valueOf(p.get("project_id"));
+            Map<String, Object> kinds = new LinkedHashMap<>();
+            List<String> paused = new ArrayList<>();
+            for (String kind : KINDS) {
+                boolean on = switches.getOrDefault(pid + "|" + kind, Boolean.TRUE);
+                kinds.put(kind, on);
+                if (!on) paused.add(kind);
+            }
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("projectId", pid);
+            entry.put("name", p.get("project_name"));
+            entry.put("status", p.get("project_status"));
+            entry.put("role", p.get("role"));
+            entry.put("kinds", kinds);
+            entry.put("pausedKinds", paused);
+            entry.put("updatedAt", updatedAt.get(pid));
+            out.add(entry);
+        }
+        return out;
+    }
+
+    /** 当前用户可管理订阅的全部项目（含每个项目六类事件开关、暂停项与最近更新时间）。 */
+    public Map<String, Object> listSubscriptions(String userId) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("kinds", kindCatalog());
+        out.put("projects", projectSubscriptionEntries(userId));
+        return out;
+    }
+
+    /** 仅项目成员可读写自己的订阅；非成员按项目不可见处理（404）。 */
+    @Transactional
+    public Map<String, Object> saveSubscriptions(String userId, String projectId, Map<String, Object> body) {
+        if (!isProjectMember(userId, projectId)) {
+            throw ApiException.notFound("项目不存在或你不是项目成员");
+        }
+        Object rawKinds = body == null ? null : body.get("kinds");
+        if (!(rawKinds instanceof Map<?, ?> kinds) || kinds.isEmpty()) {
+            throw ApiException.validation(List.of(issue("kinds", "kinds 必须是非空的订阅对象")));
+        }
+        List<Map<String, Object>> issues = new ArrayList<>();
+        Map<String, Boolean> updates = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : kinds.entrySet()) {
+            String kind = String.valueOf(e.getKey());
+            if (!KINDS.contains(kind)) {
+                issues.add(issue("kinds." + kind, "未知的通知事件类型：" + kind));
+                continue;
+            }
+            if (!(e.getValue() instanceof Boolean flag)) {
+                issues.add(issue("kinds." + kind, "订阅开关必须是布尔值"));
+                continue;
+            }
+            updates.put(kind, flag);
+        }
+        if (!issues.isEmpty()) throw ApiException.validation(issues);
+
+        String now = Ids.nowIso();
+        for (Map.Entry<String, Boolean> e : updates.entrySet()) {
+            jdbc.update(
+                    "INSERT INTO notification_subscriptions (user_id, project_id, kind, enabled, updated_at)"
+                            + " VALUES (?, ?, ?, ?, ?)"
+                            + " ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), updated_at = VALUES(updated_at)",
+                    userId, projectId, e.getKey(), e.getValue() ? 1 : 0, now);
+        }
+        Map<String, Object> project = null;
+        for (Map<String, Object> entry : projectSubscriptionEntries(userId)) {
+            if (projectId.equals(entry.get("projectId"))) {
+                project = entry;
+                break;
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("kinds", kindCatalog());
+        out.put("project", project);
+        return out;
+    }
+
     /**
-     * Create a notification unless an identical one (same user/kind/title/link) exists
-     * inside the dedupe window (default 60s). A blank title suppresses the notification.
+     * Create a notification unless the recipient is no longer a project member (for project-scoped events),
+     * has turned this event type off for the project, or an identical one (same user/kind/title/link)
+     * exists inside the dedupe window (default 60s). A blank title suppresses the notification.
      */
     @Transactional
     public Map<String, Object> notify(NotifyInput input) {
         if (input == null) return null;
         String title = input.title == null ? "" : input.title.trim();
         if (title.isEmpty()) return null;
+
+        String projectId = input.projectId == null || input.projectId.isEmpty() ? null : input.projectId;
+        if (projectId != null) {
+            // 权限与订阅都在写入前判定：不通过则不生成通知，业务操作本身不受影响。
+            if (!isProjectMember(input.userId, projectId)) return null;
+            if (!isSubscribed(input.userId, projectId, input.kind)) return null;
+        }
 
         long windowMs = input.dedupeWindowMs != null ? input.dedupeWindowMs : 60_000L;
         if (windowMs > 0) {
@@ -115,21 +292,39 @@ public class NotificationsService {
         String id = Ids.newId("ntf");
         String now = Ids.nowIso();
         jdbc.update(
-                "INSERT INTO notifications (id, user_id, kind, title, detail, link_to, `read`, created_at, read_at)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL)",
-                id, input.userId, input.kind, title, input.detail, input.linkTo, now);
+                "INSERT INTO notifications (id, user_id, project_id, kind, title, detail, link_to, `read`, created_at, read_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)",
+                id, input.userId, projectId, input.kind, title, input.detail, input.linkTo, now);
 
         Map<String, Object> row = getNotificationRow(id);
         return row == null ? null : toNotificationDto(row);
     }
 
-    /** Current user's notifications: unread first, then newest. */
     public List<Map<String, Object>> listNotifications(String userId, boolean unreadOnly, Integer limit) {
+        return listNotifications(userId, unreadOnly, null, null, limit);
+    }
+
+    /** Current user's notifications: unread first, then newest; optionally filtered by kind and/or project. */
+    public List<Map<String, Object>> listNotifications(String userId, boolean unreadOnly, String kind, String projectId,
+                                                       Integer limit) {
         StringBuilder sql = new StringBuilder(NOTIFICATION_SELECT + " WHERE user_id = ?");
+        List<Object> args = new ArrayList<>();
+        args.add(userId);
         if (unreadOnly) sql.append(" AND `read` = 0");
+        if (kind != null && !kind.isEmpty()) {
+            sql.append(" AND kind = ?");
+            args.add(kind);
+        }
+        if (projectId != null && !projectId.isEmpty()) {
+            // 仅能筛选自己仍是成员的项目；非成员按空结果处理，避免泄露历史通知。
+            if (!isProjectMember(userId, projectId)) return List.of();
+            sql.append(" AND project_id = ?");
+            args.add(projectId);
+        }
         sql.append(" ORDER BY `read` ASC, created_at DESC, id DESC LIMIT ?");
         int safeLimit = Math.min(Math.max(limit == null ? 50 : limit, 1), 100);
-        List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), userId, safeLimit);
+        args.add(safeLimit);
+        List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());
         return rows.stream().map(this::toNotificationDto).toList();
     }
 
@@ -140,6 +335,20 @@ public class NotificationsService {
         }
         if (!Json.bool(row.get("read"))) {
             jdbc.update("UPDATE notifications SET `read` = 1, read_at = ? WHERE id = ?", Ids.nowIso(), row.get("id"));
+        }
+        Map<String, Object> updated = getNotificationRow(String.valueOf(row.get("id")));
+        if (updated == null) throw new IllegalStateException("notification disappeared after update");
+        return toNotificationDto(updated);
+    }
+
+    /** FR-11：已读可回退为未读（仅影响通知已读状态，不改变任何事项状态）。 */
+    public Map<String, Object> markUnread(String userId, String notificationId) {
+        Map<String, Object> row = getNotificationRow(notificationId);
+        if (row == null || !String.valueOf(row.get("user_id")).equals(userId)) {
+            throw ApiException.notFound("通知不存在");
+        }
+        if (Json.bool(row.get("read"))) {
+            jdbc.update("UPDATE notifications SET `read` = 0, read_at = NULL WHERE id = ?", row.get("id"));
         }
         Map<String, Object> updated = getNotificationRow(String.valueOf(row.get("id")));
         if (updated == null) throw new IllegalStateException("notification disappeared after update");
@@ -177,7 +386,8 @@ public class NotificationsService {
         String detail = actor.name + " 将「" + itemDto.get("title") + "」指派给你";
         return notify(new NotifyInput(ownerId, "assign", title)
                 .detail(detail)
-                .linkTo("/items/" + itemDto.get("id")));
+                .linkTo("/items/" + itemDto.get("id"))
+                .projectId(itemDto.get("projectId") == null ? null : String.valueOf(itemDto.get("projectId"))));
     }
 
     public Map<String, Object> notifyReviewResult(AuthUser actor, Map<String, Object> itemDto,
@@ -191,10 +401,12 @@ public class NotificationsService {
         if (ownerId.isEmpty() || ownerId.equals(actor.id)) return null;
 
         String linkTo = "/items/" + itemDto.get("id");
+        String projectId = itemDto.get("projectId") == null ? null : String.valueOf(itemDto.get("projectId"));
         if ("done".equals(toStatus)) {
             return notify(new NotifyInput(ownerId, "review", "验收通过：" + itemDto.get("code"))
                     .detail(actor.name + " 验收通过了「" + itemDto.get("title") + "」")
-                    .linkTo(linkTo));
+                    .linkTo(linkTo)
+                    .projectId(projectId));
         }
         if ("doing".equals(toStatus)) {
             String trimmed = reason == null ? "" : reason.trim();
@@ -203,8 +415,38 @@ public class NotificationsService {
                     : actor.name + " 驳回了「" + itemDto.get("title") + "」：" + trimmed;
             return notify(new NotifyInput(ownerId, "review", "验收驳回：" + itemDto.get("code"))
                     .detail(detail)
-                    .linkTo(linkTo));
+                    .linkTo(linkTo)
+                    .projectId(projectId));
         }
         return null;
+    }
+
+    /**
+     * FR-11 阻塞事件：登记阻塞 / 解除阻塞时通知事项负责人；操作者本人不通知自己。
+     * 通知失败或负责人已退订 blocked 不影响阻塞操作本身。
+     */
+    public Map<String, Object> notifyItemBlocked(AuthUser actor, Map<String, Object> itemDto,
+                                                 boolean nowBlocked, String reason) {
+        if (itemDto == null) return null;
+        Map<String, Object> owner = Json.asMap(itemDto.get("owner"));
+        Object rawOwnerId = owner.get("id");
+        if (rawOwnerId == null) return null;
+        String ownerId = String.valueOf(rawOwnerId);
+        if (ownerId.isEmpty() || ownerId.equals(actor.id)) return null;
+
+        String code = String.valueOf(itemDto.get("code"));
+        String title = String.valueOf(itemDto.get("title"));
+        String linkTo = "/items/" + itemDto.get("id");
+        String projectId = itemDto.get("projectId") == null ? null : String.valueOf(itemDto.get("projectId"));
+        if (nowBlocked) {
+            String trimmed = reason == null ? "" : reason.trim();
+            String detail = actor.name + " 将「" + title + "」登记为阻塞"
+                    + (trimmed.isEmpty() ? "" : "：" + trimmed);
+            return notify(new NotifyInput(ownerId, "blocked", "事项被阻塞：" + code)
+                    .detail(detail).linkTo(linkTo).projectId(projectId));
+        }
+        return notify(new NotifyInput(ownerId, "blocked", "阻塞已解除：" + code)
+                .detail(actor.name + " 解除了「" + title + "」的阻塞")
+                .linkTo(linkTo).projectId(projectId));
     }
 }

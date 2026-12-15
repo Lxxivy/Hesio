@@ -37,6 +37,7 @@ import { runCanvasChecks } from './e2e/canvas-checks.mjs';
 import { runDataChecks } from './e2e/data-checks.mjs';
 import { runMembersChecks } from './e2e/members-checks.mjs';
 import { runContribChecks } from './e2e/contrib-checks.mjs';
+import { runNotifChecks } from './e2e/notif-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 
@@ -381,6 +382,8 @@ async function main() {
     await runMembersChecks();
     // --- FR-10 贡献证据（人工提交 / 确认与异议 / 补充更正 / 按客观事实生成 / 审计通知 / 旧行兼容） ---
     await runContribChecks();
+    // --- FR-11 通知中心与订阅（事件归属 / 已读未读 / 订阅校验与持久化 / 抑制与恢复分发 / 移出隔离） ---
+    await runNotifChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---

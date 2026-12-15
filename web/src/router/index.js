@@ -55,12 +55,14 @@ const routes = [
   },
   {
     path: '/item/:itemId',
+    alias: ['/items/:itemId'],
     name: 'item',
     component: () => import('@/views/ItemDetailView.vue'),
     meta: { title: '事项详情', nav: 'project' },
   },
   {
     path: '/discussions',
+    alias: ['/discussions/:discussionId'],
     name: 'discussions',
     component: () => import('@/views/DiscussionsView.vue'),
     meta: { title: '讨论与事项转化', nav: 'discussions', crumb: '讨论 / Hesio v1.0 内测' },
@@ -85,6 +87,7 @@ const routes = [
   },
   {
     path: '/changes',
+    alias: ['/changes/:changeId'],
     name: 'changes',
     component: () => import('@/views/ChangeRequestView.vue'),
     meta: { title: '计划变更审批', nav: 'project', crumb: '项目 / Hesio v1.0 内测 / 计划变更' },

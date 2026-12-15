@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
@@ -147,8 +147,20 @@ async function loadProjects() {
     const data = await listProjects()
     projects.value = data?.items || []
     const queryProject = typeof route.query.project === 'string' ? route.query.project : ''
-    const exists = projects.value.some((p) => p.id === queryProject)
-    projectId.value = exists ? queryProject : projects.value[0]?.id || ''
+    // 兼容旧通知里的 /changes/:id：没有 project 查询参数时由变更单反查所属项目。
+    let targetProject = queryProject
+    // 旧地址 /changes/:id 的同页跳转与带查询参数的地址都以变更单实际所属项目为准。
+    if (typeof route.params.changeId === 'string' && route.params.changeId) {
+      try {
+        const legacyTarget = await getChange(route.params.changeId)
+        targetProject = String(legacyTarget?.projectId || '')
+      } catch (error) {
+        notifyError(error)
+        targetProject = queryProject
+      }
+    }
+    const exists = projects.value.some((p) => p.id === targetProject)
+    projectId.value = exists ? targetProject : projects.value[0]?.id || ''
     if (projectId.value) {
       await loadProject()
       await loadList()
@@ -195,7 +207,9 @@ async function loadList() {
       pageSize: 100,
     })
     changes.value = data?.items || []
-    const queryId = typeof route.query.change === 'string' ? route.query.change : ''
+    const queryId = typeof route.query.change === 'string'
+      ? route.query.change
+      : (typeof route.params.changeId === 'string' ? route.params.changeId : '')
     const preferred = visibleChanges.value.find((c) => c.id === activeId.value)
       || visibleChanges.value.find((c) => c.id === queryId || c.code === queryId)
       || visibleChanges.value[0]
@@ -217,7 +231,7 @@ async function selectChange(id, options = {}) {
   if (!id) return
   activeId.value = id
   if (options.replaceQuery !== false) {
-    router.replace({ query: { ...route.query, project: projectId.value, change: id } })
+    router.replace({ name: 'changes', query: { ...route.query, project: projectId.value, change: id } })
   }
   const fromList = changes.value.find((c) => c.id === id)
   if (fromList) cur.value = fromList
@@ -240,7 +254,10 @@ async function onProjectChange() {
   activeId.value = ''
   cur.value = null
   opinion.value = ''
-  await router.replace({ query: { ...route.query, project: projectId.value, change: undefined } })
+  await router.replace({
+    name: 'changes',
+    query: { ...route.query, project: projectId.value, change: undefined },
+  })
   await loadProject()
   await loadList()
 }
@@ -340,6 +357,7 @@ async function submitCreate() {
       activeId.value = created.id
       cur.value = created
       await router.replace({
+        name: 'changes',
         query: { ...route.query, project: projectId.value, change: created.id },
       })
     }
@@ -352,8 +370,30 @@ async function submitCreate() {
   }
 }
 
+async function canonicalizeLegacyChange(id) {
+  if (route.params.changeId === id && projectId.value && activeId.value === id) {
+    await router.replace({
+      name: 'changes',
+      query: { ...route.query, project: projectId.value, change: id },
+    })
+  }
+}
+
 onMounted(async () => {
   await loadProjects()
+  const legacyId = typeof route.params.changeId === 'string' ? route.params.changeId : ''
+  if (legacyId) await canonicalizeLegacyChange(legacyId)
+})
+
+async function openLegacyChange(id) {
+  activeId.value = ''
+  await loadProjects()
+  await canonicalizeLegacyChange(id)
+}
+
+// 已在本页时再打开旧地址（同一组件实例复用，onMounted 不会重跑）。
+watch(() => route.params.changeId, (id) => {
+  if (typeof id === 'string' && id) openLegacyChange(id)
 })
 </script>
 

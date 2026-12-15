@@ -61,7 +61,10 @@ export const endpoints = {
   notifications: {
     list: () => '/notifications',
     read: (notificationId) => `/notifications/${seg(notificationId)}/read`,
+    unread: (notificationId) => `/notifications/${seg(notificationId)}/unread`,
     readAll: () => '/notifications/read-all',
+    subscriptions: () => '/notifications/subscriptions',
+    saveSubscriptions: (projectId) => `/notifications/subscriptions/${seg(projectId)}`,
   },
 
   changes: {

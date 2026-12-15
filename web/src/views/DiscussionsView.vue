@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
@@ -86,8 +86,20 @@ async function loadProjects() {
     const data = await listProjects()
     projects.value = data?.items || []
     const queryProject = typeof route.query.project === 'string' ? route.query.project : ''
-    const exists = projects.value.some((p) => p.id === queryProject)
-    projectId.value = exists ? queryProject : projects.value[0]?.id || ''
+    // 兼容旧通知里的 /discussions/:id：没有 project 查询参数时由讨论反查所属项目。
+    let targetProject = queryProject
+    // 旧地址 /discussions/:id 的同页跳转与带查询参数的地址都以讨论实际所属项目为准。
+    if (typeof route.params.discussionId === 'string' && route.params.discussionId) {
+      try {
+        const legacyTarget = await getDiscussion(route.params.discussionId)
+        targetProject = String(legacyTarget?.projectId || '')
+      } catch (error) {
+        notifyError(error)
+        targetProject = queryProject
+      }
+    }
+    const exists = projects.value.some((p) => p.id === targetProject)
+    projectId.value = exists ? targetProject : projects.value[0]?.id || ''
     if (projectId.value) await loadProject()
   } catch (error) {
     notifyError(error)
@@ -118,7 +130,9 @@ async function loadList(options = {}) {
     const data = await listDiscussions({ project: projectId.value, pageSize: 100 })
     discussions.value = data?.items || []
     if (!options.keepActive) {
-      const queryId = typeof route.query.discussion === 'string' ? route.query.discussion : ''
+      const queryId = typeof route.query.discussion === 'string'
+        ? route.query.discussion
+        : (typeof route.params.discussionId === 'string' ? route.params.discussionId : '')
       const preferred = discussions.value.find((d) => d.id === activeId.value)
         || discussions.value.find((d) => d.id === queryId)
         || discussions.value[0]
@@ -152,6 +166,7 @@ function selectDiscussion(id) {
   if (!id || id === activeId.value) return
   activeId.value = id
   router.replace({
+    name: 'discussions',
     query: { ...route.query, project: projectId.value, discussion: id },
   })
   loadDetail(id)
@@ -160,7 +175,10 @@ function selectDiscussion(id) {
 async function onProjectChange() {
   activeId.value = ''
   detail.value = null
-  await router.replace({ query: { ...route.query, project: projectId.value, discussion: undefined } })
+  await router.replace({
+    name: 'discussions',
+    query: { ...route.query, project: projectId.value, discussion: undefined },
+  })
   await loadProject()
   await loadList()
 }
@@ -246,6 +264,7 @@ async function submitCreate() {
       activeId.value = created.id
       await loadDetail(created.id)
       await router.replace({
+        name: 'discussions',
         query: { ...route.query, project: projectId.value, discussion: created.id },
       })
     }
@@ -324,9 +343,32 @@ async function copyLink() {
   }
 }
 
+async function canonicalizeLegacyDiscussion(id) {
+  if (route.params.discussionId === id && projectId.value && activeId.value === id) {
+    await router.replace({
+      name: 'discussions',
+      query: { ...route.query, project: projectId.value, discussion: id },
+    })
+  }
+}
+
 onMounted(async () => {
   await loadProjects()
   await loadList()
+  const legacyId = typeof route.params.discussionId === 'string' ? route.params.discussionId : ''
+  if (legacyId) await canonicalizeLegacyDiscussion(legacyId)
+})
+
+async function openLegacyDiscussion(id) {
+  activeId.value = ''
+  await loadProjects()
+  await loadList()
+  await canonicalizeLegacyDiscussion(id)
+}
+
+// 已在本页时再打开旧地址（同一组件实例复用，onMounted 不会重跑）。
+watch(() => route.params.discussionId, (id) => {
+  if (typeof id === 'string' && id) openLegacyDiscussion(id)
 })
 </script>
 

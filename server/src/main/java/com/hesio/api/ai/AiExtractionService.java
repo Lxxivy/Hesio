@@ -404,6 +404,7 @@ public class AiExtractionService {
                                 "AI 提取了 " + drafts.size() + " 条待审核事项")
                         .detail("讨论《" + dTitle + "》已由 AI 分析，等待你确认是否转为正式事项。")
                         .linkTo("/ai?project=" + projectId + "&tab=review")
+                        .projectId(projectId)
                         .dedupeWindowMs("schedule".equals(trigger) ? 0L : 60_000L));
             }
 
