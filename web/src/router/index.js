@@ -72,6 +72,12 @@ const routes = [
     meta: { title: '搜索与通知', nav: 'notifications', crumb: '搜索' },
   },
   {
+    path: '/settings',
+    name: 'settings',
+    component: () => import('@/views/SettingsView.vue'),
+    meta: { title: '设置', nav: 'settings', crumb: '设置' },
+  },
+  {
     path: '/audit',
     name: 'audit',
     component: () => import('@/views/AuditView.vue'),

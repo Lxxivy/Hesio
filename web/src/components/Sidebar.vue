@@ -99,14 +99,14 @@ const navs = computed(() => [
 
     <div class="side-foot">
       <ThemePicker />
-      <div class="foot-user">
+      <router-link to="/settings" class="foot-user" title="个人设置">
         <span class="av">{{ user?.shortName || user?.name?.slice(0, 1) || '·' }}</span>
         <div class="fu-txt">
           <b>{{ user?.name || '未登录' }}</b>
           <i>{{ user?.title || '团队成员' }}</i>
         </div>
-        <Icon name="more" :size="15" />
-      </div>
+        <Icon name="sliders" :size="15" />
+      </router-link>
     </div>
   </aside>
 </template>
@@ -288,9 +288,17 @@ const navs = computed(() => [
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 6px 0;
+  padding: 10px 6px 4px;
+  margin: 0 -4px;
   border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--r-md) var(--r-md);
   color: var(--txt-3);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.foot-user:hover {
+  background: var(--bg-card);
+  color: var(--txt-2);
 }
 
 .av {

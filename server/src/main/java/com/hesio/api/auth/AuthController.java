@@ -78,6 +78,10 @@ public class AuthController {
         String previousToken = Web.cookie(req, SessionService.COOKIE);
         sessions.deleteByToken(previousToken);
 
+        // remember 缺省为 true（保持原行为）；显式 false 则不写 Max-Age，关闭浏览器即失效
+        Object rawRemember = body == null ? null : body.get("remember");
+        boolean remember = !(rawRemember instanceof Boolean b) || b;
+
         String ip = Web.ip(req);
         String userAgent = req.getHeader("User-Agent");
         Map<String, Object> session = sessions.createSession(Json.str(user.get("id")), ip, userAgent);
@@ -87,7 +91,7 @@ public class AuthController {
                 .ip(ip).detail(userAgent));
 
         HttpHeaders headers = new HttpHeaders();
-        headers.add(HttpHeaders.SET_COOKIE, sessions.cookieHeader(Json.str(session.get("token"))));
+        headers.add(HttpHeaders.SET_COOKIE, sessions.cookieHeader(Json.str(session.get("token")), remember));
         return new ResponseEntity<>(Maps.of("user", Serializers.toUserPublic(user)), headers, HttpStatus.OK);
     }
 

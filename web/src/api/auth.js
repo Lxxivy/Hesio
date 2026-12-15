@@ -6,13 +6,14 @@ import { http } from './request'
 import { endpoints } from './endpoints'
 
 /**
- * @param {{ username: string, password: string }} credentials
+ * @param {{ username: string, password: string, remember?: boolean }} credentials
  * @returns {Promise<{ user: import('./types').UserPublic }>}
  */
 export function login(credentials) {
   return http.post(endpoints.auth.login(), {
     username: credentials?.username,
     password: credentials?.password,
+    remember: credentials?.remember !== false,
   })
 }
 

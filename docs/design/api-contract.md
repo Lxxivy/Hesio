@@ -150,8 +150,10 @@
 **请求**
 
 ```json
-{ "username": "chen", "password": "demo1234" }
+{ "username": "chen", "password": "demo1234", "remember": true }
 ```
+
+`remember`：可选布尔值，缺省为 `true`（保持原有行为）。`true` 时会话 Cookie 带 `Max-Age`（默认 7 天，`HESIO_SESSION_TTL_DAYS` 可调），关闭浏览器后仍有效；`false` 时不写 `Max-Age`，成为浏览器会话 Cookie（关闭浏览器即失效，服务端会话仍按 TTL 过期）。登录页「在此设备保持登录 7 天」勾选框即对应此字段。
 
 **200**
 
@@ -175,6 +177,12 @@
 
 ```http
 Set-Cookie: hesio_session=<opaque-token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800
+```
+
+`remember:false` 时：
+
+```http
+Set-Cookie: hesio_session=<opaque-token>; Path=/; HttpOnly; SameSite=Lax
 ```
 
 **401**

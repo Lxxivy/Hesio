@@ -9,6 +9,7 @@ const { login } = useAuth()
 const username = ref('')
 const pwd = ref('')
 const showPwd = ref(false)
+const remember = ref(true)
 const loading = ref(false)
 const formError = ref('')
 
@@ -22,7 +23,7 @@ async function submit() {
   loading.value = true
   try {
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : undefined
-    await login({ username: username.value.trim(), password: pwd.value, redirect })
+    await login({ username: username.value.trim(), password: pwd.value, redirect, remember: remember.value })
   } catch (error) {
     formError.value =
       error?.status === 401
@@ -108,7 +109,7 @@ async function submit() {
           </div>
 
           <label class="remember">
-            <input type="checkbox" checked />
+            <input v-model="remember" type="checkbox" />
             <span>在此设备保持登录 7 天</span>
           </label>
 

@@ -486,6 +486,71 @@ export async function runUiChecks() {
       c.eq(failures.length, 0, `守卫流程运行时错误：${failures.join(' | ')}`);
       c.note(`页面内退出 ${logoutRes?.status} → 重新加载 /workbench 被守卫重定向到 ${probe1?.hash}（h1=「${probe1?.h1s?.[0] ?? ''}」，退出后 /auth/me=${meAfterLogout?.status}）；重新登录 ${relogin?.status} → 访问 /contribution：hash=${probe2?.hash}，h1=「${probe2?.h1s?.[0] ?? ''}」，API：${apiBrief2.slice(0, 220)}；预期 401 守卫探针 ${col1.authProbe401} 次`);
     });
+
+    // --- 设置页与顶栏入口：主题切换、帮助弹窗、头像菜单、Ctrl+K 搜索 ---
+    await runCheck(G, 'UI-SETTINGS', '设置页与顶栏入口：5 套主题即时切换并同步 URL；帮助弹窗可开可关；头像菜单可进设置；Ctrl+K 聚焦搜索', async (c) => {
+      if (!loginSucceeded) {
+        c.fail(`前置页面登录未成功，无法验证设置页：${loginFailure}`);
+        return;
+      }
+      const collector = resetCollector('UI-SETTINGS', { allowAuthProbe: false });
+      await freshNavigate('/settings');
+      const waiter = await waitForProbe(cdp, (p) => p.ready === 'complete' && p.path === '#/settings' && p.h1s.length >= 1, { timeoutMs: 15_000, intervalMs: 150 });
+      await delay(700);
+      const probe = await readProbe();
+      c.ok(Boolean(waiter.ok), `访问 /settings 未渲染：hash=${probe?.hash ?? '?'} h1=${JSON.stringify(probe?.h1s ?? [])}`);
+      c.ok((probe?.h1s ?? []).includes('设置'), `设置页主标题应为「设置」，实际 ${JSON.stringify(probe?.h1s ?? [])}`);
+      const themes = await evalJs(cdp, "Array.from(document.querySelectorAll('.theme-card')).map((el) => (el.innerText || '').replace(/\\s+/g, ' ').trim())");
+      c.eq(Array.isArray(themes) ? themes.length : 0, 5, `设置页应渲染 5 张主题卡片，实际 ${JSON.stringify(themes)}`);
+
+      // 切到「纸张」：令牌、本地存储、html[data-theme]、URL 同步
+      await evalJs(cdp, `(() => { const b = [...document.querySelectorAll('.theme-card')].find((el) => el.innerText.includes('纸张')); b && b.click(); return Boolean(b); })()`);
+      await delay(450);
+      const picked = await evalJs(cdp, `({ theme: localStorage.getItem('hesio-theme'), attr: document.documentElement.getAttribute('data-theme'), search: location.search, bg: getComputedStyle(document.body).backgroundColor, active: document.querySelector('.theme-card.is-active .tc-name')?.textContent })`);
+      c.eq(picked?.theme, 'paper', '选择「纸张」后 localStorage 主题');
+      c.eq(picked?.attr, 'paper', '选择「纸张」后 html[data-theme]');
+      c.ok(String(picked?.search ?? '').includes('theme=paper'), `地址栏应带 theme=paper：${picked?.search ?? ''}`);
+      c.eq(picked?.active, '纸张', '激活的主题卡片');
+      c.eq(picked?.bg, 'rgb(243, 241, 236)', '纸张主题页面背景色');
+      // 恢复默认主题「工单板」
+      await evalJs(cdp, `(() => { const b = [...document.querySelectorAll('.theme-card')].find((el) => el.innerText.includes('工单板')); b && b.click(); return Boolean(b); })()`);
+      await delay(350);
+      const restored = await evalJs(cdp, `({ theme: localStorage.getItem('hesio-theme'), attr: document.documentElement.getAttribute('data-theme') })`);
+      c.eq(restored?.theme, 'ledger', '恢复默认主题后 localStorage');
+
+      // 帮助弹窗：点击顶栏「帮助」打开，Esc 关闭
+      await evalJs(cdp, "document.querySelector('button[aria-label=\"帮助\"]')?.click()");
+      await delay(450);
+      const helpText = await evalJs(cdp, "document.querySelector('.help')?.innerText ?? ''");
+      c.ok(/帮助与快捷键/.test(helpText), `点击顶栏帮助未弹出帮助弹窗（文本前 60 字：${helpText.slice(0, 60)}）`);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await delay(350);
+      c.eq(await evalJs(cdp, "Boolean(document.querySelector('.help'))"), false, 'Esc 后帮助弹窗应关闭');
+
+      // 头像菜单 → 外观与主题 → 回到设置页
+      await evalJs(cdp, "document.querySelector('.me')?.click()");
+      await delay(350);
+      const menu = await evalJs(cdp, "Array.from(document.querySelectorAll('.mm-item')).map((el) => (el.innerText || '').replace(/\\s+/g, ' ').trim())");
+      c.ok(Array.isArray(menu) && menu.some((t) => t.includes('外观与主题')) && menu.some((t) => t.includes('退出登录')), `头像菜单项不完整：${JSON.stringify(menu)}`);
+      await evalJs(cdp, `(() => { const b = [...document.querySelectorAll('.mm-item')].find((el) => el.innerText.includes('外观与主题')); b && b.click(); return Boolean(b); })()`);
+      await delay(500);
+      const afterMenu = await readProbe();
+      c.ok(String(afterMenu?.hash ?? '').includes('#/settings'), `点击「外观与主题」应进入设置页：hash=${afterMenu?.hash ?? '?'}`);
+
+      // Ctrl+K 从设置页跳到搜索页并聚焦搜索框
+      await evalJs(cdp, "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))");
+      const kWait = await waitForProbe(cdp, (p) => p.path === '#/search' && p.h1s.length >= 1, { timeoutMs: 10_000, intervalMs: 120 });
+      await delay(600);
+      const afterK = await readProbe();
+      c.ok(Boolean(kWait.ok) && afterK?.path === '#/search', `Ctrl+K 未跳转到搜索页：hash=${afterK?.hash ?? '?'}`);
+      const focused = await evalJs(cdp, "({ cls: String(document.activeElement?.className ?? ''), tag: String(document.activeElement?.tagName ?? '') })");
+      c.ok(focused?.tag === 'INPUT' && String(focused?.cls).includes('sb-input'), `Ctrl+K 后搜索框未获焦：${JSON.stringify(focused)}`);
+
+      const failures = [...new Set([...collectorFailures(collector), ...(await readWindowErrors()).filter(Boolean).map((text) => `DOM 错误事件：${text}`)])];
+      c.eq(failures.length, 0, `设置页与顶栏交互运行时错误：${failures.slice(0, 6).join(' | ')}`);
+      c.note(`主题卡片 ${themes?.length ?? 0} 张；纸张→theme=${picked?.theme}、attr=${picked?.attr}、bg=${picked?.bg}、active=${picked?.active}、search=${picked?.search}；恢复默认→${restored?.theme}；帮助弹窗 ${helpText.length} 字，Esc 已关闭；头像菜单项 ${JSON.stringify(menu)} → hash=${afterMenu?.hash}；Ctrl+K → ${afterK?.hash}，焦点 ${focused?.tag}.${focused?.cls}`);
+    });
   } catch (error) {
     addResult(G, 'UI-ENV', 'headless Chrome 启动与 CDP 连接', false, `${String(error?.message ?? error)}\n${String(error?.stack ?? '').split('\n').slice(1, 4).join('\n')}`);
   } finally {

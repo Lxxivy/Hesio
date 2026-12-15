@@ -108,7 +108,15 @@ public class SessionService {
     }
 
     public String cookieHeader(String token) {
-        return COOKIE + "=" + token + "; Path=/; Max-Age=" + maxAgeSeconds() + "; HttpOnly; SameSite=Lax"
+        return cookieHeader(token, true);
+    }
+
+    /**
+     * @param remember true 写入 Max-Age 成为持久 cookie；false 为会话 cookie（关闭浏览器失效）
+     */
+    public String cookieHeader(String token, boolean remember) {
+        return COOKIE + "=" + token + "; Path=/" + (remember ? "; Max-Age=" + maxAgeSeconds() : "")
+                + "; HttpOnly; SameSite=Lax"
                 + (cookieSecure ? "; Secure" : "");
     }
 

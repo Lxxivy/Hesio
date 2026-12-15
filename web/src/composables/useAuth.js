@@ -83,6 +83,7 @@ export async function login(credentials = {}) {
   const result = await authApi.login({
     username: credentials.username,
     password: credentials.password,
+    remember: credentials.remember !== false,
   })
   applyUser(result?.user)
   state.error = null

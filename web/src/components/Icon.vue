@@ -51,6 +51,12 @@ const P = {
   sort: '<path d="M8 5.5v13M4.6 15.2L8 18.6l3.4-3.4M16 18.5v-13M12.6 8.8L16 5.4l3.4 3.4"/>',
   send: '<path d="M20.5 3.8L3.6 10.4l6.6 2.8 2.8 6.6z"/><path d="M20.5 3.8l-10.3 9.4"/>',
   flag: '<path d="M6 21V4.2c4-1.6 8 1.6 12 0v9.4c-4 1.6-8-1.6-12 0"/>',
+  sliders: '<path d="M4 7h8M17 7h3M4 17h3M12 17h8"/><circle cx="14.5" cy="7" r="2.3"/><circle cx="9.5" cy="17" r="2.3"/>',
+  palette: '<path d="M12 3.6a8.4 8.4 0 1 0 0 16.8c1.1 0 1.9-.8 1.9-1.8 0-.5-.2-.9-.5-1.2-.3-.4-.5-.8-.5-1.3 0-1 .8-1.8 1.8-1.8h2a3.5 3.5 0 0 0 3.5-3.6c0-4-3.7-7.1-8.2-7.1z"/><circle cx="7.7" cy="11.6" r="1.05" fill="currentColor" stroke="none"/><circle cx="10.3" cy="8" r="1.05" fill="currentColor" stroke="none"/><circle cx="14.6" cy="8.3" r="1.05" fill="currentColor" stroke="none"/>',
+  user: '<circle cx="12" cy="8" r="3.4"/><path d="M5 20c0-3.4 3.1-5.6 7-5.6s7 2.2 7 5.6"/>',
+  keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2.2"/><path d="M6.4 10h.01M9.8 10h.01M13.2 10h.01M16.6 10h.01M7.4 13.6h9.2"/>',
+  help: '<circle cx="12" cy="12" r="8.6"/><path d="M9.5 9.4a2.6 2.6 0 1 1 3.8 2.3c-.8.5-1.3 1-1.3 2"/><circle cx="12" cy="16.9" r=".9" fill="currentColor" stroke="none"/>',
+  info: '<circle cx="12" cy="12" r="8.6"/><path d="M12 11.2v5.2"/><circle cx="12" cy="7.9" r=".9" fill="currentColor" stroke="none"/>',
 }
 
 const html = computed(() => P[props.name] || '')

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
@@ -20,6 +20,7 @@ const scope = ref('all')
 const searching = ref(false)
 const searched = ref(false)
 const searchError = ref('')
+const qInput = ref(null)
 
 const scopes = [
   { key: 'all', label: '全部' },
@@ -143,11 +144,17 @@ async function loadNotifications() {
     const data = await listNotifications({ limit: 50 })
     notices.value = data?.items || []
     unread.value = Number(data?.unread) || 0
+    emitUnread()
   } catch (err) {
     notifyError(err)
   } finally {
     notifLoading.value = false
   }
+}
+
+/** 通知已读状态变化后通知顶栏刷新角标。 */
+function emitUnread() {
+  window.dispatchEvent(new CustomEvent('hesio:notifications-changed', { detail: { unread: unread.value } }))
 }
 
 async function openNotice(n) {
@@ -157,6 +164,7 @@ async function openNotice(n) {
       await markNotificationRead(n.id)
       notices.value = notices.value.map((it) => (it.id === n.id ? { ...it, read: true } : it))
       unread.value = Math.max(0, unread.value - 1)
+      emitUnread()
     } catch (err) {
       notifyError(err)
       return
@@ -171,6 +179,7 @@ async function markAll() {
     notices.value = notices.value.map((it) => ({ ...it, read: true }))
     unread.value = 0
     unreadOnly.value = false
+    emitUnread()
     notifySuccess(`已将 ${data?.updated ?? 0} 条通知标记为已读`)
   } catch (err) {
     notifyError(err)
@@ -184,10 +193,64 @@ function formatAt(value) {
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
+/* ------------------------------ 顶栏入口定位 ------------------------------ */
+
+const notifPanel = ref(null)
+const notifFocus = ref(false)
+let notifTimer = null
+
+function focusSearch() {
+  qInput.value?.focus()
+  qInput.value?.select?.()
+}
+
+function focusNotifications() {
+  const el = notifPanel.value
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  notifFocus.value = true
+  if (notifTimer) clearTimeout(notifTimer)
+  notifTimer = setTimeout(() => {
+    notifFocus.value = false
+    notifTimer = null
+  }, 1800)
+}
+
+function onQueryEntry() {
+  if (route.query.panel === 'notifications') {
+    setTimeout(focusNotifications, 120)
+  }
+  if (route.query.focus === '1') {
+    nextTick(focusSearch)
+  }
+}
+
 onMounted(() => {
   loadNotifications()
   if (q.value.trim()) runSearch()
+  onQueryEntry()
+  window.addEventListener('hesio:focus-search', focusSearch)
+  window.addEventListener('hesio:focus-notifications', focusNotifications)
 })
+
+onBeforeUnmount(() => {
+  window.removeEventListener('hesio:focus-search', focusSearch)
+  window.removeEventListener('hesio:focus-notifications', focusNotifications)
+  if (notifTimer) clearTimeout(notifTimer)
+})
+
+watch(
+  () => route.query.panel,
+  (panel) => {
+    if (panel === 'notifications') focusNotifications()
+  },
+)
+watch(
+  () => route.query.focus,
+  (focus) => {
+    if (focus === '1') focusSearch()
+  },
+)
 </script>
 
 <template>
@@ -208,6 +271,7 @@ onMounted(() => {
     <form class="searchbox" @submit.prevent="runSearch">
       <Icon name="search" :size="16" class="sb-icon" />
       <input
+        ref="qInput"
         v-model="q"
         class="sb-input"
         placeholder="搜索事项、讨论、成员、变更…（回车搜索）"
@@ -366,8 +430,8 @@ onMounted(() => {
       </div>
 
       <!-- 通知 -->
-      <aside class="side">
-        <section class="panel">
+      <aside ref="notifPanel" class="side">
+        <section class="panel" :class="{ 'is-focus': notifFocus }">
           <header class="panel-head">
             <h3 class="panel-title">
               事件与通知
@@ -675,6 +739,15 @@ onMounted(() => {
 .link-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.side .panel {
+  transition: border-color var(--dur-md) var(--ease), box-shadow var(--dur-md) var(--ease);
+}
+
+.side .panel.is-focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 1px var(--brand);
 }
 
 .seg-seg {
