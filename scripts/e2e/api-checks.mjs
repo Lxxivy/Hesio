@@ -22,6 +22,7 @@ import {
   withDb,
 } from './harness.mjs';
 import { existsSync } from 'node:fs';
+import { E2E_DB, mysqlExec, mysqlQuery, sqlLit } from './db-mysql.mjs';
 
 export async function runApiChecks() {
   const opts = ctx.opts;
@@ -724,56 +725,39 @@ await runCheck(G, 'API-10', '项目详情/阶段/成员 GET /api/projects/:id（
   });
 
   await runCheck(G, 'API-29', '审计表 DB 触发器拒绝 UPDATE / DELETE（只追加）', async (c) => {
-    c.ok(Boolean(opts.dbPath) && existsSync(opts.dbPath), '本地临时库路径可用');
-    if (!opts.dbPath) return;
-    withDb(opts.dbPath, (db) => {
-      let updateError = null;
-      let deleteError = null;
-      const before = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE project_id = 'hesio'").get().n;
-      // 动态读取原值（前序写操作已追加审计，不再假设总数/最新一条固定，也不硬编码 label）。
-      const original = db.prepare("SELECT id, target_label, action, target_id, detail FROM audit_log WHERE id = 'aud_seed_1'").get();
-      const latest = db.prepare('SELECT id FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT 1').get();
-      c.ok(isObjLike(original), '种子审计 aud_seed_1 存在');
-      try {
-        db.prepare("UPDATE audit_log SET target_label = 'tampered' WHERE id = 'aud_seed_1'").run();
-      } catch (error) {
-        updateError = error;
-      }
-      try {
-        db.prepare("DELETE FROM audit_log WHERE id = 'aud_seed_1'").run();
-      } catch (error) {
-        deleteError = error;
-      }
-      // 本次运行新写入的审计行（最新一条）同样必须不可改。
-      let latestError = null;
-      if (latest) {
-        try {
-          db.prepare("UPDATE audit_log SET target_label = 'tampered' WHERE id = ?").run(latest.id);
-        } catch (error) {
-          latestError = error;
-        }
-      }
-      c.ok(updateError !== null, 'UPDATE audit_log 未被拒绝（应抛出触发器错误）');
-      c.ok(deleteError !== null, 'DELETE audit_log 未被拒绝（应抛出触发器错误）');
-      if (updateError) c.match(String(updateError.message), /append-only/i, 'UPDATE 错误信息包含 append-only');
-      if (deleteError) c.match(String(deleteError.message), /append-only/i, 'DELETE 错误信息包含 append-only');
-      c.ok(latestError !== null, 'UPDATE 本次运行新写入的审计行同样被拒绝（append-only）');
-      if (latestError) c.match(String(latestError.message), /append-only/i, '新审计行 UPDATE 错误信息包含 append-only');
-      const row = db.prepare("SELECT id, target_label, action, target_id, detail FROM audit_log WHERE id = 'aud_seed_1'").get();
-      const after = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE project_id = 'hesio'").get().n;
-      c.eq(after, before, '被拒绝的改删后 hesio 审计条数');
-      c.eq(row?.target_label, original?.target_label, 'aud_seed_1.target_label 未被篡改');
-      c.eq(row?.action, original?.action, 'aud_seed_1.action 未被篡改');
-      c.eq(row?.target_id, original?.target_id, 'aud_seed_1.target_id 未被篡改');
-      c.eq(row?.detail, original?.detail, 'aud_seed_1.detail 未被篡改');
-      const triggers = db
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_log' ORDER BY name")
-        .all()
-        .map((item) => item.name);
-      c.includes(triggers, 'trg_audit_log_no_update', 'trg_audit_log_no_update 存在');
-      c.includes(triggers, 'trg_audit_log_no_delete', 'trg_audit_log_no_delete 存在');
-      c.note(`库内改前 hesio 审计 ${before} 条（aud_seed_1 原 label「${original?.target_label}」、action=${original?.action}）；UPDATE → ${brief(updateError?.message, 120)}；DELETE → ${brief(deleteError?.message, 120)}；对本次新写入行 ${latest?.id} 的 UPDATE → ${brief(latestError?.message, 120)}；改删被拒后 hesio 审计仍 ${after} 条，aud_seed_1 原值保留；触发器 [${triggers.join(', ')}]`);
-    });
+    const db = opts.dbName || '';
+    c.ok(Boolean(db), '本地 MySQL E2E 库可用');
+    if (!db) return;
+    const before = Number(mysqlQuery("SELECT COUNT(*) AS n FROM audit_log WHERE project_id = 'hesio'", [], { db })[0]?.n ?? 0);
+    // 动态读取原值（前序写操作已追加审计，不再假设总数/最新一条固定，也不硬编码 label）。
+    const original = mysqlQuery("SELECT id, target_label, action, target_id, detail FROM audit_log WHERE id = 'aud_seed_1'", [], { db })[0];
+    const latest = mysqlQuery('SELECT id FROM audit_log ORDER BY created_at DESC, id DESC LIMIT 1', [], { db })[0];
+    c.ok(isObjLike(original), '种子审计 aud_seed_1 存在');
+    const updateError = mysqlExec("UPDATE audit_log SET target_label = 'tampered' WHERE id = 'aud_seed_1'", { db });
+    const deleteError = mysqlExec("DELETE FROM audit_log WHERE id = 'aud_seed_1'", { db });
+    // 本次运行新写入的审计行（最新一条）同样必须不可改。
+    const latestError = latest ? mysqlExec(`UPDATE audit_log SET target_label = 'tampered' WHERE id = ${sqlLit(latest.id)}`, { db }) : null;
+    c.ok(!updateError.ok, 'UPDATE audit_log 未被拒绝（应抛出触发器错误）');
+    c.ok(!deleteError.ok, 'DELETE audit_log 未被拒绝（应抛出触发器错误）');
+    if (!updateError.ok) c.match(updateError.error, /append-only/i, 'UPDATE 错误信息包含 append-only');
+    if (!deleteError.ok) c.match(deleteError.error, /append-only/i, 'DELETE 错误信息包含 append-only');
+    c.ok(Boolean(latestError) && !latestError.ok, 'UPDATE 本次运行新写入的审计行同样被拒绝（append-only）');
+    if (latestError && !latestError.ok) c.match(latestError.error, /append-only/i, '新审计行 UPDATE 错误信息包含 append-only');
+    const row = mysqlQuery("SELECT id, target_label, action, target_id, detail FROM audit_log WHERE id = 'aud_seed_1'", [], { db })[0];
+    const after = Number(mysqlQuery("SELECT COUNT(*) AS n FROM audit_log WHERE project_id = 'hesio'", [], { db })[0]?.n ?? 0);
+    c.eq(after, before, '被拒绝的改删后 hesio 审计条数');
+    c.eq(row?.target_label, original?.target_label, 'aud_seed_1.target_label 未被篡改');
+    c.eq(row?.action, original?.action, 'aud_seed_1.action 未被篡改');
+    c.eq(row?.target_id, original?.target_id, 'aud_seed_1.target_id 未被篡改');
+    c.eq(row?.detail, original?.detail, 'aud_seed_1.detail 未被篡改');
+    const triggers = mysqlQuery(
+      'SELECT TRIGGER_NAME AS name FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = ? ORDER BY TRIGGER_NAME',
+      ['audit_log'],
+      { db },
+    ).map((item) => item.name);
+    c.includes(triggers, 'trg_audit_log_no_update', 'trg_audit_log_no_update 存在');
+    c.includes(triggers, 'trg_audit_log_no_delete', 'trg_audit_log_no_delete 存在');
+    c.note(`库内改前 hesio 审计 ${before} 条（aud_seed_1 原 label「${original?.target_label}」、action=${original?.action}）；UPDATE → ${brief(updateError.error || 'NO ERROR', 120)}；DELETE → ${brief(deleteError.error || 'NO ERROR', 120)}；对本次新写入行 ${latest?.id} 的 UPDATE → ${brief(latestError?.error || 'NO ERROR', 120)}；改删被拒后 hesio 审计仍 ${after} 条，aud_seed_1 原值保留；触发器 [${triggers.join(', ')}]`);
   });
 
   await runCheck(G, 'API-30', '智能体成员 GET /api/agents（仅 type=agent，项目过滤 + 权限）', async (c) => {
@@ -861,10 +845,10 @@ await runCheck(G, 'API-10', '项目详情/阶段/成员 GET /api/projects/:id（
     const byProject = await api(zhao, 'GET', '/projects/hesio/delegations');
     if (expectStatus(c, byProject, 200, 'zhao GET /projects/hesio/delegations')) c.includes(idsOf(byProject.json?.items), dlgId, 'viewer 可读项目委派列表');
     expectError(c, await api(sessions.get('zhou'), 'GET', '/projects/campus/delegations'), 403, 'forbidden', 'zhou GET /projects/campus/delegations');
-    if (opts.dbPath) {
-      const auditRows = readAudit(opts.dbPath, 'SELECT action FROM audit_log WHERE target_type = ? AND target_id = ? ORDER BY rowid', 'agent_delegation', dlgId).map((row) => row.action);
+    if (opts.dbName) {
+      const auditRows = mysqlQuery('SELECT action FROM audit_log WHERE target_type = ? AND target_id = ? ORDER BY created_at, id', ['agent_delegation', dlgId], { db: opts.dbName }).map((row) => row.action);
       c.eq(auditRows.join(','), 'create,accept,update', 'agent_delegation 审计动作序列');
-      const itemAudit = readAudit(opts.dbPath, "SELECT COUNT(*) AS n FROM audit_log WHERE target_type = 'item' AND target_id = 'HE-0159' AND action = 'update'").at(0)?.n ?? 0;
+      const itemAudit = Number(mysqlQuery("SELECT COUNT(*) AS n FROM audit_log WHERE target_type = 'item' AND target_id = 'HE-0159' AND action = 'update'", [], { db: opts.dbName })[0]?.n ?? 0);
       c.ok(itemAudit >= 1, '委派改 owner 应落事项 update 审计');
       c.note(`审计目标 agent_delegation/${dlgId}：[${auditRows.join(', ')}]，另有 HE-0159 事项 update 审计 ${itemAudit} 条`);
     }

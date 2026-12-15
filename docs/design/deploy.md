@@ -1,7 +1,7 @@
-# Hesio 部署手册
+# Hesio 部署手册（Spring Boot + MySQL 8）
 
-> 适用版本：v1.0（server `1.0.0`）。部署形态为**单机单体应用**：Fastify API + SQLite + 静态 Vue 构建物 + Nginx 同源反向代理。
-> 权威实现：`scripts/deploy.sh`（构建、上传、备份、迁移、systemd、Nginx、健康检查一次性完成）。`deploy/` 下的 unit/nginx 文件是本机部署参考，因 `/deploy/` 被 `.gitignore` 忽略，不随仓库分发；等价内容内嵌在部署脚本中。
+> 适用版本：v1.0。当前部署形态为**单机单体**：Nginx 托管前端构建物并把 `/api` 同源反向代理到 Spring Boot（默认 `127.0.0.1:3001`），业务数据存 MySQL 8（库 `hesio`）。
+> 旧 Node/Fastify + SQLite 版的一键部署脚本 `scripts/deploy.sh` 已随技术栈切换下线（仅存本机 `.legacy/`，不入库）；本手册是现行部署方式的唯一依据。
 
 ---
 
@@ -9,380 +9,222 @@
 
 | 组件 | 路径 / 地址 | 说明 |
 | --- | --- | --- |
-| API 进程 | `/opt/hesio/server` | `node dist/index.js`，只监听 `127.0.0.1:3000` |
-| 静态站点 | `/var/www/hesio` | `web/dist` 产物，Nginx 直接托管 |
-| SQLite | `/var/lib/hesio/hesio.db` | 目录仅 `hesio` 用户可写 |
-| systemd | `hesio-api.service` | `User=hesio`，启动前自动执行幂等迁移 |
-| Nginx | `sites-available/hesio` | 80 端口 ACME/跳转，443 终止 TLS；`/api/` 反代到 3000 |
-| 日志 | `journalctl -u hesio-api`；`/var/log/nginx/hesio-*.log` | 应用与访问日志分离 |
+| Nginx | `:443`（示例） | `/` 托管 `/opt/hesio/web`（`web/dist` 构建物）；`/api/` 反代到 `127.0.0.1:3001` |
+| API 进程 | `/opt/hesio/server/hesio-server-1.0.0.jar` | Java 21 运行，systemd 服务 `hesio-server.service`，只监听回环地址 |
+| MySQL 8 | `127.0.0.1:3306`（建议） | 库 `hesio`，字符集 `utf8mb4`；连接串由 `HESIO_DB_URL` 指定 |
+| 会话 | MySQL 表 `sessions` | 服务端随机会话令牌，HttpOnly Cookie `hesio_session`，默认 7 天过期 |
 
-同源约束：前端只请求相对路径 `/api/*`，不使用 CORS，不使用 Cookie `Domain`；`VITE_API_MODE=live`、`VITE_API_BASE=/api` 在构建时注入。
-
----
+服务端启动时自动执行幂等建表（`schema.sql`，17 张表）、重建 3 个完整性触发器，并在 `users` 表为空且 `HESIO_SEED=true` 时写入演示数据（`db/seed-data.json`）。**不需要手工执行迁移或 seed**。
 
 ## 2. 前置条件
 
 ### 2.1 服务器
+- Linux x64、systemd、Nginx；
+- Java 21 运行时（JDK 21 亦可）；
+- MySQL 8.0（InnoDB、`utf8mb4`）。
 
-- Ubuntu 22.04/24.04/26.04 x86_64，root SSH 或可 `sudo` 的部署账号；
-- Node.js **≥ 22**（`node -v`；与 `server/package.json` 的 `engines` 一致）；
-- pnpm（建议 11.x，与仓库 lockfile v9 兼容）；
-- Nginx ≥ 1.18，`curl`、`openssl`、`runuser`；
-- **已签发的 TLS 证书**：默认读取 `/etc/letsencrypt/live/<DEPLOY_HOST>/` 下的 `fullchain.pem` 与 `privkey.pem`；证书不存在时脚本会拒绝启动，避免用 `Secure` Cookie 跑在 HTTP 上；
-- 安全组/防火墙放行 22、80、443；3000 不对公网开放。
+数据库账号（需对 `hesio` 库有 CREATE/ALTER/INDEX/TRIGGER 权限，因为启动时要建表建触发器）：
 
-首次准备：
+```sql
+CREATE DATABASE hesio CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER 'hesio'@'127.0.0.1' IDENTIFIED BY '请替换为强密码';
+GRANT ALL PRIVILEGES ON hesio.* TO 'hesio'@'127.0.0.1';
+FLUSH PRIVILEGES;
+```
+
+> 若 MySQL 开启了 binlog（8.0 默认开启），创建触发器需要有 `SUPER` 或 `log_bin_trust_function_creators=1`。服务端启动时会先 `DROP TRIGGER IF EXISTS` 再重建；遇到 `This function has none of DETERMINISTIC…` 类报错时，在 `my.cnf` 的 `[mysqld]` 段加 `log_bin_trust_function_creators=1` 后重启 MySQL，或由 DBA 执行 `SET GLOBAL log_bin_trust_function_creators=1;`。
+
+### 2.2 本机（开发 / 构建机）
+- Node.js ≥ 20、pnpm；JDK 21（`JAVA_HOME` 指向 JDK 安装目录，Gradle Wrapper 首次会联网下载 Gradle 发行版与依赖）；
+- 本地开发无需预装 MySQL 服务：`pnpm run dev` 会用 `scripts/dev-mysql.mjs` 在 `127.0.0.1:3307` 拉起一个独立的 MySQL 8 实例（数据目录 `.runtime/mysql/data`，不碰本机 3306 的 MySQL80 服务）。`HESIO_MYSQL_HOME` 可覆盖 `mysqld.exe` 所在目录，`HESIO_MYSQL_PORT` 可改端口。
+- 依赖安装：`pnpm run setup`。
+
+## 3. 本地构建与验证
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y nginx curl openssl build-essential python3
-# Node.js 22（示例，按发行版调整）
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt-get install -y nodejs
-sudo corepack enable
-sudo corepack prepare pnpm@11 --activate
-node -v && pnpm -v
+pnpm run setup          # 安装 web 依赖
+pnpm run build          # Gradle bootJar → server/build/libs/hesio-server-1.0.0.jar；pnpm --dir web run build → web/dist
+pnpm run dev            # 起本地 MySQL(3307，若未运行) + Spring Boot(3001) + Vite(5175)
 ```
 
-证书（如尚未申请，示例；IP 证书需 CA 支持 IP SAN）：
+- 本地访问：<http://127.0.0.1:5175>（Vite 把 `/api` 代理到 3001）。
+- 演示账号（仅 seed 数据存在时）：`chen` / `zhou` / `zhao` / `li` / `wang` / `lin`，密码均为 `demo1234`（`agent` 是智能体成员，不可登录）。
+- 一键端到端验证：`pnpm test`（即 `node scripts/verify-e2e.mjs --local`）——会构建前后端、重建一次性库 `hesio_test`、随机端口起 jar、静态托管 dist 并做同源反代冒烟，依次运行 API 契约（API-01～31）、四条主流程（FLOW-A～D）、无头浏览器 UI 路由（UI-*），结果写入 `docs/design/verification.md`。只验 API 可加 `--skip-ui`，复用已构建产物加 `--skip-build`。
+
+## 4. 服务器部署（手工步骤）
+
+### 4.1 目录与用户
 
 ```bash
-sudo certbot certonly --standalone -d <DOMAIN_OR_IP>
+sudo useradd --system --home /opt/hesio --shell /usr/sbin/nologin hesio
+sudo mkdir -p /opt/hesio/server /opt/hesio/web /etc/hesio
+sudo cp server/build/libs/hesio-server-1.0.0.jar /opt/hesio/server/
+sudo cp -r web/dist/. /opt/hesio/web/
+sudo chown -R hesio:hesio /opt/hesio
 ```
 
-已有证书放在其他目录时，通过 `TLS_CERT_DIR=/path/to/live-dir` 覆盖。
+### 4.2 环境变量文件 `/etc/hesio/hesio.env`
 
-### 2.2 本机
-
-- Node.js ≥ 22、pnpm、`bash`、`tar`、`ssh`、`scp`；
-- 能免交互 SSH 登录目标机（脚本使用 `BatchMode=yes`，不会提示密码）：
+```ini
+PORT=3001
+HESIO_DB_URL=jdbc:mysql://127.0.0.1:3306/hesio?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false
+HESIO_DB_USER=hesio
+HESIO_DB_PASSWORD=请替换为强密码
+HESIO_SEED=true
+HESIO_COOKIE_SECURE=true
+HESIO_SESSION_TTL_DAYS=7
+```
 
 ```bash
-ssh -i ~/.ssh/hesio_aliyun root@47.118.54.204 'echo ok'
+sudo chown root:hesio /etc/hesio/hesio.env && sudo chmod 640 /etc/hesio/hesio.env
 ```
 
-- Windows 建议用 Git Bash 或 WSL 运行；`scripts/deploy.sh` 已处理 Git Bash 的路径转换。
+- `HESIO_SEED=true`：仅在 `users` 表为空时写演示数据；**正式上线请在空库首次启动前改为 `false`**（演示账号密码是公开的）。
+- `HESIO_COOKIE_SECURE=true`：站点走 HTTPS 时开启（会话 Cookie 带 `Secure`）；纯 HTTP 调试时保持 `false`。
 
----
+### 4.3 systemd 单元 `/etc/systemd/system/hesio-server.service`
 
-## 3. 本地构建与冒烟（不依赖服务器）
+```ini
+[Unit]
+Description=Hesio API (Spring Boot)
+After=network.target mysql.service
+Wants=mysql.service
+
+[Service]
+Type=simple
+User=hesio
+Group=hesio
+EnvironmentFile=/etc/hesio/hesio.env
+ExecStart=/usr/bin/java -Xms256m -Xmx512m -jar /opt/hesio/server/hesio-server-1.0.0.jar
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=143
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ```bash
-pnpm --dir server install --frozen-lockfile
-pnpm --dir server run build
-pnpm --dir web install --frozen-lockfile
-VITE_API_MODE=live VITE_API_BASE=/api pnpm --dir web run build
-node scripts/smoke.mjs --local
+sudo systemctl daemon-reload
+sudo systemctl enable --now hesio-server
+sudo systemctl status hesio-server --no-pager
 ```
 
-期望输出：
+日志应出现：`schema ready (17 statements)`、`integrity triggers ready`、`Tomcat started on port 3001`、`Started HesioApplication`。
 
-```text
-PASS  GET  /api/health -> 200 ok=true version=1.0.0
-PASS  POST /api/auth/login -> 200 user=陈晓豪 (chen)
-PASS  GET  /api/projects -> 200 items=3
-SMOKE PASS (local: 3/3 请求通过)
+### 4.4 Nginx 站点（示例）
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name hesio.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/hesio.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/hesio.example.com/privkey.pem;
+
+    root  /opt/hesio/web;
+    index index.html;
+
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:3001;   # 不带 URI，原样保留 /api 前缀
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+        client_max_body_size 10m;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
 ```
-
-`smoke.mjs --local` 会新建临时 SQLite、执行迁移与种子、随机端口启动 `server/dist/index.js`（`NODE_ENV=production`、`DB_PATH`、`SESSION_SECRET`、`COOKIE_SECURE=false`），结束后清理；不会触碰 `server/data/`。
-
----
-
-## 4. 一键部署（推荐）
 
 ```bash
-DEPLOY_HOST=47.118.54.204 \
-DEPLOY_KEY=~/.ssh/hesio_aliyun \
-bash scripts/deploy.sh
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-脚本按顺序执行：
-
-1. `pnpm install --frozen-lockfile` + `server` / `web` 生产构建；
-2. 用仓库 `seed` 在本地生成演示 SQLite（仅首次或 `--reset-db` 时传到服务器）；
-3. 打包 `server/{dist,package.json,pnpm-lock.yaml,pnpm-workspace.yaml}` 与 `web/dist`，`scp` 到 `/tmp/hesio-deploy-*`；
-4. 服务器上备份当前 `server/dist`、`web`、DB、unit、Nginx 站点到 `/opt/hesio/backups/<时间戳>/`；
-5. 停 `hesio-api`，解包 server，`pnpm install --prod --frozen-lockfile`（`better-sqlite3` 在服务器 Node 上重新安装，不能上传 Windows 的 `node_modules`）；
-6. 首次部署安装种子库；执行 `dist/db/migrate.js`（幂等）；
-7. 写 systemd unit：保留已有 `SESSION_SECRET`，首次部署自动生成 32 字节随机密钥；`daemon-reload`、`enable`、`restart`；
-8. 轮询 `http://127.0.0.1:3000/api/health`，失败则打印 `journalctl` 并非零退出；
-9. 替换 `web/dist`，写 Nginx 站点（80 ACME/跳转、443 静态 + `/api/` 反代），移除已停用 `aiplat` 的 enabled 残留，`nginx -t` 后 reload；
-10. 校验 `https://<DEPLOY_HOST>/api/health`（本机 `--resolve`），成功输出 release、backup 与 health。
-
-常用选项：
-
-| 选项 | 用途 |
-| --- | --- |
-| `--skip-build` | 复用现有 `server/dist`、`web/dist`（本地已构建时更快） |
-| `--no-seed` | 不生成/不安装种子库（保留服务器现有 DB） |
-| `--reset-db` | **危险**：用种子库替换服务器 DB（迁移前会把旧 DB 备份到备份目录） |
-| `--dry-run` | 只构建、打包、生成本地种子库，不连接服务器 |
-| `--host` / `--key` / `--port` | 等价于 `DEPLOY_HOST` / `DEPLOY_KEY` / `DEPLOY_PORT` |
-
-其他可覆盖环境变量：
-
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `DEPLOY_USER` | `root` | SSH 用户；需 root 或等价权限 |
-| `APP_DIR` | `/opt/hesio/server` | API 发布目录 |
-| `WEB_DIR` | `/var/www/hesio` | 静态根目录 |
-| `DATA_DIR` | `/var/lib/hesio` | 数据目录，systemd 只写这里 |
-| `DB_PATH` | `${DATA_DIR}/hesio.db` | 必须位于 `DATA_DIR` 下 |
-| `SERVICE_NAME` | `hesio-api` | systemd 服务名 |
-| `TLS_CERT_DIR` | `/etc/letsencrypt/live/${DEPLOY_HOST}` | 证书目录 |
-| `ACME_ROOT` | `/var/www/aiplat-challenge` | HTTP-01 challenge 根目录 |
-| `PUBLIC_URL` | 空 | 设置后额外校验 `${PUBLIC_URL}/api/health` |
-
-首次部署建议先 dry-run 检查产物：
-
-```bash
-DEPLOY_HOST=47.118.54.204 bash scripts/deploy.sh --dry-run --skip-build
-```
-
----
+> 后端未开启 CORS：请保持前端与 `/api` 同源（同域名经 Nginx 反代），不要把 Vite 开发端口直接对外。`/opt/hesio/web` 需对 Nginx 工作进程可读（`hesio:hesio` 且目录 755 即可）。
 
 ## 5. 首次部署后的验证
 
 ```bash
-# 1) 服务状态
-sudo systemctl status hesio-api --no-pager
-sudo journalctl -u hesio-api -n 80 --no-pager
+# 1) 进程与端口
+systemctl is-active hesio-server
+ss -ltnp | grep -E '3001|443'
 
-# 2) 直连 API（绕过 Nginx）
-curl -fsS http://127.0.0.1:3000/api/health
+# 2) 健康检查（经 Nginx）
+curl -fsS https://hesio.example.com/api/health          # {"ok":true,"version":"1.0.0"}
 
-# 3) 同源 HTTPS
-curl -fsS https://47.118.54.204/api/health
-
-# 4) 真实登录/列表冒烟（3 个请求）
-node scripts/smoke.mjs --url https://47.118.54.204
-
-# 5) 浏览器打开站点，用演示账号登录
-#    chen / demo1234（owner），zhou / demo1234（member），zhao / demo1234（viewer）
+# 3) 登录冒烟（-c 保存 Cookie，-b 带上 Cookie）
+curl -sS -c /tmp/hesio.jar -H 'Content-Type: application/json' \
+  -d '{"username":"chen","password":"demo1234"}' \
+  https://hesio.example.com/api/auth/login
+curl -sS -b /tmp/hesio.jar https://hesio.example.com/api/projects
+curl -sS -b /tmp/hesio.jar https://hesio.example.com/api/notifications
 ```
 
-`smoke.mjs --url` 只读：`GET /api/health`、`POST /api/auth/login`、`GET /api/projects`；不会写业务数据，但登录会写 `sessions` 与 `audit_log`（审计表只追加）。
+浏览器打开站点，用演示账号登录后应看到与原型一致的工作台、项目看板等 12 个页面。若用非演示数据（`HESIO_SEED=false`），当前没有注册入口，需按下节说明直接写库创建账号。
 
----
+## 6. 运行参数
 
-## 6. 运行参数（systemd Environment）
-
-生产 unit 由 `scripts/deploy.sh` 生成；手工安装时可用 `deploy/hesio-api.service` 作参考（该目录不入库）。
-
-| 变量 | 值 | 说明 |
+| 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `NODE_ENV` | `production` | 生产模式；禁止执行 seed |
-| `HOST` | `127.0.0.1` | 仅本机监听 |
-| `PORT` | `3000` | Nginx upstream 对应端口 |
-| `DB_PATH` | `/var/lib/hesio/hesio.db` | 也兼容 `DATABASE_PATH`（优先级更高） |
-| `SESSION_SECRET` | 随机 64 hex | 首选部署生成并保留；轮换会使所有会话失效 |
-| `COOKIE_SECURE` | `true` | HTTPS 下必须为 true |
-| `TRUST_PROXY` | `true` | 位于 Nginx 后，用于正确识别协议/IP |
-| `SESSION_TTL_DAYS` | `7` | Cookie/会话有效期 |
+| `PORT` | `3001` | HTTP 监听端口（`server.port`） |
+| `HESIO_DB_URL` | `jdbc:mysql://127.0.0.1:3307/hesio?...` | JDBC 连接串（生产改为 3306 或实际地址） |
+| `HESIO_DB_USER` / `HESIO_DB_PASSWORD` | `hesio` / `hesio_dev` | 数据库账号（生产务必改密码） |
+| `HESIO_SEED` | `true` | 是否在空库首次启动时写入演示数据 |
+| `HESIO_COOKIE_SECURE` | `false` | HTTPS 站点请设 `true` |
+| `HESIO_SESSION_TTL_DAYS` | `7` | 会话有效期（天） |
+| `HESIO_SESSION_SECRET` | 空 | 预留，当前会话令牌为随机值存库，可不设置 |
 
-服务端只依赖环境变量，不读取 `.env` 文件。unit 内含密钥，权限设为 `0600`。
-
-服务单元要点（完整内容见 `scripts/deploy.sh`）：
-
-```ini
-[Service]
-User=hesio
-WorkingDirectory=/opt/hesio/server
-Environment=DB_PATH=/var/lib/hesio/hesio.db
-Environment=SESSION_SECRET=<64-hex>
-ExecStartPre=/usr/bin/node dist/db/migrate.js
-ExecStart=/usr/bin/node dist/index.js
-Restart=on-failure
-ProtectSystem=strict
-ReadWritePaths=/var/lib/hesio
-StateDirectory=hesio
-```
-
----
-
-## 7. 手工部署（脚本不可用时）
-
-以下步骤与脚本等价，供无 bash/受限网络时参照。命令均以在仓库根目录执行为前提。
-
-### 7.1 构建并打包
+## 7. 备份与回滚
 
 ```bash
-pnpm --dir server install --frozen-lockfile
-pnpm --dir server run build
-pnpm --dir web install --frozen-lockfile
-VITE_API_MODE=live VITE_API_BASE=/api pnpm --dir web run build
+# 逻辑备份（含触发器；建议每天定时）
+mysqldump --single-transaction --routines --triggers -u hesio -p hesio > hesio_$(date +%F).sql
 
-tar -czf /tmp/hesio-server.tgz -C server \
-  dist package.json pnpm-lock.yaml pnpm-workspace.yaml
-tar -czf /tmp/hesio-web.tgz -C web/dist .
+# 回滚数据库
+mysql -u root -p hesio < hesio_2026-12-15.sql
+
+# 回滚应用：保留上一版 jar 与 dist，覆盖 /opt/hesio/* 后重启
+sudo systemctl restart hesio-server && sudo systemctl reload nginx
 ```
 
-首次部署的演示库（本地执行；`NODE_ENV` 必须不是 `production`）：
+- 会话存表，回滚应用版本不影响已有登录（Cookie 名、格式未变）。
+- 审计表 `audit_log` 由触发器保证只能追加；恢复备份会整体覆盖当天增量，请先另存当前库。
 
-```bash
-cd server
-NODE_ENV=development DATABASE_PATH=/tmp/hesio-seed.db pnpm run seed
-cd ..
-```
+## 8. 日志与排障
 
-### 7.2 服务器目录与用户
-
-```bash
-sudo useradd --system --home-dir /opt/hesio --no-create-home \
-  --shell /usr/sbin/nologin hesio || true
-sudo install -d -o root -g root -m 0755 /opt/hesio/server /var/www/hesio
-sudo install -d -o hesio -g hesio -m 0750 /var/lib/hesio
-```
-
-### 7.3 上传并安装
-
-```bash
-scp /tmp/hesio-server.tgz /tmp/hesio-web.tgz root@HOST:/tmp/
-sudo systemctl stop hesio-api 2>/dev/null || true
-sudo tar -xzf /tmp/hesio-server.tgz -C /opt/hesio/server
-sudo find /var/www/hesio -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-sudo tar -xzf /tmp/hesio-web.tgz -C /var/www/hesio
-cd /opt/hesio/server && sudo pnpm install --prod --frozen-lockfile
-```
-
-首次部署数据库（已有数据库时跳过；替换前务必停服并备份）：
-
-```bash
-sudo install -o hesio -g hesio -m 0640 /tmp/hesio-seed.db /var/lib/hesio/hesio.db
-sudo runuser -u hesio -- env NODE_ENV=production \
-  DB_PATH=/var/lib/hesio/hesio.db /usr/bin/node /opt/hesio/server/dist/db/migrate.js
-```
-
-### 7.4 systemd
-
-```bash
-sudo install -m 0600 deploy/hesio-api.service /etc/systemd/system/hesio-api.service
-# 编辑 SESSION_SECRET（openssl rand -hex 32）与 node 路径；确认 DB_PATH
-sudo systemctl daemon-reload
-sudo systemctl enable --now hesio-api
-curl -fsS http://127.0.0.1:3000/api/health
-```
-
-若手工安装时 `ExecStartPre` 迁移失败，先看 `journalctl -u hesio-api -n 80`；不要跳过迁移直接启动。
-
-### 7.5 Nginx
-
-```bash
-sudo install -m 0644 deploy/nginx-hesio.conf /etc/nginx/sites-available/hesio
-sudo ln -sfn /etc/nginx/sites-available/hesio /etc/nginx/sites-enabled/hesio
-# 若旧的 aiplat 站点仍启用且服务已停：sudo rm -f /etc/nginx/sites-enabled/aiplat
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-替换配置中的 `server_name`、证书路径与 `root`；`location /api/` 必须代理到 `127.0.0.1:3000`，且站点中不能同时存在旧的 `/api` location。
-
----
-
-## 8. 备份与回滚
-
-### 8.1 自动备份
-
-每次部署在 `/opt/hesio/backups/<YYYYMMDD-HHMMSS>/` 保存：
-
-- `server-dist.tgz`、`package.json`、lock/workspace（旧 API 产物与依赖清单）；
-- `web.tgz`（旧静态站点）；
-- `hesio.db`（停服后的 SQLite 一致性拷贝）；
-- `hesio-api.service`、`nginx-hesio.conf`（旧配置）。
-
-脚本保留最近 5 份备份。数据库是单文件 SQLite，停服拷贝即可作为一致性备份；不要用 `cp` 抢在写事务中拷贝 WAL 模式数据库。
-
-### 8.2 回滚步骤
-
-```bash
-sudo systemctl stop hesio-api
-sudo rm -rf /opt/hesio/server/dist
-sudo tar -xzf /opt/hesio/backups/<STAMP>/server-dist.tgz -C /opt/hesio/server
-sudo cp -a /opt/hesio/backups/<STAMP>/{package.json,pnpm-lock.yaml,pnpm-workspace.yaml} /opt/hesio/server/ 2>/dev/null || true
-cd /opt/hesio/server && sudo pnpm install --prod --frozen-lockfile
-
-sudo find /var/www/hesio -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-sudo tar -xzf /opt/hesio/backups/<STAMP>/web.tgz -C /var/www/hesio
-
-sudo cp -a /opt/hesio/backups/<STAMP>/hesio-api.service /etc/systemd/system/
-sudo cp -a /opt/hesio/backups/<STAMP>/nginx-hesio.conf /etc/nginx/sites-available/hesio
-sudo systemctl daemon-reload
-sudo nginx -t && sudo systemctl reload nginx
-sudo systemctl start hesio-api
-```
-
-如果新版本已执行不兼容的 schema 迁移，仅回滚代码不够；停服后用备份的 `hesio.db` 覆盖 `/var/lib/hesio/hesio.db`（并删除 `-wal`/`-shm`），再启动旧版本。迁移脚本只前进、不自动降级。
-
-### 8.3 数据库单独备份
-
-```bash
-sudo systemctl stop hesio-api
-sudo cp -a /var/lib/hesio/hesio.db /var/lib/hesio/backups/hesio-$(date +%F-%H%M).db
-sudo systemctl start hesio-api
-```
-
----
-
-## 9. 日志与排障
-
-```bash
-sudo systemctl status hesio-api --no-pager
-sudo journalctl -u hesio-api -f
-sudo tail -f /var/log/nginx/hesio-error.log
-sudo tail -f /var/log/nginx/hesio-access.log
-sudo nginx -t
-curl -i http://127.0.0.1:3000/api/health
-curl -i https://<HOST>/api/health
-```
-
-| 现象 | 优先检查 |
+| 现象 | 排查 |
 | --- | --- |
-| 502/504 | `systemctl status hesio-api`；API 是否监听 3000；Nginx upstream 是否 3000 |
-| 401 循环 | `COOKIE_SECURE=true` 但通过 HTTP 访问；`TRUST_PROXY`；浏览器是否拒绝自签证书 |
-| 登录 500 | `journalctl`；DB 权限（`hesio` 用户需可写 DB 目录）；迁移是否成功 |
-| 静态 404 | `/var/www/hesio/index.html` 是否存在；Nginx `root`；SPA fallback |
-| `nginx -t` 证书错误 | `TLS_CERT_DIR`、证书续期时间、私钥权限（nginx 用户需可读） |
-| 部署脚本健康检查失败 | 脚本已打印最后 60 行 journal；修复后重跑（未 `--reset-db` 不会覆盖 DB） |
-| 22 端口超时 | 本机网络/安全组/白名单；脚本不重试 SSH，避免误判与重复部署 |
+| 服务起不来 | `journalctl -u hesio-server -n 200 --no-pager`；多为数据库连不上或账号权限不足 |
+| 启动报触发器/函数权限错 | 见 2.1 的 `log_bin_trust_function_creators=1` |
+| 页面正常但接口 401 | `HESIO_COOKIE_SECURE=true` 而站点是 HTTP；或浏览器禁用了 Cookie |
+| 接口 502 | API 未起；`curl http://127.0.0.1:3001/api/health` 直连确认 |
+| 中文乱码 | 连接串需 `characterEncoding=utf8`；库与表均为 `utf8mb4` |
+| 重新初始化演示数据 | 停服后 `DROP DATABASE hesio; CREATE DATABASE hesio …`，保持 `HESIO_SEED=true` 再启动 |
 
-SQLite 诊断（只读）：
+## 9. 安全与运维注意事项
 
-```bash
-sqlite3 /var/lib/hesio/hesio.db 'select count(*) from users; select count(*) from items;'
-```
+- 生产必须替换演示账号密码（或 `HESIO_SEED=false` 后自建账号）；`hesio_dev` 只是本地默认值。
+- Cookie 为 HttpOnly 会话令牌，配合 HTTPS + `HESIO_COOKIE_SECURE=true` 使用；服务端不做 CSRF token（同站 Cookie，写接口为 JSON 请求）。
+- MySQL 只监听回环 / 内网，不对公网开放 3306；`hesio` 账号只授予 `hesio.*`。
+- 审计只追加由数据库触发器强制；不要给应用账号 `DROP`/`SUPER` 级权限，以免绕过。
+- Java 进程以 `hesio` 系统用户运行，jar 与 dist 只读属主为 `hesio`。
 
----
+## 10. 已知限制
 
-## 10. 安全与运维注意事项
-
-- `SESSION_SECRET` 只存在于 `/etc/systemd/system/hesio-api.service`（0600）；轮换后所有登录会话立即失效。
-- SQLite 文件权限 `0640 hesio:hesio`；不要用 root 直接启动 API，否则会生成 root 所有的 WAL 文件导致服务无法写。
-- 所有 API 写操作落 `audit_log`；审计表由 DB 触发器禁止 UPDATE/DELETE，不要尝试清理“测试审计”。
-- 生产环境演示账号密码均为 `demo1234`，仅用于验收/演示。对公网开放前应改为真实账号体系或限制访问范围；当前版本没有改密接口。
-- 定期备份 `/var/lib/hesio/hesio.db` 与 `/etc/letsencrypt`；证书续期后执行 `systemctl reload nginx`。
-- `/api` 只允许同源；不要额外加 CORS 或把 3000 暴露到公网。
-- 静态资源可长缓存；`index.html` 必须 no-store/no-cache，避免发版后客户端加载旧入口。
-
----
-
-## 11. 已知限制
-
-- 单机 SQLite，不支持多实例/并发写横向扩展；部署过程会短暂停服（秒级），不承诺零停机。
-- 部署脚本的 systemd/Nginx 配置为单站点、单 API 实例设计；同机多站点需自行拆分 `server_name` 与 upstream。
-- `scripts/deploy.sh` 要求目标机已有有效证书；脚本不自动申请/续期证书。无证书时必须先完成 §2.1。
-- 种子演示数据中，campus 项目因 `projects.project_key` 唯一约束使用 `CAMP-####` 作为新事项前缀，但保留了一条历史编号 `HE-0162`（「内测邀请名单整理」）。这是演示数据遗留，不影响主项目 Hesio 的 `HE-####` 编号一致性与接口行为。
-- 生产构建仍会打包 `mock` 数据 chunk（仅用于本地 mock 开关/种子来源之一），但 `VITE_API_MODE=live` 下运行时不会回退到 mock；验收以真实 API 请求为准。
-- 本版本未接入外部大模型；FR-13 的 agent 参与者、委派/承接仅为最小实现（参与者类型 + 记录与展示）。
-- 本文件不覆盖多机、容器编排、对象存储、CDN、WAF、监控告警等生产增强项。
-
----
-
-## 12. 本次部署记录
-
-| 项 | 结果 |
-| --- | --- |
-| 本地构建 | `pnpm --dir server run build` PASS；`pnpm --dir web run build`（live）PASS |
-| 本地冒烟 | `node scripts/smoke.mjs --local` PASS（3/3） |
-| 远程 SSH | 2026-12-15 共 3 次尝试，均 exit 255、无 banner：① `ssh -p 22`（ConnectTimeout=12s）超时；② `ssh -p 22`（ConnectTimeout=15s）返回 `connect to host 47.118.54.204 port 22: Connection timed out`；③ `ssh -p 443`（ConnectTimeout=15s）返回 `connect to host 47.118.54.204 port 443: Connection timed out`。判定为网络/安全组不可达，按约定停止重试 |
-| 远程部署 | 未执行（22/443 均不可达）；部署脚本与配置已交付，可在网络恢复后直接重跑 |
-
-> SSH 可达后执行：`DEPLOY_HOST=47.118.54.204 DEPLOY_KEY=~/.ssh/hesio_aliyun bash scripts/deploy.sh --skip-build`，再按 §5 验证并记录实际 release/健康结果。
+- 无注册、找回密码、账号管理后台接口：非演示账号需直接向 `users` 表写入（密码为 bcrypt 哈希），或临时以 `HESIO_SEED=true` 初始化演示数据。
+- 不内置 TLS 与静态托管，均由 Nginx 承担；后端不启用 CORS，要求同源部署。
+- 单机单体：会话表 + MySQL，无 Redis / 共享会话，不支持多实例水平扩展。
+- 旧的 Node/SQLite 一键部署（`scripts/deploy.sh`、`/opt/hesio/server` 的 `node dist/index.js`、`/var/lib/hesio/hesio.db`、`aiplat` 站点）已随本版切换废弃，请勿混用。

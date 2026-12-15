@@ -2,14 +2,19 @@
   "name": "hesio",
   "private": true,
   "version": "1.0.0",
-  "description": "Hesio team collaboration platform",
+  "description": "Hesio team collaboration platform — Vue 3 + Spring Boot + MySQL 8",
   "engines": {
-    "node": ">=22"
+    "node": ">=20"
   },
   "scripts": {
-    "setup": "pnpm --dir server install --frozen-lockfile && pnpm --dir web install --frozen-lockfile && pnpm --dir server run seed",
+    "setup": "pnpm --dir web install --frozen-lockfile",
     "dev": "node scripts/dev.mjs",
-    "build:server": "pnpm --dir server run build",
-    "test": "pnpm --dir server run test"
+    "dev:web": "pnpm --dir web run dev",
+    "dev:server": "node scripts/gradle.mjs bootRun --console=plain",
+    "build:web": "pnpm --dir web run build",
+    "build:server": "node scripts/gradle.mjs bootJar",
+    "build": "node scripts/gradle.mjs bootJar && pnpm --dir web run build",
+    "test": "node scripts/verify-e2e.mjs --local",
+    "e2e": "node scripts/verify-e2e.mjs --local"
   }
 }

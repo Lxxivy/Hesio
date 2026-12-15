@@ -1,0 +1,529 @@
+package com.hesio.api.projects;
+
+import com.hesio.common.ApiException;
+import com.hesio.common.AuditEntry;
+import com.hesio.common.AuditService;
+import com.hesio.common.AuthUser;
+import com.hesio.common.Ids;
+import com.hesio.common.Json;
+import com.hesio.common.Maps;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Projects domain service — port of modules/projects/service.ts.
+ */
+@Service
+public class ProjectsService {
+
+    private static final String PROJECT_SELECT =
+            "SELECT p.*, u.name AS u_owner_name, u.short_name AS u_owner_short "
+                    + "FROM projects p LEFT JOIN users u ON u.id = p.owner_id";
+
+    private static final List<String> DEFAULT_STAGES = List.of("需求", "设计", "开发", "测试", "发布");
+
+    private final JdbcTemplate jdbc;
+    private final AuditService audit;
+
+    public ProjectsService(JdbcTemplate jdbc, AuditService audit) {
+        this.jdbc = jdbc;
+        this.audit = audit;
+    }
+
+    // -----------------------------------------------------------------------
+    // Mapping helpers
+    // -----------------------------------------------------------------------
+
+    private static Map<String, Object> mapUser(Map<String, Object> row) {
+        LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+        m.put("id", row.get("id"));
+        m.put("username", row.get("username"));
+        m.put("name", row.get("name"));
+        m.put("shortName", row.get("short_name"));
+        m.put("email", row.get("email"));
+        m.put("type", row.get("type"));
+        m.put("title", row.get("title"));
+        m.put("avatarColor", row.get("avatar_color"));
+        m.put("createdAt", row.get("created_at"));
+        return m;
+    }
+
+    private static Map<String, Object> stageDto(Map<String, Object> row) {
+        LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+        m.put("id", row.get("id"));
+        m.put("key", row.get("stage_key"));
+        m.put("name", row.get("name"));
+        Integer order = Json.intOrNull(row.get("sort_order"));
+        m.put("order", order == null ? 0 : order);
+        m.put("startDate", row.get("start_date"));
+        m.put("endDate", row.get("end_date"));
+        return m;
+    }
+
+    public List<Map<String, Object>> listStages(String projectId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT * FROM stages WHERE project_id = ? ORDER BY sort_order ASC, id ASC", projectId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) out.add(stageDto(r));
+        return out;
+    }
+
+    public List<Map<String, Object>> listMembers(String projectId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT pm.role, pm.joined_at, u.id, u.username, u.name, u.short_name, u.email, "
+                        + "u.type, u.title, u.avatar_color, u.created_at "
+                        + "FROM project_members pm JOIN users u ON u.id = pm.user_id "
+                        + "WHERE pm.project_id = ? "
+                        + "ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, "
+                        + "pm.joined_at ASC, u.name ASC",
+                projectId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            m.put("user", mapUser(r));
+            m.put("role", r.get("role"));
+            m.put("joinedAt", r.get("joined_at"));
+            out.add(m);
+        }
+        return out;
+    }
+
+    public Map<String, Object> getProjectRow(String projectId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(PROJECT_SELECT + " WHERE p.id = ?", projectId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public Map<String, Object> requireProjectRow(String projectId) {
+        Map<String, Object> row = getProjectRow(projectId);
+        if (row == null) throw ApiException.notFound("项目不存在");
+        return row;
+    }
+
+    public Map<String, Object> getProjectDetail(String projectId, String role) {
+        Map<String, Object> row = getProjectRow(projectId);
+        return row == null ? null : toProjectDetail(row, role);
+    }
+
+    private static int countOf(JdbcTemplate jdbc, String sql, Object arg) {
+        List<Map<String, Object>> rows = jdbc.queryForList(sql, arg);
+        if (rows.isEmpty()) return 0;
+        Object v = rows.get(0).get("n");
+        return v instanceof Number n ? n.intValue() : 0;
+    }
+
+    public Map<String, Object> toProjectSummary(Map<String, Object> row, String role) {
+        String projectId = Json.str(row.get("id"));
+        List<Map<String, Object>> stages = listStages(projectId);
+        String currentStageId = Json.str(row.get("current_stage"));
+        Map<String, Object> currentStage = null;
+        if (currentStageId != null) {
+            for (Map<String, Object> st : stages) {
+                if (currentStageId.equals(Json.str(st.get("id")))) {
+                    currentStage = st;
+                    break;
+                }
+            }
+        }
+        int memberCount = countOf(jdbc, "SELECT COUNT(*) AS n FROM project_members WHERE project_id = ?", projectId);
+        int itemCount = countOf(jdbc, "SELECT COUNT(*) AS n FROM items WHERE project_id = ?", projectId);
+
+        LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+        m.put("id", row.get("id"));
+        m.put("key", row.get("project_key"));
+        m.put("name", row.get("name"));
+        m.put("goal", row.get("goal"));
+        m.put("color", row.get("color"));
+        m.put("status", row.get("status"));
+        m.put("role", role);
+        m.put("currentStage", currentStage);
+        m.put("startDate", row.get("start_date"));
+        m.put("dueDate", row.get("due_date"));
+        m.put("memberCount", memberCount);
+        m.put("itemCount", itemCount);
+        m.put("createdAt", row.get("created_at"));
+        m.put("updatedAt", row.get("updated_at"));
+        return m;
+    }
+
+    public Map<String, Object> toProjectDetail(Map<String, Object> row, String role) {
+        Map<String, Object> m = new LinkedHashMap<>(toProjectSummary(row, role));
+        String projectId = Json.str(row.get("id"));
+        m.put("stages", listStages(projectId));
+        m.put("members", listMembers(projectId));
+        return m;
+    }
+
+    public List<Map<String, Object>> listProjectsForUser(String userId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT p.*, u.name AS u_owner_name, u.short_name AS u_owner_short, pm.role AS my_role "
+                        + "FROM projects p "
+                        + "JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ? "
+                        + "LEFT JOIN users u ON u.id = p.owner_id "
+                        + "ORDER BY p.start_date IS NULL, p.start_date DESC, p.name ASC",
+                userId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            String role = Json.str(r.get("my_role"));
+            out.add(toProjectSummary(r, role == null ? "viewer" : role));
+        }
+        return out;
+    }
+
+    // -----------------------------------------------------------------------
+    // Key / slug helpers
+    // -----------------------------------------------------------------------
+
+    private static String normalize(String value) {
+        return Normalizer.normalize(value, Normalizer.Form.NFKD).toLowerCase(Locale.ROOT);
+    }
+
+    private static String compactKey(String value) {
+        String compact = normalize(value).replaceAll("[^a-z0-9]", "");
+        if (compact.length() > 8) compact = compact.substring(0, 8);
+        if (!compact.isEmpty()) return compact;
+        String base36 = Long.toString(System.currentTimeMillis(), 36);
+        String tail = base36.length() > 4 ? base36.substring(base36.length() - 4) : base36;
+        return "p" + tail;
+    }
+
+    private static String slice(String s, int max) {
+        return s.length() > max ? s.substring(0, max) : s;
+    }
+
+    private String uniqueProjectKey(String key) {
+        String candidate = slice(key, 24);
+        int n = 1;
+        while (!jdbc.queryForList("SELECT 1 FROM projects WHERE project_key = ?", candidate).isEmpty()) {
+            n += 1;
+            candidate = slice(key, 20) + "-" + n;
+        }
+        return candidate;
+    }
+
+    private String uniqueProjectId(String key) {
+        String candidate = key;
+        int n = 1;
+        while (!jdbc.queryForList("SELECT 1 FROM projects WHERE id = ?", candidate).isEmpty()) {
+            n += 1;
+            candidate = key + "-" + n;
+        }
+        return candidate;
+    }
+
+    private static String slugifyStage(String name, int index) {
+        String slug = normalize(name).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+        return slug.isEmpty() ? "stage-" + (index + 1) : slug;
+    }
+
+    private static Map<String, Object> projectState(Map<String, Object> row) {
+        LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+        m.put("key", row.get("project_key"));
+        m.put("name", row.get("name"));
+        m.put("goal", row.get("goal"));
+        m.put("description", row.get("description"));
+        m.put("color", row.get("color"));
+        m.put("status", row.get("status"));
+        m.put("ownerId", row.get("owner_id"));
+        m.put("startDate", row.get("start_date"));
+        m.put("dueDate", row.get("due_date"));
+        m.put("currentStage", row.get("current_stage"));
+        return m;
+    }
+
+    // -----------------------------------------------------------------------
+    // Mutations
+    // -----------------------------------------------------------------------
+
+    @Transactional
+    public Map<String, Object> createProject(AuthUser actor, Map<String, Object> input, String ip) {
+        String rawKey = Json.str(input.get("key"));
+        if (rawKey != null) rawKey = rawKey.trim();
+        String name = Json.str(input.get("name"));
+
+        String baseKey;
+        if (rawKey != null && !rawKey.isEmpty()) {
+            String cleaned = slice(rawKey.replaceAll("[^A-Za-z0-9]", ""), 8);
+            baseKey = cleaned.isEmpty() ? compactKey(name) : cleaned;
+        } else {
+            baseKey = compactKey(name);
+        }
+        String projectKey = uniqueProjectKey(baseKey);
+        String projectId = uniqueProjectId(projectKey);
+        String now = Ids.nowIso();
+
+        List<String> stages = new ArrayList<>();
+        Object stRaw = input.get("stages");
+        if (stRaw instanceof List<?> sl) {
+            for (Object o : sl) {
+                if (o != null && !String.valueOf(o).trim().isEmpty()) stages.add(String.valueOf(o));
+            }
+        }
+        List<String> stageNames = stages.isEmpty() ? DEFAULT_STAGES : stages;
+
+        jdbc.update(
+                "INSERT INTO projects (id, project_key, name, goal, description, color, status, owner_id, "
+                        + "current_stage, start_date, due_date, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?, ?, ?)",
+                projectId, projectKey, name, input.get("goal"), input.get("description"), input.get("color"),
+                actor.id, input.get("startDate"), input.get("dueDate"), now, now);
+
+        Set<String> usedKeys = new HashSet<>();
+        List<String> created = new ArrayList<>();
+        for (int index = 0; index < stageNames.size(); index++) {
+            String stageName = stageNames.get(index);
+            String stageKey = slugifyStage(stageName, index);
+            while (usedKeys.contains(stageKey)) stageKey = stageKey + "-" + (index + 1);
+            usedKeys.add(stageKey);
+            String stageId = projectId + ":" + stageKey;
+            created.add(stageId);
+            jdbc.update(
+                    "INSERT INTO stages (id, project_id, stage_key, name, sort_order, start_date, end_date) "
+                            + "VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+                    stageId, projectId, stageKey, stageName, index);
+        }
+        jdbc.update("UPDATE projects SET current_stage = ? WHERE id = ?",
+                created.isEmpty() ? null : created.get(0), projectId);
+        jdbc.update(
+                "INSERT INTO project_members (project_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)",
+                projectId, actor.id, now);
+
+        Map<String, Object> row = requireProjectRow(projectId);
+        String label = projectKey + " · " + name;
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, "create", label)
+                        .target("project", projectId, label).project(projectId).ip(ip),
+                "创建项目", null, projectState(row), null);
+        return toProjectDetail(row, "owner");
+    }
+
+    @Transactional
+    public Map<String, Object> updateProject(AuthUser actor, Map<String, Object> project,
+                                             Map<String, Object> input, String ip) {
+        String projectId = Json.str(project.get("id"));
+        Map<String, Object> before = projectState(project);
+        List<String> sets = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+
+        if (input.get("currentStage") != null) {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT 1 FROM stages WHERE id = ? AND project_id = ?", input.get("currentStage"), projectId);
+            if (rows.isEmpty()) throw ApiException.badRequest("阶段不属于该项目");
+            sets.add("current_stage = ?");
+            params.add(input.get("currentStage"));
+        }
+        if (input.containsKey("name")) {
+            sets.add("name = ?");
+            params.add(input.get("name"));
+        }
+        if (input.containsKey("goal")) {
+            sets.add("goal = ?");
+            params.add(input.get("goal"));
+        }
+        if (input.containsKey("description")) {
+            sets.add("description = ?");
+            params.add(input.get("description"));
+        }
+        if (input.containsKey("color")) {
+            sets.add("color = ?");
+            params.add(input.get("color"));
+        }
+        if (input.containsKey("status")) {
+            sets.add("status = ?");
+            params.add(input.get("status"));
+        }
+        if (input.containsKey("startDate")) {
+            sets.add("start_date = ?");
+            params.add(input.get("startDate"));
+        }
+        if (input.containsKey("dueDate")) {
+            sets.add("due_date = ?");
+            params.add(input.get("dueDate"));
+        }
+        if (sets.isEmpty()) throw ApiException.badRequest("没有需要更新的字段");
+
+        sets.add("updated_at = ?");
+        params.add(Ids.nowIso());
+        params.add(projectId);
+        jdbc.update("UPDATE projects SET " + String.join(", ", sets) + " WHERE id = ?", params.toArray());
+
+        Map<String, Object> updated = requireProjectRow(projectId);
+        boolean archived = "archived".equals(Json.str(input.get("status")));
+        String label = Json.str(project.get("project_key")) + " · " + updated.get("name");
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, archived ? "archive" : "update", label)
+                        .target("project", projectId, label).project(projectId).ip(ip),
+                archived ? "归档项目" : "更新项目", before, projectState(updated), null);
+        return toProjectDetail(updated, "owner");
+    }
+
+    private void assertUserExists(String userId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT 1 FROM users WHERE id = ?", userId);
+        if (rows.isEmpty()) throw ApiException.notFound("用户不存在");
+    }
+
+    private String memberRole(String projectId, String userId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT role FROM project_members WHERE project_id = ? AND user_id = ?", projectId, userId);
+        return rows.isEmpty() ? null : Json.str(rows.get(0).get("role"));
+    }
+
+    @Transactional
+    public List<Map<String, Object>> addProjectMember(AuthUser actor, Map<String, Object> project,
+                                                      String userId, String role, String ip) {
+        String projectId = Json.str(project.get("id"));
+        assertUserExists(userId);
+
+        if (memberRole(projectId, userId) != null) throw ApiException.conflict("该用户已是项目成员");
+        if ("owner".equals(role) && !userId.equals(Json.str(project.get("owner_id")))) {
+            throw ApiException.conflict("项目已存在负责人，请使用角色变更接口转让");
+        }
+
+        jdbc.update("INSERT INTO project_members (project_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)",
+                projectId, userId, role, Ids.nowIso());
+
+        String key = Json.str(project.get("project_key"));
+        String label = key + " · " + userId + " (" + role + ")";
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, "create", label)
+                        .target("project_member", projectId + ":" + userId, label).project(projectId).ip(ip),
+                "新增项目成员", null, Maps.of("userId", userId, "role", role), null);
+        return listMembers(projectId);
+    }
+
+    @Transactional
+    public List<Map<String, Object>> updateProjectMemberRole(AuthUser actor, Map<String, Object> project,
+                                                             String userId, String role, String ip) {
+        String projectId = Json.str(project.get("id"));
+        String existingRole = memberRole(projectId, userId);
+        if (existingRole == null) throw ApiException.notFound("该项目中没有此成员");
+        if (existingRole.equals(role)) throw ApiException.badRequest("角色未发生变化");
+
+        if ("owner".equals(role)) {
+            jdbc.update("UPDATE project_members SET role = 'member' WHERE project_id = ? AND user_id = ?",
+                    projectId, project.get("owner_id"));
+            jdbc.update("UPDATE project_members SET role = ? WHERE project_id = ? AND user_id = ?",
+                    role, projectId, userId);
+            jdbc.update("UPDATE projects SET owner_id = ?, updated_at = ? WHERE id = ?",
+                    userId, Ids.nowIso(), projectId);
+        } else {
+            if (userId.equals(Json.str(project.get("owner_id")))) {
+                throw ApiException.conflict("不能直接降级负责人，请先转让负责人");
+            }
+            jdbc.update("UPDATE project_members SET role = ? WHERE project_id = ? AND user_id = ?",
+                    role, projectId, userId);
+        }
+
+        String key = Json.str(project.get("project_key"));
+        String label = key + " · " + userId + " (" + existingRole + " → " + role + ")";
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, "update", label)
+                        .target("project_member", projectId + ":" + userId, label).project(projectId).ip(ip),
+                "变更项目成员角色",
+                Maps.of("userId", userId, "role", existingRole),
+                Maps.of("userId", userId, "role", role), null);
+        return listMembers(projectId);
+    }
+
+    @Transactional
+    public List<Map<String, Object>> removeProjectMember(AuthUser actor, Map<String, Object> project,
+                                                         String userId, String ip) {
+        String projectId = Json.str(project.get("id"));
+        String existingRole = memberRole(projectId, userId);
+        if (existingRole == null) throw ApiException.notFound("该项目中没有此成员");
+        if (userId.equals(Json.str(project.get("owner_id")))) {
+            throw ApiException.conflict("不能移除项目负责人，请先转让负责人");
+        }
+
+        jdbc.update("DELETE FROM project_members WHERE project_id = ? AND user_id = ?", projectId, userId);
+
+        String key = Json.str(project.get("project_key"));
+        String label = key + " · " + userId;
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, "update", label)
+                        .target("project_member", projectId + ":" + userId, label).project(projectId).ip(ip),
+                "移除项目成员",
+                Maps.of("userId", userId, "role", existingRole), null, null);
+        return listMembers(projectId);
+    }
+
+    // -----------------------------------------------------------------------
+    // Audit log listing (owner only, guarded in the controller)
+    // -----------------------------------------------------------------------
+
+    public Map<String, Object> listAuditLogs(String projectId, String action, int page, int pageSize) {
+        StringBuilder where = new StringBuilder("a.project_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(projectId);
+        if (action != null && !action.isEmpty()) {
+            where.append(" AND a.action = ?");
+            params.add(action);
+        }
+
+        List<Map<String, Object>> countRows = jdbc.queryForList(
+                "SELECT COUNT(*) AS total FROM audit_log a WHERE " + where, params.toArray());
+        long total = 0;
+        if (!countRows.isEmpty() && countRows.get(0).get("total") instanceof Number n) total = n.longValue();
+
+        List<Object> args = new ArrayList<>(params);
+        args.add(pageSize);
+        args.add((page - 1) * pageSize);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT a.*, u.name AS actor_display, u.short_name AS actor_short "
+                        + "FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id "
+                        + "WHERE " + where
+                        + " ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?",
+                args.toArray());
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            m.put("id", row.get("id"));
+            String actorId = row.get("actor_id") == null ? null : String.valueOf(row.get("actor_id"));
+            if (actorId != null && !actorId.isEmpty()) {
+                String actorName = row.get("actor_name") == null ? null : String.valueOf(row.get("actor_name"));
+                Object displayObj = row.get("actor_display");
+                Object shortObj = row.get("actor_short");
+                String display = displayObj == null ? actorName : String.valueOf(displayObj);
+                String shortName;
+                if (shortObj != null) {
+                    shortName = String.valueOf(shortObj);
+                } else {
+                    shortName = actorName == null ? null : slice(actorName, 1);
+                }
+                LinkedHashMap<String, Object> ref = new LinkedHashMap<>();
+                ref.put("id", actorId);
+                ref.put("name", display);
+                ref.put("shortName", shortName);
+                m.put("actor", ref);
+            } else {
+                m.put("actor", null);
+            }
+            m.put("action", row.get("action"));
+            m.put("targetType", row.get("target_type"));
+            m.put("targetId", row.get("target_id"));
+            m.put("targetLabel", row.get("target_label"));
+            m.put("projectId", row.get("project_id"));
+            m.put("ip", row.get("ip"));
+            m.put("detail", row.get("detail"));
+            m.put("createdAt", row.get("created_at"));
+            items.add(m);
+        }
+
+        LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+        out.put("total", total);
+        out.put("items", items);
+        out.put("page", page);
+        out.put("pageSize", pageSize);
+        return out;
+    }
+}

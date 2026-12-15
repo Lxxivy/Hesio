@@ -1,0 +1,39 @@
+server:
+  port: ${PORT:3001}
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+
+spring:
+  application:
+    name: hesio-server
+  datasource:
+    url: ${HESIO_DB_URL:jdbc:mysql://127.0.0.1:3307/hesio?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${HESIO_DB_USER:hesio}
+    password: ${HESIO_DB_PASSWORD:hesio_dev}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+  jackson:
+    default-property-inclusion: always
+  web:
+    resources:
+      add-mappings: false
+  sql:
+    init:
+      mode: never
+
+hesio:
+  session:
+    ttl-days: ${HESIO_SESSION_TTL_DAYS:7}
+    secret: ${HESIO_SESSION_SECRET:}
+    cookie-secure: ${HESIO_COOKIE_SECURE:false}
+  seed:
+    enabled: ${HESIO_SEED:true}
+
+logging:
+  level:
+    root: INFO
+    com.hesio: INFO

@@ -5,8 +5,8 @@
 import { http } from './request'
 import { endpoints } from './endpoints'
 
-export function listProjects(query = {}) {
-  return http.get(endpoints.projects.list(), query)
+export function listProjects(query = {}, options = {}) {
+  return http.get(endpoints.projects.list(), query, options)
 }
 
 export function getProject(projectId) {

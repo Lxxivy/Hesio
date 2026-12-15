@@ -1,0 +1,70 @@
+package com.hesio.common;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** Maps exceptions to the API error envelope { error: { code, message, details? } }. */
+@RestControllerAdvice
+public class ApiExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    private static Map<String, Object> body(String code, String message, Object details) {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("code", code);
+        error.put("message", message);
+        if (details != null) error.put("details", details);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("error", error);
+        return out;
+    }
+
+    @ExceptionHandler(ApiException.class)
+    public ResponseEntity<Map<String, Object>> handleApi(ApiException e) {
+        return ResponseEntity.status(e.getStatus()).body(body(e.getCode(), e.getMessage(), e.getDetails()));
+    }
+
+    @ExceptionHandler({
+            HttpMessageNotReadableException.class,
+            MissingServletRequestParameterException.class,
+            MethodArgumentTypeMismatchException.class
+    })
+    public ResponseEntity<Map<String, Object>> handleBadRequest(Exception e) {
+        return ResponseEntity.status(400).body(body("validation_error", "请求参数不合法", null));
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleIntegrity(DataIntegrityViolationException e) {
+        Throwable cause = e.getMostSpecificCause() != null ? e.getMostSpecificCause() : e;
+        String msg = cause.getMessage() == null ? "" : cause.getMessage();
+        if (msg.contains("item dependency cycle detected")) {
+            return ResponseEntity.status(409).body(body("dependency_cycle", "依赖关系形成环，无法添加", null));
+        }
+        log.warn("data integrity violation: {}", msg);
+        return ResponseEntity.status(409).body(body("conflict", "资源冲突", null));
+    }
+
+    @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class, HttpRequestMethodNotSupportedException.class})
+    public ResponseEntity<Map<String, Object>> handleNotFound(Exception e) {
+        return ResponseEntity.status(404).body(body("not_found", "接口不存在", null));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, Object>> handleOther(Exception e) {
+        log.error("unhandled server error", e);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body("internal_error", "服务器内部错误", null));
+    }
+}

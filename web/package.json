@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Hesio 团队协作平台 · UI 原型（Vue 3 + Vite）",
+  "description": "Hesio 团队协作平台 · Web 前端（Vue 3 + Vite）",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

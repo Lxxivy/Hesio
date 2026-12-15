@@ -1,19 +1,54 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from './Icon.vue'
 import ThemePicker from './ThemePicker.vue'
-import { projects } from '@/mock/data'
+import { listProjects } from '@/api/projects'
+import { useAuth } from '@/composables/useAuth'
 
 const route = useRoute()
 const active = computed(() => route.meta.nav || '')
+const { user } = useAuth()
 
-const navs = [
+const projects = ref([])
+const projectsLoading = ref(false)
+const projectsLoaded = ref(false)
+
+/** 侧栏项目列表：取自当前用户参与的真实项目；接口异常时回退为空列表，不打断当前页面。 */
+async function loadProjects() {
+  if (!user.value) {
+    projects.value = []
+    projectsLoaded.value = true
+    return
+  }
+  if (projectsLoading.value) return
+  projectsLoading.value = true
+  try {
+    const data = await listProjects({}, { silent: true })
+    projects.value = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    projects.value = []
+  } finally {
+    projectsLoading.value = false
+    projectsLoaded.value = true
+  }
+}
+
+onMounted(loadProjects)
+watch(() => user.value?.id, loadProjects)
+
+/** 顶部「项目」入口跟随真实项目列表，无项目时回到工作台。 */
+const projectHome = computed(() => {
+  const first = projects.value[0]
+  return first?.id ? `/project/${first.id}/board` : '/workbench'
+})
+
+const navs = computed(() => [
   { key: 'workbench', label: '工作台', icon: 'grid', to: '/workbench' },
-  { key: 'project', label: '项目', icon: 'folder', to: '/project/hesio/board' },
+  { key: 'project', label: '项目', icon: 'folder', to: projectHome.value },
   { key: 'discussions', label: '讨论', icon: 'chat', to: '/discussions' },
-  { key: 'notifications', label: '通知', icon: 'bell', to: '/search', count: 3 },
-]
+  { key: 'notifications', label: '通知', icon: 'bell', to: '/search' },
+])
 </script>
 
 <template>
@@ -38,31 +73,33 @@ const navs = [
     </nav>
 
     <div class="nav-group">
-      <span class="nav-caption">项目</span>
-      <router-link
-        v-for="p in projects"
-        :key="p.id"
-        :to="`/project/${p.id}/board`"
-        class="proj"
-        :class="{ 'is-active': route.params.projectId === p.id }"
-      >
-        <i class="proj-dot" />
-        <span class="proj-name">{{ p.name }}</span>
-      </router-link>
+      <span class="nav-caption">我的项目</span>
+      <template v-if="projects.length">
+        <router-link
+          v-for="p in projects"
+          :key="p.id"
+          :to="`/project/${p.id}/board`"
+          class="proj"
+          :class="{ 'is-active': route.params.projectId === p.id }"
+        >
+          <i class="proj-dot" />
+          <span class="proj-name">{{ p.name }}</span>
+        </router-link>
+      </template>
+      <span v-else class="proj-empty">{{ projectsLoaded ? '暂无可访问的项目' : '正在加载项目…' }}</span>
     </div>
 
     <div class="side-foot">
       <ThemePicker />
       <router-link to="/index" class="foot-link">
         <Icon name="layers" :size="15" />
-        <span>原型索引</span>
-        <span class="foot-hint num">12</span>
+        <span>设计规范</span>
       </router-link>
       <div class="foot-user">
-        <span class="av">陈</span>
+        <span class="av">{{ user?.shortName || user?.name?.slice(0, 1) || '·' }}</span>
         <div class="fu-txt">
-          <b>陈晓豪</b>
-          <i>项目负责人</i>
+          <b>{{ user?.name || '未登录' }}</b>
+          <i>{{ user?.title || '团队成员' }}</i>
         </div>
         <Icon name="more" :size="15" />
       </div>
@@ -214,6 +251,13 @@ const navs = [
   white-space: nowrap;
 }
 
+.proj-empty {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--txt-3);
+}
+
 .side-foot {
   margin-top: auto;
   padding-bottom: 12px;
@@ -234,11 +278,6 @@ const navs = [
 .foot-link:hover {
   background: var(--bg-card);
   color: var(--txt-2);
-}
-
-.foot-hint {
-  margin-left: auto;
-  font-size: 10.5px;
 }
 
 .foot-user {

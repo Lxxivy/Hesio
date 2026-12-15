@@ -32,12 +32,22 @@ desktop.ini
 .idea/
 .vscode/
 
+# ---- Java / Gradle ----
+server/.gradle/
+server/build/
+*.class
+
 # ---- 本地开发与部署工具（仅本机使用，不入库） ----
 /docs/skills/
 /deploy/
 /tools/
 /.agent-teams/
-# 本地演示数据库（migrate/seed 生成）
+/.legacy/
+/.runtime/
+/.tmp-*
+/chrome-profile/
+
+# 本地演示数据库（旧 Node/SQLite 实现使用，已不再使用）
 /server/data/
 
 # ---- 密钥与凭据（部署私钥请勿入库） ----

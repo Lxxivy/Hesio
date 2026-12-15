@@ -4,7 +4,7 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  // 服务端未开 CORS，本地开发通过 Vite 代理把 /api 转发到 Fastify
+  // 服务端未开 CORS，本地开发通过 Vite 代理把 /api 转发到 Spring Boot（127.0.0.1:3001）
   const apiProxyTarget = env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:3001'
 
   return {

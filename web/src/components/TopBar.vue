@@ -1,9 +1,16 @@
 <script setup>
+import { computed } from 'vue'
 import Icon from './Icon.vue'
+import { useAuth } from '@/composables/useAuth'
 
 defineProps({
   crumb: { type: String, default: '' },
 })
+
+const { user } = useAuth()
+const displayName = computed(() => user.value?.name || '未登录')
+const displayTitle = computed(() => user.value?.title || '团队成员')
+const avatarText = computed(() => user.value?.shortName || displayName.value.slice(0, 1))
 </script>
 
 <template>
@@ -31,10 +38,10 @@ defineProps({
       </button>
       <i class="sep" />
       <div class="me">
-        <span class="me-av">陈</span>
+        <span class="me-av">{{ avatarText }}</span>
         <div class="me-txt">
-          <b>陈晓豪</b>
-          <i>项目负责人</i>
+          <b>{{ displayName }}</b>
+          <i>{{ displayTitle }}</i>
         </div>
         <Icon name="chevronDown" :size="13" />
       </div>

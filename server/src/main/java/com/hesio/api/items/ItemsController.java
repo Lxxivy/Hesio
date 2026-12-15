@@ -1,0 +1,694 @@
+package com.hesio.api.items;
+
+import com.hesio.api.notifications.NotificationsService;
+import com.hesio.common.ApiException;
+import com.hesio.common.AuthContext;
+import com.hesio.common.AuthUser;
+import com.hesio.common.Json;
+import com.hesio.common.Web;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * Items HTTP API — port of modules/items/routes.ts (all under /api).
+ */
+@RestController
+@RequestMapping("/api")
+public class ItemsController {
+
+    private static final List<String> READ_ROLES = List.of("owner", "member", "viewer");
+    private static final List<String> WRITE_ROLES = List.of("owner", "member");
+    private static final List<String> ITEM_STATUSES = List.of("draft", "todo", "doing", "review", "done");
+    private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
+    private static final List<String> DELIVERABLE_STATUSES = List.of("draft", "submitted", "accepted", "rejected");
+    private static final Pattern DATE = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+
+    private final ItemsService items;
+    private final NotificationsService notifications;
+
+    public ItemsController(ItemsService items, NotificationsService notifications) {
+        this.items = items;
+        this.notifications = notifications;
+    }
+
+    // -----------------------------------------------------------------------
+    // Hand-written zod-equivalent validation
+    // -----------------------------------------------------------------------
+
+    private static final class V {
+        final List<Map<String, Object>> issues = new ArrayList<>();
+
+        void add(String path, String message) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            m.put("path", path);
+            m.put("message", message);
+            issues.add(m);
+        }
+
+        void fail() {
+            if (!issues.isEmpty()) throw ApiException.validation(issues);
+        }
+    }
+
+    private static String jsType(Object v) {
+        if (v == null) return "null";
+        if (v instanceof String) return "string";
+        if (v instanceof Boolean) return "boolean";
+        if (v instanceof Number) return "number";
+        if (v instanceof List<?>) return "array";
+        if (v instanceof Map<?, ?>) return "object";
+        return "object";
+    }
+
+    private static boolean isJsSpace(char c) {
+        return c <= 0x20 || c == 0xA0 || c == 0xFEFF || c == 0x1680
+                || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029
+                || c == 0x202F || c == 0x205F || c == 0x3000;
+    }
+
+    private static String trimJs(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isJsSpace(s.charAt(start))) start++;
+        while (end > start && isJsSpace(s.charAt(end - 1))) end--;
+        return s.substring(start, end);
+    }
+
+    private static String typeMsg(String expected, boolean has) {
+        return "Invalid input: expected " + expected + ", received " + (has ? "null" : "undefined");
+    }
+
+    /** Parse a string field (zod string / trim / optional / nullable / nullish). */
+    private static String str(V v, String path, Map<String, Object> o, String key,
+                              boolean required, boolean nullable, boolean trim) {
+        boolean has = o.containsKey(key);
+        Object raw = o.get(key);
+        if (raw == null) {
+            if (has) {
+                if (!nullable) v.add(path, typeMsg("string", true));
+            } else if (required) {
+                v.add(path, typeMsg("string", false));
+            }
+            return null;
+        }
+        if (!(raw instanceof String s)) {
+            v.add(path, "Invalid input: expected string, received " + jsType(raw));
+            return null;
+        }
+        return trim ? trimJs(s) : s;
+    }
+
+    private static void checkLen(V v, String path, String s, int min, String minMsg, int max) {
+        if (s == null) return;
+        if (s.length() < min) {
+            v.add(path, minMsg != null ? minMsg
+                    : "Too small: expected string to have >=" + min + " characters");
+        }
+        if (max > 0 && s.length() > max) {
+            v.add(path, "Too big: expected string to have <=" + max + " characters");
+        }
+    }
+
+    private static String invalidOption(List<String> allowed) {
+        StringBuilder sb = new StringBuilder("Invalid option: expected one of ");
+        for (int i = 0; i < allowed.size(); i++) {
+            if (i > 0) sb.append("|");
+            sb.append('"').append(allowed.get(i)).append('"');
+        }
+        return sb.toString();
+    }
+
+    private static String enumVal(V v, String path, Map<String, Object> o, String key,
+                                  boolean required, boolean nullable, List<String> allowed) {
+        String s = str(v, path, o, key, required, nullable, false);
+        if (s != null && !allowed.contains(s)) {
+            v.add(path, invalidOption(allowed));
+            return null;
+        }
+        return s;
+    }
+
+    private static Boolean boolVal(V v, String path, Map<String, Object> o, String key,
+                                   boolean required, boolean nullable) {
+        boolean has = o.containsKey(key);
+        Object raw = o.get(key);
+        if (raw == null) {
+            if (has) {
+                if (!nullable) v.add(path, typeMsg("boolean", true));
+            } else if (required) {
+                v.add(path, typeMsg("boolean", false));
+            }
+            return null;
+        }
+        if (!(raw instanceof Boolean b)) {
+            v.add(path, "Invalid input: expected boolean, received " + jsType(raw));
+            return null;
+        }
+        return b;
+    }
+
+    private static List<?> arrVal(V v, String path, Map<String, Object> o, String key,
+                                  boolean required, boolean nullable) {
+        boolean has = o.containsKey(key);
+        Object raw = o.get(key);
+        if (raw == null) {
+            if (has) {
+                if (!nullable) v.add(path, typeMsg("array", true));
+            } else if (required) {
+                v.add(path, typeMsg("array", false));
+            }
+            return null;
+        }
+        if (!(raw instanceof List<?> l)) {
+            v.add(path, "Invalid input: expected array, received " + jsType(raw));
+            return null;
+        }
+        return l;
+    }
+
+    private static List<Object> tagList(V v, Map<String, Object> raw) {
+        List<?> arr = arrVal(v, "tags", raw, "tags", false, false);
+        if (arr == null) return new ArrayList<>();
+        if (arr.size() > 20) v.add("tags", "Too big: expected array to have <=20 items");
+        List<Object> out = new ArrayList<>();
+        for (int i = 0; i < arr.size(); i++) {
+            Object item = arr.get(i);
+            String p = "tags." + i;
+            if (!(item instanceof String s)) {
+                v.add(p, "Invalid input: expected string, received " + jsType(item));
+                continue;
+            }
+            String t = trimJs(s);
+            if (t.length() < 1) v.add(p, "Too small: expected string to have >=1 characters");
+            if (t.length() > 50) v.add(p, "Too big: expected string to have <=50 characters");
+            out.add(t);
+        }
+        return out;
+    }
+
+    private static List<Object> dependsOnList(V v, Map<String, Object> raw) {
+        List<?> arr = arrVal(v, "dependsOn", raw, "dependsOn", false, false);
+        if (arr == null) return new ArrayList<>();
+        if (arr.size() > 50) v.add("dependsOn", "Too big: expected array to have <=50 items");
+        List<Object> out = new ArrayList<>();
+        for (int i = 0; i < arr.size(); i++) {
+            Object item = arr.get(i);
+            String p = "dependsOn." + i;
+            if (!(item instanceof String s)) {
+                v.add(p, "Invalid input: expected string, received " + jsType(item));
+                continue;
+            }
+            if (s.length() < 1) v.add(p, "Too small: expected string to have >=1 characters");
+            out.add(s);
+        }
+        return out;
+    }
+
+    private static List<Object> parseAcceptance(V v, Map<String, Object> raw) {
+        List<?> arr = arrVal(v, "acceptance", raw, "acceptance", true, false);
+        if (arr == null) return new ArrayList<>();
+        if (arr.size() < 1) v.add("acceptance", "至少需要一条验收条件");
+        if (arr.size() > 50) v.add("acceptance", "Too big: expected array to have <=50 items");
+        List<Object> out = new ArrayList<>();
+        for (int i = 0; i < arr.size(); i++) {
+            Object item = arr.get(i);
+            String p = "acceptance." + i;
+            if (!(item instanceof Map<?, ?> mRaw)) {
+                v.add(p, "Invalid input: expected object, received " + jsType(item));
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> m = (Map<String, Object>) mRaw;
+            String text = str(v, p + ".text", m, "text", true, false, true);
+            if (text != null) checkLen(v, p + ".text", text, 1, null, 500);
+            Boolean done = boolVal(v, p + ".done", m, "done", false, false);
+            LinkedHashMap<String, Object> e = new LinkedHashMap<>();
+            e.put("text", text);
+            e.put("done", done != null ? done : false);
+            out.add(e);
+        }
+        return out;
+    }
+
+    // query string helpers (Fastify gives strings, zod coerces only the numeric fields)
+
+    private static String queryStr(V v, String key, String raw, int min, Integer max) {
+        if (raw == null) return null;
+        if (raw.length() < min) {
+            v.add(key, "Too small: expected string to have >=" + min + " characters");
+            return null;
+        }
+        if (max != null && raw.length() > max) {
+            v.add(key, "Too big: expected string to have <=" + max + " characters");
+            return null;
+        }
+        return raw;
+    }
+
+    private static String queryEnum(V v, String key, String raw, List<String> allowed) {
+        if (raw == null) return null;
+        if (!allowed.contains(raw)) {
+            v.add(key, invalidOption(allowed));
+            return null;
+        }
+        return raw;
+    }
+
+    private static Integer queryNum(V v, String key, String raw, int def, int min, Integer max) {
+        if (raw == null) return def;
+        String t = raw.strip();
+        double d;
+        if (t.isEmpty()) {
+            d = 0;
+        } else {
+            try {
+                d = Double.parseDouble(t);
+            } catch (Exception e) {
+                v.add(key, "Invalid input: expected number, received NaN");
+                return null;
+            }
+        }
+        if (Double.isNaN(d)) {
+            v.add(key, "Invalid input: expected number, received NaN");
+            return null;
+        }
+        if (Double.isInfinite(d)) {
+            v.add(key, "Invalid input: expected number, received Infinity");
+            return null;
+        }
+        if (d != Math.floor(d)) {
+            v.add(key, "Invalid input: expected int, received number");
+            return null;
+        }
+        if (d < min) {
+            v.add(key, "Too small: expected number to be >=" + min);
+            return null;
+        }
+        if (max != null && d > max) {
+            v.add(key, "Too big: expected number to be <=" + max);
+            return null;
+        }
+        return (int) d;
+    }
+
+    // -----------------------------------------------------------------------
+    // Request-body parsers
+    // -----------------------------------------------------------------------
+
+    private static Map<String, Object> parseCreateItemBody(Map<String, Object> raw, boolean scoped) {
+        V v = new V();
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (!scoped) {
+            String pid = str(v, "projectId", raw, "projectId", false, false, false);
+            if (pid != null) checkLen(v, "projectId", pid, 1, "必须指定项目", 0);
+            String p = str(v, "project", raw, "project", false, false, false);
+            if (p != null) checkLen(v, "project", p, 1, null, 0);
+            out.put("projectId", pid);
+            out.put("project", p);
+        }
+
+        String title = str(v, "title", raw, "title", true, false, true);
+        if (title != null) checkLen(v, "title", title, 1, "标题不能为空", 200);
+        out.put("title", title);
+
+        String type = enumVal(v, "type", raw, "type", false, false, ITEM_TYPES);
+        out.put("type", type != null ? type : "task");
+        String status = enumVal(v, "status", raw, "status", false, false, ITEM_STATUSES);
+        out.put("status", status != null ? status : "todo");
+
+        String description = str(v, "description", raw, "description", false, true, false);
+        checkLen(v, "description", description, 0, null, 20000);
+        out.put("description", description);
+
+        String stageId = str(v, "stageId", raw, "stageId", !scoped, scoped, false);
+        if (stageId != null) checkLen(v, "stageId", stageId, 1, scoped ? null : "必须指定阶段", 0);
+        out.put("stageId", stageId);
+
+        String ownerId = str(v, "ownerId", raw, "ownerId", !scoped, scoped, false);
+        if (ownerId != null) checkLen(v, "ownerId", ownerId, 1, scoped ? null : "必须指定负责人", 0);
+        out.put("ownerId", ownerId);
+
+        String reviewerId = str(v, "reviewerId", raw, "reviewerId", false, true, false);
+        if (reviewerId != null) checkLen(v, "reviewerId", reviewerId, 1, null, 0);
+        out.put("reviewerId", reviewerId);
+
+        String dueDate = str(v, "dueDate", raw, "dueDate", false, true, false);
+        if (dueDate != null && !DATE.matcher(dueDate).matches()) v.add("dueDate", "日期格式应为 YYYY-MM-DD");
+        out.put("dueDate", dueDate);
+
+        Boolean blocked = boolVal(v, "blocked", raw, "blocked", false, false);
+        out.put("blocked", blocked != null ? blocked : false);
+
+        String blockReason = str(v, "blockReason", raw, "blockReason", false, true, false);
+        checkLen(v, "blockReason", blockReason, 0, null, 2000);
+        out.put("blockReason", blockReason);
+
+        out.put("dependsOn", dependsOnList(v, raw));
+        out.put("acceptance", parseAcceptance(v, raw));
+        out.put("tags", tagList(v, raw));
+
+        v.fail();
+        return out;
+    }
+
+    private static Map<String, Object> parseUpdateItemBody(Map<String, Object> raw) {
+        V v = new V();
+        Map<String, Object> out = new LinkedHashMap<>();
+
+        if (raw.containsKey("title")) {
+            String title = str(v, "title", raw, "title", false, false, true);
+            checkLen(v, "title", title, 1, null, 200);
+            out.put("title", title);
+        }
+        if (raw.containsKey("type")) {
+            String type = enumVal(v, "type", raw, "type", false, false, ITEM_TYPES);
+            out.put("type", type);
+        }
+        if (raw.containsKey("status")) {
+            String status = enumVal(v, "status", raw, "status", false, false, ITEM_STATUSES);
+            out.put("status", status);
+        }
+        if (raw.containsKey("description")) {
+            String desc = str(v, "description", raw, "description", false, true, false);
+            checkLen(v, "description", desc, 0, null, 20000);
+            out.put("description", desc);
+        }
+        if (raw.containsKey("stageId")) {
+            String sid = str(v, "stageId", raw, "stageId", false, true, false);
+            checkLen(v, "stageId", sid, 1, null, 0);
+            out.put("stageId", sid);
+        }
+        if (raw.containsKey("ownerId")) {
+            String oid = str(v, "ownerId", raw, "ownerId", false, false, false);
+            checkLen(v, "ownerId", oid, 1, null, 0);
+            out.put("ownerId", oid);
+        }
+        if (raw.containsKey("reviewerId")) {
+            String rid = str(v, "reviewerId", raw, "reviewerId", false, true, false);
+            checkLen(v, "reviewerId", rid, 1, null, 0);
+            out.put("reviewerId", rid);
+        }
+        if (raw.containsKey("dueDate")) {
+            String dd = str(v, "dueDate", raw, "dueDate", false, true, false);
+            if (dd != null && !DATE.matcher(dd).matches()) v.add("dueDate", "日期格式应为 YYYY-MM-DD");
+            out.put("dueDate", dd);
+        }
+        if (raw.containsKey("tags")) {
+            out.put("tags", tagList(v, raw));
+        }
+        if (raw.containsKey("reason")) {
+            String reason = str(v, "reason", raw, "reason", false, false, true);
+            checkLen(v, "reason", reason, 0, null, 2000);
+            out.put("reason", reason);
+        }
+
+        v.fail();
+        return out;
+    }
+
+    /** Parses {dependsOn?, dependsOnItemId?}; returns the effective dependency id. */
+    private static String parseDependencyBody(V v, Map<String, Object> raw) {
+        String a = str(v, "dependsOn", raw, "dependsOn", false, false, false);
+        if (a != null) checkLen(v, "dependsOn", a, 1, null, 0);
+        String b = str(v, "dependsOnItemId", raw, "dependsOnItemId", false, false, false);
+        if (b != null) checkLen(v, "dependsOnItemId", b, 1, null, 0);
+        String eff = a != null ? a : b;
+        if (eff == null) v.add("dependsOn", "必须指定依赖事项");
+        return eff;
+    }
+
+    private static Map<String, Object> emptyIfNull(Map<String, Object> body) {
+        return body == null ? new LinkedHashMap<>() : body;
+    }
+
+    // -----------------------------------------------------------------------
+    // Endpoints
+    // -----------------------------------------------------------------------
+
+    @GetMapping("/items")
+    public Object listItems(
+            @RequestParam(required = false) String project,
+            @RequestParam(required = false) String projectId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String type,
+            @RequestParam(required = false) String owner,
+            @RequestParam(required = false) String ownerId,
+            @RequestParam(required = false) String stage,
+            @RequestParam(required = false) String stageId,
+            @RequestParam(required = false) String blocked,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String page,
+            @RequestParam(required = false) String pageSize) {
+        AuthUser actor = AuthContext.require();
+        V v = new V();
+
+        String projectV = queryStr(v, "project", project, 1, null);
+        String projectIdV = queryStr(v, "projectId", projectId, 1, null);
+        String statusV = queryEnum(v, "status", status, ITEM_STATUSES);
+        String typeV = queryEnum(v, "type", type, ITEM_TYPES);
+        String ownerV = queryStr(v, "owner", owner, 1, null);
+        String ownerIdV = queryStr(v, "ownerId", ownerId, 1, null);
+        String stageV = queryStr(v, "stage", stage, 1, null);
+        String stageIdV = queryStr(v, "stageId", stageId, 1, null);
+
+        Boolean blockedV = null;
+        if (blocked != null) {
+            if ("true".equals(blocked) || "1".equals(blocked)) blockedV = true;
+            else if ("false".equals(blocked) || "0".equals(blocked)) blockedV = false;
+            else v.add("blocked", "Invalid input");
+        }
+
+        String qV = q == null ? null : trimJs(q);
+        if (qV != null) queryStr(v, "q", qV, 1, 200);
+        Integer pageV = queryNum(v, "page", page, 1, 1, null);
+        Integer pageSizeV = queryNum(v, "pageSize", pageSize, 50, 1, 200);
+        v.fail();
+
+        String effectiveProjectId = projectIdV != null ? projectIdV : projectV;
+        LinkedHashMap<String, Object> filters = new LinkedHashMap<>();
+        filters.put("projectId", effectiveProjectId);
+        filters.put("status", statusV);
+        filters.put("type", typeV);
+        filters.put("ownerId", ownerIdV != null ? ownerIdV : ownerV);
+        filters.put("stageId", stageIdV != null ? stageIdV : stageV);
+        filters.put("blocked", blockedV);
+        filters.put("q", qV);
+        filters.put("page", pageV);
+        filters.put("pageSize", pageSizeV);
+
+        if (effectiveProjectId != null) {
+            String role = items.getProjectRole(effectiveProjectId, actor.id);
+            if (role == null) throw ApiException.forbidden("你不是该项目成员，无权访问");
+        }
+        return items.listItemsForUser(actor.id, filters);
+    }
+
+    @GetMapping("/items/{itemId}")
+    public Object getItem(@PathVariable String itemId) {
+        AuthUser actor = AuthContext.require();
+        items.requireItemAccess(itemId, actor.id, READ_ROLES);
+        return items.getItemDto(itemId);
+    }
+
+    @PostMapping("/items")
+    public ResponseEntity<Object> createItem(@RequestBody(required = false) Map<String, Object> rawBody,
+                                             HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> body = parseCreateItemBody(emptyIfNull(rawBody), false);
+
+        String projectId = Json.str(body.get("projectId"));
+        if (projectId == null || projectId.isEmpty()) projectId = Json.str(body.get("project"));
+        if (projectId == null || projectId.isEmpty()) throw ApiException.badRequest("必须指定项目");
+
+        String role = items.getProjectRole(projectId, actor.id);
+        if (role == null) throw ApiException.forbidden("你不是该项目成员，无权创建");
+        if ("viewer".equals(role)) throw ApiException.forbidden("查看者无权创建事项");
+
+        Map<String, Object> project = items.getProjectLike(projectId);
+        if (project == null) throw ApiException.notFound("项目不存在");
+
+        LinkedHashMap<String, Object> input = new LinkedHashMap<>();
+        input.put("title", body.get("title"));
+        input.put("type", body.get("type"));
+        input.put("status", body.get("status"));
+        input.put("description", body.get("description"));
+        input.put("stageId", body.get("stageId"));
+        input.put("ownerId", body.get("ownerId"));
+        input.put("reviewerId", body.get("reviewerId"));
+        input.put("dueDate", body.get("dueDate"));
+        input.put("tags", body.get("tags"));
+        input.put("dependsOn", body.get("dependsOn"));
+        input.put("acceptance", body.get("acceptance"));
+        input.put("blocked", body.get("blocked"));
+        input.put("blockReason", body.get("blockReason"));
+
+        Map<String, Object> item = items.createItem(actor, project, input, Web.ip(request));
+        notifications.notifyItemAssigned(actor, item, null);
+        return ResponseEntity.status(201).body(item);
+    }
+
+    @PatchMapping("/items/{itemId}")
+    public Object updateItem(@PathVariable String itemId,
+                             @RequestBody(required = false) Map<String, Object> rawBody,
+                             HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> body = parseUpdateItemBody(emptyIfNull(rawBody));
+
+        String previousStatus = Json.str(row.get("status"));
+        String previousOwnerId = Json.str(row.get("owner_id"));
+
+        Map<String, Object> updated = items.updateItem(actor, row, body, Web.ip(request));
+
+        Object newOwner = body.get("ownerId");
+        if (newOwner instanceof String no && !no.isEmpty() && !no.equals(previousOwnerId)) {
+            notifications.notifyItemAssigned(actor, updated, previousOwnerId);
+        }
+        Object newStatus = body.get("status");
+        if (newStatus instanceof String ns && !ns.isEmpty() && !ns.equals(previousStatus)) {
+            notifications.notifyReviewResult(actor, updated, previousStatus, ns, Json.str(body.get("reason")));
+        }
+        return updated;
+    }
+
+    @PostMapping("/items/{itemId}/block")
+    public Object blockItem(@PathVariable String itemId,
+                            @RequestBody(required = false) Map<String, Object> rawBody,
+                            HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> raw = emptyIfNull(rawBody);
+
+        V v = new V();
+        String reason = str(v, "reason", raw, "reason", true, false, true);
+        if (reason != null) checkLen(v, "reason", reason, 1, "必须填写阻塞原因", 2000);
+        String waitingOn = str(v, "waitingOn", raw, "waitingOn", false, true, true);
+        if (waitingOn != null) checkLen(v, "waitingOn", waitingOn, 0, null, 200);
+        v.fail();
+
+        return items.blockItem(actor, row, reason, waitingOn, Web.ip(request));
+    }
+
+    @DeleteMapping("/items/{itemId}/block")
+    public Object unblockItem(@PathVariable String itemId, HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> dto = items.unblockItem(actor, row, Web.ip(request));
+        if (dto == null) throw ApiException.conflict("事项当前未被阻塞");
+        return dto;
+    }
+
+    @PatchMapping("/items/{itemId}/acceptance")
+    public Object updateAcceptance(@PathVariable String itemId,
+                                   @RequestBody(required = false) Map<String, Object> rawBody,
+                                   HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> raw = emptyIfNull(rawBody);
+
+        V v = new V();
+        String acceptanceId = str(v, "acceptanceId", raw, "acceptanceId", false, false, false);
+        if (acceptanceId != null) checkLen(v, "acceptanceId", acceptanceId, 1, null, 0);
+        String id = str(v, "id", raw, "id", false, false, false);
+        if (id != null) checkLen(v, "id", id, 1, null, 0);
+        Boolean done = boolVal(v, "done", raw, "done", true, false);
+        String effectiveId = acceptanceId != null ? acceptanceId : id;
+        if (effectiveId == null) v.add("acceptanceId", "必须指定验收条件");
+        v.fail();
+
+        return items.updateAcceptance(actor, row, effectiveId, Boolean.TRUE.equals(done), Web.ip(request));
+    }
+
+    @PostMapping("/items/{itemId}/deliverables")
+    public ResponseEntity<Object> appendDeliverable(@PathVariable String itemId,
+                                                    @RequestBody(required = false) Map<String, Object> rawBody,
+                                                    HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> raw = emptyIfNull(rawBody);
+
+        V v = new V();
+        String name = str(v, "name", raw, "name", true, false, true);
+        if (name != null) checkLen(v, "name", name, 1, "成果名称不能为空", 200);
+        String version = str(v, "version", raw, "version", false, true, true);
+        if (version != null) checkLen(v, "version", version, 1, null, 50);
+        String size = str(v, "size", raw, "size", false, true, true);
+        if (size != null) checkLen(v, "size", size, 0, null, 50);
+        String notes = str(v, "notes", raw, "notes", false, true, false);
+        checkLen(v, "notes", notes, 0, null, 2000);
+        String status = enumVal(v, "status", raw, "status", false, false, DELIVERABLE_STATUSES);
+        v.fail();
+
+        LinkedHashMap<String, Object> input = new LinkedHashMap<>();
+        input.put("name", name);
+        input.put("version", version);
+        input.put("size", size);
+        input.put("notes", notes);
+        input.put("status", status);
+
+        Map<String, Object> dto = items.appendDeliverable(actor, row, input, Web.ip(request));
+        return ResponseEntity.status(201).body(dto);
+    }
+
+    @GetMapping("/items/{itemId}/downstream")
+    public Object listDownstream(@PathVariable String itemId) {
+        AuthUser actor = AuthContext.require();
+        items.requireItemAccess(itemId, actor.id, READ_ROLES);
+        LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+        out.put("items", items.listDownstream(itemId));
+        return out;
+    }
+
+    @PostMapping("/items/{itemId}/dependencies")
+    public ResponseEntity<Object> addDependency(@PathVariable String itemId,
+                                                @RequestBody(required = false) Map<String, Object> rawBody,
+                                                HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        V v = new V();
+        String dependsOnItemId = parseDependencyBody(v, emptyIfNull(rawBody));
+        v.fail();
+        Map<String, Object> item = items.addDependency(actor, row, dependsOnItemId, Web.ip(request));
+        return ResponseEntity.status(201).body(item);
+    }
+
+    @DeleteMapping("/items/{itemId}/dependencies")
+    public Object removeDependencyFromBody(@PathVariable String itemId,
+                                           @RequestBody(required = false) Map<String, Object> rawBody,
+                                           HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        V v = new V();
+        String dependsOnItemId = parseDependencyBody(v, emptyIfNull(rawBody));
+        v.fail();
+        items.removeDependency(actor, row, dependsOnItemId, Web.ip(request));
+        items.requireItem(itemId);
+        return items.getItemDto(itemId);
+    }
+
+    @DeleteMapping("/items/{itemId}/dependencies/{dependsOnItemId}")
+    public Object removeDependency(@PathVariable String itemId,
+                                   @PathVariable String dependsOnItemId,
+                                   HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        items.removeDependency(actor, row, dependsOnItemId, Web.ip(request));
+        items.requireItem(itemId);
+        return items.getItemDto(itemId);
+    }
+}

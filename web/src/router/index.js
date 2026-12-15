@@ -9,7 +9,7 @@ const routes = [
     path: '/index',
     name: 'index',
     component: () => import('@/views/ProtoIndexView.vue'),
-    meta: { title: '原型索引', bare: true },
+    meta: { title: '设计规范', bare: true },
   },
   {
     path: '/login',
@@ -90,7 +90,7 @@ const router = createRouter({
  * 全局前置守卫（登录态 + 回跳）。
  * - 未登录访问除 /login、/index 之外的页面：跳 #/login?redirect=<原 hash 路由>
  * - 已登录访问 /login：回跳 redirect 或 #/workbench
- * - /index 是原型索引导航页，始终可访问
+ * - /index 是设计规范 / 页面索引导航页，始终可访问
  */
 router.beforeEach(async (to) => {
   const auth = useAuth()

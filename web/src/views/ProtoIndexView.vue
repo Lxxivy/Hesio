@@ -7,7 +7,7 @@ import { useAuth } from '@/composables/useAuth'
 
 const { user, ensureLoaded } = useAuth()
 
-/** 第一个可访问项目与其首个事项：用于把原型入口指向真实的项目/事项页面。 */
+/** 第一个可访问项目与其首个事项：用于把页面索引入口指向真实的项目/事项页面。 */
 const sampleProjectId = ref('')
 const sampleItemId = ref('')
 const sampleError = ref('')
@@ -17,7 +17,7 @@ const projectPath = (view) =>
   sampleProjectId.value ? `/project/${sampleProjectId.value}/${view}` : '/workbench'
 
 const screens = computed(() => [
-  { no: '00', title: '应用总览', desc: '本页。12 屏的真实入口索引，项目/事项入口会自动定位到你的数据。', to: '/index', tag: '索引' },
+  { no: '00', title: '应用总览', desc: '本页。平台核心页面索引，项目/事项入口会自动定位到你的数据。', to: '/index', tag: '索引' },
   { no: '01', title: '登录 / 会话', desc: '品牌区 + 登录卡；账号密码登录，成功后回跳原目标页。', to: '/login', tag: '账户' },
   { no: '02', title: '个人工作台', desc: '待我推进、待我确认 / 验收、我被阻塞；项目动态与里程碑。', to: '/workbench', tag: '工作台' },
   { no: '03', title: '项目视图 · 看板', desc: '按阶段分列，卡片带负责人、截止、验收进度与阻塞标记。', to: projectPath('board'), tag: '多视图' },
@@ -61,12 +61,12 @@ onMounted(async () => {
     <header class="idx-head">
       <div class="brand">
         <span class="brand-mark">He</span>
-        <span>Hesio · UI 原型</span>
+        <span>Hesio · 设计规范</span>
       </div>
       <div class="meta">
         <span>Vue 3 + Vite</span>
         <i class="sep" />
-        <span>12 屏 · 真实接口</span>
+        <span>12 个页面</span>
         <i class="sep" />
         <span>5 套主题可选</span>
       </div>
@@ -76,7 +76,7 @@ onMounted(async () => {
       <h1>让沟通<br />直接落成工作</h1>
       <p class="lede">
         Hesio 以「工作事项」为唯一单元，把讨论、资料、决策、依赖、交付与贡献收敛到同一条主线。
-        12 屏已全部接入真实接口（可切换 mock 模式），这里是从零开始体验的入口。
+        本页汇总平台的核心页面、交互说明与外观主题，便于快速了解产品全貌。
       </p>
       <p v-if="!user" class="lede lede--hint">
         项目与事项入口需先登录；登录后会按你的账号自动定位到第一个可访问项目。
@@ -85,7 +85,7 @@ onMounted(async () => {
       <p v-else-if="locating" class="lede lede--hint">正在定位你的项目…</p>
       <div class="cta">
         <router-link to="/login" class="btn btn--primary btn--lg">
-          从登录开始
+          登录进入工作台
           <Icon name="arrowRight" :size="15" />
         </router-link>
         <router-link to="/workbench" class="btn btn--lg">直接看工作台</router-link>
@@ -132,8 +132,8 @@ onMounted(async () => {
     </section>
 
     <footer class="idx-foot">
-      <span>Hesio 团队协作平台 · 软件原型</span>
-      <span class="muted-3">需求依据：《Hesio 需求规格说明书 v0.7》· SDS v1.0 · 演示数据均为虚构</span>
+      <span>Hesio 团队协作平台</span>
+      <span class="muted-3">设计规范 · 页面索引 · 主题预览</span>
     </footer>
   </div>
 </template>

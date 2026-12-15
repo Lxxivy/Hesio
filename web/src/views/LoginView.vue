@@ -6,8 +6,8 @@ import { useAuth } from '@/composables/useAuth'
 
 const route = useRoute()
 const { login } = useAuth()
-const username = ref('chen')
-const pwd = ref('demo1234')
+const username = ref('')
+const pwd = ref('')
 const showPwd = ref(false)
 const loading = ref(false)
 const formError = ref('')
@@ -72,7 +72,7 @@ async function submit() {
       <footer class="bs-foot">
         <span>© 2026 Hesio</span>
         <i class="sep" />
-        <span>需求规格说明书 v0.5 演示原型</span>
+        <span>Hesio 团队协作平台</span>
       </footer>
     </section>
 
@@ -135,16 +135,11 @@ async function submit() {
           <span>还没有协作空间？</span>
           <a href="#">创建一个</a>
         </div>
-
-        <p class="demo-hint">
-          演示账号：<b class="num">chen</b> / <b class="num">demo1234</b>
-          （其他成员 li、zhou、lin、wang、zhao 同密码）
-        </p>
       </div>
 
       <footer class="form-foot">
-        <span>© 2026 Hesio · 演示数据</span>
-        <router-link to="/index" class="back">返回原型索引</router-link>
+        <span>© 2026 Hesio</span>
+        <router-link to="/index" class="back">设计规范</router-link>
       </footer>
     </section>
   </div>
@@ -455,18 +450,6 @@ async function submit() {
 
 .invite a:hover {
   text-decoration: underline;
-}
-
-.demo-hint {
-  margin-top: 18px;
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: var(--txt-3);
-}
-
-.demo-hint b {
-  font-weight: 500;
-  color: var(--txt-2);
 }
 
 .form-foot {
