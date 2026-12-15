@@ -44,6 +44,7 @@ public class DatabaseInitializer {
     @PostConstruct
     public void init() throws Exception {
         runSchema();
+        migrateAgentDelegationChecks();
         createTriggers();
         if (seedEnabled) seedIfEmpty();
     }
@@ -66,6 +67,56 @@ public class DatabaseInitializer {
             count++;
         }
         log.info("schema ready ({} statements)", count);
+    }
+
+    /**
+     * 已有库的 agent_delegations 建表较早，CHECK 约束里还没有 'completed'（委派完成态）。
+     * schema.sql 的 CREATE TABLE IF NOT EXISTS 不会改动旧表，这里检测旧 CHECK 并重建为带 completed 的具名约束；
+     * 新库（schema.sql 已包含 completed）与已迁移库都会直接跳过，可重复执行。
+     * <p>注意 MySQL 8.0 的 information_schema.CHECK_CONSTRAINTS.CHECK_CLAUSE 会把单引号存成 {@code \'}，
+     * 旧实现直接查找 {@code 'completed'} 永远匹配不到，重启后会重复 ADD 同名约束导致启动失败；
+     * 这里先去反斜杠归一化，再按「是否包含 completed」决定保留或删除（旧匿名约束一并清掉，避免重复约束）。</p>
+     */
+    private void migrateAgentDelegationChecks() {
+        List<Map<String, Object>> checks = jdbc.queryForList(
+                "SELECT tc.CONSTRAINT_NAME AS name, cc.CHECK_CLAUSE AS clause"
+                        + " FROM information_schema.TABLE_CONSTRAINTS tc"
+                        + " JOIN information_schema.CHECK_CONSTRAINTS cc"
+                        + "   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                        + " WHERE tc.TABLE_SCHEMA = DATABASE() AND tc.TABLE_NAME = 'agent_delegations'"
+                        + "   AND tc.CONSTRAINT_TYPE = 'CHECK'");
+        boolean actionOk = false;
+        boolean statusOk = false;
+        List<String> toDrop = new java.util.ArrayList<>();
+        for (Map<String, Object> chk : checks) {
+            String clause = String.valueOf(chk.get("clause"));
+            String name = String.valueOf(chk.get("name"));
+            String normalized = clause.replace("\\", "");
+            boolean isAction = normalized.contains("`action`") || normalized.contains(" action ");
+            boolean isStatus = normalized.contains("`status`") || normalized.contains(" status ");
+            if (!isAction && !isStatus) continue;
+            if (normalized.contains("'completed'")) {
+                if (isAction) actionOk = true;
+                if (isStatus) statusOk = true;
+            } else {
+                // 旧约束缺少 completed：先收集，循环结束后统一删除（边遍历边改 information_schema 结果更脆弱）
+                toDrop.add(name);
+            }
+        }
+        for (String name : toDrop) {
+            jdbc.execute("ALTER TABLE agent_delegations DROP CHECK `" + name.replace("`", "``") + "`");
+        }
+        if (!actionOk) {
+            jdbc.execute("ALTER TABLE agent_delegations ADD CONSTRAINT chk_agent_deleg_action"
+                    + " CHECK (action IN ('delegated', 'accepted', 'completed', 'returned'))");
+        }
+        if (!statusOk) {
+            jdbc.execute("ALTER TABLE agent_delegations ADD CONSTRAINT chk_agent_deleg_status"
+                    + " CHECK (status IN ('pending', 'accepted', 'completed', 'returned', 'cancelled'))");
+        }
+        if (!actionOk || !statusOk || !toDrop.isEmpty()) {
+            log.info("migrated agent_delegations CHECK constraints (action ok={}, status ok={}, dropped={})", actionOk, statusOk, toDrop);
+        }
     }
 
     private void createTriggers() {

@@ -262,8 +262,8 @@ CREATE TABLE IF NOT EXISTS agent_delegations (
   item_id      VARCHAR(64),
   from_user_id VARCHAR(64),
   to_agent_id  VARCHAR(64),
-  action       VARCHAR(16) NOT NULL DEFAULT 'delegated' CHECK (action IN ('delegated', 'accepted', 'returned')),
-  status       VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'returned', 'cancelled')),
+  action       VARCHAR(16) NOT NULL DEFAULT 'delegated' CHECK (action IN ('delegated', 'accepted', 'completed', 'returned')),
+  status       VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'completed', 'returned', 'cancelled')),
   note         TEXT,
   created_at   VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
   updated_at   VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
@@ -272,6 +272,26 @@ CREATE TABLE IF NOT EXISTS agent_delegations (
   CONSTRAINT fk_agent_deleg_from FOREIGN KEY (from_user_id) REFERENCES users(id),
   CONSTRAINT fk_agent_deleg_agent FOREIGN KEY (to_agent_id) REFERENCES users(id),
   INDEX idx_agent_delegations_project (project_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ---------------------------------------------------------------------------
+-- AI 协作成员（FR-13）：每个项目可为本项目内的 agent 成员配置职责、能力、工具与访问权限。
+-- 成员身份仍落在 users(type='agent') + project_members；删除项目时配置随之级联清理。
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS project_agents (
+  project_id       VARCHAR(64) NOT NULL,
+  user_id          VARCHAR(64) NOT NULL,
+  role_title       VARCHAR(120) NOT NULL DEFAULT 'AI 协作成员',
+  responsibilities TEXT,
+  capabilities     TEXT,
+  tools            VARCHAR(500),
+  access_scope     VARCHAR(32) NOT NULL DEFAULT 'project' CHECK (access_scope IN ('project', 'analysis', 'readonly')),
+  created_by       VARCHAR(64),
+  created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  PRIMARY KEY (project_id, user_id),
+  CONSTRAINT fk_project_agents_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_project_agents_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- ---------------------------------------------------------------------------

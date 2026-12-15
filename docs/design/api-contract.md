@@ -1,4 +1,4 @@
-# Hesio API 契约 v1.0
+﻿# Hesio API 契约 v1.0
 
 > 状态：**t1 已实现**（服务端骨架 + 鉴权 + 项目/事项只读与创建 + 审计查询）。
 > 对齐：`docs/requirements`（需求 v0.7）、`docs/Hesio软件设计规格说明书v1.0.docx`（SDS v1.0）。
@@ -646,8 +646,8 @@ interface AuditLogDto {
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
 | 1.0 | 2025-11-19 | t1：健康检查、Cookie Session 认证、项目/阶段/成员/事项查询与创建、审计查询；建立通用错误/分页/角色约定 |
-
 | 1.1 | 2026-12-15 | 新增 AI 任务提取：负责人配置官方/自定义 API 与自动提取间隔；手动/定时分析讨论生成待审核事项建议，审批后创建正式事项；官方 AI 额度钱包与演示订阅 |
+| 1.2 | 2026-12-16 | 完整化 FR-13 AI 协作成员：工具/权限目录、项目 AI 成员新增/编辑/移除（仅 owner）；补齐委派「完成」终态与「退回」；退回时负责人交还委派人；新增 API-33/API-34/AG-01/AG-02/AG-03 自动化验证；AI 成员同项目同名唯一校验 |
 
 ---
 
@@ -686,3 +686,45 @@ interface AuditLogDto {
 - 官方 AI 每次成功提取 `-1`（`consume`，扣项目负责人的额度）；自定义 API 不扣额度。分析前检查负责人余额，`≤0` 时不调用模型并记录一条失败运行，提示「官方 AI 额度已用完，请项目负责人开通专业版额度或改用自定义 API」。
 - 专业版演示订阅：`+300 subscribe`（`HESIO_AI_PRO_CREDITS`，`HESIO_AI_PRO_PRICE` 仅作展示）。
 - 流水表 `ai_credit_ledger` 只追加，不提供修改/删除接口。
+
+---
+
+## 10. FR-13 AI 协作成员与委派（`/api/projects/:projectId/agents`、`/api/agent-delegations`）
+
+### 10.1 角色与约定
+
+- 读取目录、AI 成员列表、委派记录：项目任一成员（`owner`/`member`/`viewer`）。**新增/编辑/移除 AI 成员仅项目负责人（`owner`）**；其他角色 `403 FORBIDDEN`。工具/权限目录登录即可读取；未登录 `401 UNAUTHORIZED`。
+- AI 成员是 `users.type='agent'` 的成员（不可登录），由新增接口创建（`id` 形如 `u-ai…`、`username` 形如 `ai_<8位hex>`），同时成为项目 `member` 并在 `project_agents` 中保存配置。种子账号 `u-agent`（何小协）没有配置行，列表中以默认值呈现（`configured=false`、`roleTitle='AI 协作成员'`、`accessScope='project'`、能力/工具为空）。
+- 同一项目内 AI 成员姓名唯一（忽略大小写与首尾空格）：新增撞名或改名撞名返回 `400 validation_error`，`details` 中 `path='name'`、提示「项目内已存在同名 AI 成员「…」，请换一个名称」；编辑时保留自己原名不算冲突；不同项目允许同名（唯一性按项目维度校验，不占 `users.name` 全局约束）。
+- 移除成员会删除 `project_agents` 配置与项目成员关系，但保留 `users` 行、历史委派与审计（审计为 `update` 动作，记录移除）；若该成员仍有 `pending`/`accepted` 委派则 `409 agent_has_active_delegations`。
+- 委派状态机：`pending → accepted → completed`；`pending` 或 `accepted` 均可 `→ returned`。`completed`/`returned` 为终态，再次操作 `409 invalid_delegation_status`。委派时事项负责人（`owner_id`）改为该 AI 成员；退回时若事项负责人仍是该成员则交还委派发出人。
+
+### 10.2 端点清单
+
+| 方法 | 路径 | 权限 | 用途 |
+| --- | --- | --- | --- |
+| GET | `/api/agents/catalog` | 登录 | 可调用工具与访问权限目录 `{ tools:[{id,label,description}], accessScopes:[{id,label,description}] }`；工具：`summarize_discussion`/`extract_tasks`/`search_context`/`analyze_dependencies`/`draft_acceptance`；权限：`project`（全部）/`analysis`（仅分析，不可承接）/`readonly`（只读检索） |
+| GET | `/api/projects/:projectId/agents` | 成员 | 项目 AI 成员配置列表 `{ items:[AgentProfile] }`（含默认未配置的种子 agent；`delegationStats:{pending,accepted,completed,returned,total}`） |
+| POST | `/api/projects/:projectId/agents` | owner | 新增 AI 成员 → `201 AgentProfile`。请求体 `{ name, roleTitle?, responsibilities?, capabilities?, tools?, accessScope? }` |
+| PATCH | `/api/projects/:projectId/agents/:userId` | owner | 部分更新配置（仅传入的字段生效；`roleTitle:""` 回落默认值）→ `AgentProfile`；配置不存在 `404 agent_not_found` |
+| DELETE | `/api/projects/:projectId/agents/:userId` | owner | 移除 AI 成员 → `{ ok:true, id }`；有未结束委派 `409 agent_has_active_delegations` |
+| GET | `/api/projects/:projectId/delegations?itemId=` | 成员 | 项目委派记录（可按事项过滤）`{ items:[Delegation] }`；已移除 AI 成员的历史记录仍返回 |
+| POST | `/items/:itemId/delegate` | owner/member | 委派事项 `{ agentId, note? }`（`note` ≤500 字）→ `201 Delegation`，状态 `pending/delegated`，事项负责人改为 `agentId` |
+| POST | `/api/agent-delegations/:delegationId/accept` | 承接 agent 本人 / owner / member | 仅 `pending` 可接受 → `Delegation`（`status=accepted`，`action=accepted`）；否则 `409 invalid_delegation_status` |
+| POST | `/api/agent-delegations/:delegationId/complete` | 承接 agent 本人 / owner / member | 仅 `accepted` 可完成 → `Delegation`（`status=completed`，`action=completed`，`note` 可附交付说明 ≤500 字）；否则 `409 invalid_delegation_status`；通知发出人「委派已完成」 |
+| POST | `/api/agent-delegations/:delegationId/return` | 承接 agent 本人 / owner / member | `pending`/`accepted` 退回 `{ reason?, note? }`（`reason` 优先，≤500 字）→ `Delegation`（`status=returned`，`action=returned`）；备注保留原内容并追加「\n退回原因：…」；负责人交还发出人；通知发出人「委派被退回」；其他状态 `409` |
+
+### 10.3 请求校验与数据形状
+
+- 新增/编辑字段：`name` 必填（新建）、≤40 字、同一项目内唯一（忽略大小写与首尾空格）；`roleTitle` ≤60 字；`responsibilities` ≤500 字；`capabilities` 字符串数组，每项非空且 ≤40 字，去重后最多 8 个；`tools` 必须全部来自目录（未知工具报 `400 validation_error`，details 示例「不支持的可调用工具：xxx」），按选择顺序去重保存；`accessScope` ∈ `project`/`analysis`/`readonly`。非法入参统一 `400 validation_error`，`details` 为 `[{path,message}]`。
+- 委派校验：`agentId` 必填；目标必须同时是 `users.type='agent'` 且为该项目成员，否则 `400 agent_not_found`（已移除/未配置的成员同样 400）；`accessScope≠project` → `403 agent_scope_denied`；同一事项已有 `pending`/`accepted` 委派 → `409 delegation_exists`；事项不在该项目 `404 item_not_found`。
+- `Delegation` 字段：`id`、`projectId`、`itemId`、`fromUser`、`toAgent`（`UserRef`）、`action`（`delegated`/`accepted`/`completed`/`returned`）、`status`（`pending`/`accepted`/`completed`/`returned`）、`note`、`createdAt`、`updatedAt`。
+- `AgentProfile` 字段：`id`、`name`、`username`、`type='agent'`、`roleTitle`、`title`（同 roleTitle）、`responsibilities`、`capabilities[]`、`tools[]`、`accessScope`、`configured`、`updatedAt`、`delegationStats`。
+- 审计：AI 成员新增/编辑/移除写 `target_type='project_agent'`（动作 `create`/`update`）；委派记录写 `target_type='agent_delegation'`（委派 `create`；接受 `accept`；完成 `update`；退回 `reject`）。全部只追加。
+- 通知：委派时通知承接成员「你收到新的委派：…」；接受/完成/退回通知发出人「委派已被接受」「委派已完成」「委派被退回」（`linkTo=/items/:itemId`）。委派类通知不参与 60 秒同标题去重，保证每次状态流转都留一条可追溯通知。
+
+### 10.4 自动化验证对照
+
+- `scripts/e2e/api-checks.mjs`：`API-30` 目录与授权、`API-31` 委派接受与完成、`API-33` 成员配置全流程（权限/校验/标签与工具去重/**同名新增与撞名改名 400、保留原名允许**/编辑/移除/审计）、`API-34` 委派闭环（范围拒绝/接受/退回两条路径/完成/通知/活动委派阻止移除/移除后行为）。
+- `scripts/e2e/agents-checks.mjs`：`AG-01` 表结构与 CHECK 约束、数据完整性；`AG-02` 每条委派均有 `create` 审计、结束时无遗留 `pending`/`accepted` 委派；`AG-03` 项目内 AI 成员姓名唯一、同一身份不跨项目复用配置。
+- `scripts/e2e/ui-checks.mjs`：`UI-ROUTE-14`（`/agents?project=…`）渲染与成员页接口请求检查；真实浏览器全链路另以 `.runtime/ui-agents-check.mjs` 人工回归（成员新增/编辑/移除、重名拦截、事项详情委派—接受—完成、列表内接受/退回、负责人归还、移除拦截，截图见 `.runtime/shots/agents-*.png`）。

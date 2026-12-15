@@ -9,10 +9,11 @@ import * as projectsApi from '@/api/projects'
 import * as discussionsApi from '@/api/discussions'
 import * as changesApi from '@/api/changes'
 import * as contributionsApi from '@/api/contributions'
+import * as agentsApi from '@/api/agents'
 import { useToast } from '@/composables/useToast'
 
 const route = useRoute()
-const { notifySuccess } = useToast()
+const { notifySuccess, notifyError } = useToast()
 
 const item = ref(null)
 const project = ref(null)
@@ -146,7 +147,11 @@ async function loadItem() {
     const data = await itemsApi.getItem(itemId)
     item.value = data
     tab.value = 'overview'
-    await Promise.allSettled([loadProject(data.projectId), loadRelated(data.projectId)])
+    await Promise.allSettled([
+      loadProject(data.projectId),
+      loadRelated(data.projectId),
+      loadDelegations(data.projectId, data.id),
+    ])
   } catch (error) {
     item.value = null
     loadError.value =
@@ -455,6 +460,203 @@ async function submitChange() {
   }
 }
 
+/* ---------- AI 协作委派（FR-13） ---------- */
+const itemDelegations = ref([])
+const itemAgents = ref([])
+const canWrite = computed(() => !!project.value && project.value.role !== 'viewer')
+const activeDelegation = computed(
+  () => itemDelegations.value.find((d) => d.status === 'pending' || d.status === 'accepted') || null,
+)
+const delegationHistory = computed(() =>
+  itemDelegations.value
+    .filter((d) => d.status === 'completed' || d.status === 'returned')
+    .slice()
+    .reverse(),
+)
+const delegateAgents = computed(() =>
+  itemAgents.value.filter((a) => (a.accessScope || 'project') === 'project'),
+)
+const DELEG_STATUS = {
+  pending: { pill: 'pending', label: '待接受' },
+  accepted: { pill: 'doing', label: '进行中' },
+  completed: { pill: 'approved', label: '已完成' },
+  returned: { pill: 'rejected', label: '已退回' },
+}
+const DELEG_ACTION = {
+  delegated: '发起委派',
+  accepted: '接受委派',
+  completed: '完成委派',
+  returned: '退回委派',
+}
+
+async function loadDelegations(projectId, itemId) {
+  if (!projectId || !itemId) {
+    itemDelegations.value = []
+    itemAgents.value = []
+    return
+  }
+  const [dRes, aRes] = await Promise.allSettled([
+    agentsApi.listProjectDelegations(projectId, { itemId }),
+    agentsApi.listProjectAgents(projectId),
+  ])
+  if (item.value?.id !== itemId) return
+  itemDelegations.value =
+    dRes.status === 'fulfilled' && Array.isArray(dRes.value?.items) ? dRes.value.items : []
+  itemAgents.value =
+    aRes.status === 'fulfilled' && Array.isArray(aRes.value?.items) ? aRes.value.items : []
+}
+
+async function reloadDelegations() {
+  if (!item.value?.projectId || !item.value?.id) return
+  await loadDelegations(item.value.projectId, item.value.id)
+}
+
+function agentNameOf(agentId, fallback = 'AI 成员') {
+  const found = itemAgents.value.find((a) => a.id === agentId)
+  return found?.name || fallback
+}
+
+/* 发起委派弹层 */
+const delegateOpen = ref(false)
+const delegateAgentId = ref('')
+const delegateNote = ref('')
+const delegateError = ref('')
+const delegateFieldErrors = ref({})
+const delegateSaving = ref(false)
+const selectedDelegateAgent = computed(
+  () => delegateAgents.value.find((a) => a.id === delegateAgentId.value) || null,
+)
+
+function openDelegate() {
+  if (!canWrite.value || activeDelegation.value) return
+  delegateAgentId.value = delegateAgents.value.length === 1 ? delegateAgents.value[0].id : ''
+  delegateNote.value = ''
+  delegateError.value = ''
+  delegateFieldErrors.value = {}
+  delegateSaving.value = false
+  delegateOpen.value = true
+}
+
+function closeDelegate() {
+  if (delegateSaving.value) return
+  delegateOpen.value = false
+}
+
+function workloadOf(agent) {
+  const stats = agent?.delegationStats || {}
+  return (stats.pending || 0) + (stats.accepted || 0)
+}
+
+async function submitDelegate() {
+  if (delegateSaving.value || !item.value?.id) return
+  delegateError.value = ''
+  delegateFieldErrors.value = {}
+  if (!delegateAgentId.value) {
+    delegateFieldErrors.value = { agentId: '请选择要委派的 AI 成员' }
+    return
+  }
+  const note = delegateNote.value.trim()
+  if (note.length > 500) {
+    delegateFieldErrors.value = { note: '委派说明不能超过 500 个字符' }
+    return
+  }
+  const body = { agentId: delegateAgentId.value }
+  if (note) body.note = note
+  delegateSaving.value = true
+  try {
+    await itemsApi.delegateItem(item.value.id, body)
+    delegateOpen.value = false
+    notifySuccess(`已委派给 ${agentNameOf(delegateAgentId.value)}，等待对方接受`)
+    await Promise.allSettled([refreshItem(), reloadDelegations()])
+  } catch (error) {
+    const details = Array.isArray(error?.details) ? error.details : []
+    const map = {}
+    for (const d of details) {
+      if (d?.path && !map[d.path]) map[d.path] = d.message || '填写有误'
+    }
+    if (Object.keys(map).length) {
+      delegateFieldErrors.value = map
+    } else if (error?.status === 409 || error?.status === 403) {
+      delegateOpen.value = false
+      if (error?.status === 409) await Promise.allSettled([refreshItem(), reloadDelegations()])
+    } else {
+      delegateError.value = error?.message || '发起委派失败，请稍后重试'
+    }
+  } finally {
+    delegateSaving.value = false
+  }
+}
+
+/* 退回委派 / 确认交付完成 */
+const delegAction = ref(null)
+const delegAccepting = ref(false)
+
+/** 接受当前待接受的委派：负责人/成员可代为接受，让事项进入处理中后才能标记完成。 */
+async function acceptActiveDelegation() {
+  const d = activeDelegation.value
+  if (!canWrite.value || !d || d.status !== 'pending' || delegAccepting.value) return
+  delegAccepting.value = true
+  try {
+    await agentsApi.acceptDelegation(d.id, {})
+    notifySuccess('已接受委派，可开始处理并在交付后标记完成')
+    await Promise.allSettled([refreshItem(), reloadDelegations()])
+  } catch (error) {
+    const stale =
+      error?.status === 409 || error?.code === 'delegation_not_found' || error?.status === 404
+    notifyError(error?.message || '接受委派失败')
+    if (stale) await Promise.allSettled([refreshItem(), reloadDelegations()])
+  } finally {
+    delegAccepting.value = false
+  }
+}
+
+function openDelegAction(mode, delegation) {
+  if (!canWrite.value || !delegation) return
+  if (mode === 'complete' && delegation.status !== 'accepted') return
+  if (mode === 'return' && delegation.status !== 'pending' && delegation.status !== 'accepted') return
+  delegAction.value = { mode, target: delegation, note: '', error: '', saving: false }
+}
+
+function closeDelegAction() {
+  if (delegAction.value?.saving) return
+  delegAction.value = null
+}
+
+async function confirmDelegAction() {
+  const act = delegAction.value
+  if (!act || act.saving) return
+  const note = String(act.note || '').trim()
+  if (note.length > 500) {
+    act.error = '说明不能超过 500 个字符'
+    return
+  }
+  act.saving = true
+  act.error = ''
+  try {
+    if (act.mode === 'return') {
+      await agentsApi.returnDelegation(act.target.id, note ? { reason: note } : {})
+    } else {
+      await agentsApi.completeDelegation(act.target.id, note ? { note } : {})
+    }
+    delegAction.value = null
+    notifySuccess(
+      act.mode === 'return' ? '已退回委派，负责人已交还发起人' : '已确认委派完成，已通知发起人',
+    )
+    await Promise.allSettled([refreshItem(), reloadDelegations()])
+  } catch (error) {
+    const stale =
+      error?.status === 409 || error?.code === 'delegation_not_found' || error?.status === 404
+    if (stale) {
+      delegAction.value = null
+      await Promise.allSettled([refreshItem(), reloadDelegations()])
+    } else {
+      act.error = error?.message || (act.mode === 'return' ? '退回委派失败' : '确认完成失败')
+    }
+  } finally {
+    if (delegAction.value) delegAction.value.saving = false
+  }
+}
+
 onMounted(loadItem)
 watch(() => route.params.itemId, loadItem)
 </script>
@@ -754,6 +956,124 @@ watch(() => route.params.itemId, loadItem)
           </div>
         </section>
 
+        <!-- AI 协作（FR-13） -->
+        <section class="panel">
+          <header class="panel-head">
+            <h3 class="panel-title">AI 协作</h3>
+            <router-link
+              class="btn btn--sm btn--ghost"
+              :to="{ path: '/agents', query: { project: item.projectId } }"
+            >
+              管理成员
+            </router-link>
+          </header>
+          <div class="panel-body ad">
+            <!-- 当前委派 -->
+            <template v-if="activeDelegation">
+              <div class="ad-current">
+                <PersonAvatar
+                  :name="activeDelegation.toAgent?.name || 'AI'"
+                  :size="28"
+                  :tone="activeDelegation.toAgent?.avatarColor || undefined"
+                />
+                <div class="ad-cur-main">
+                  <div class="ad-cur-name">
+                    <span>{{ activeDelegation.toAgent?.name || 'AI 成员' }}</span>
+                    <StatusPill
+                      :status="(DELEG_STATUS[activeDelegation.status] || {}).pill || 'draft'"
+                      :label="(DELEG_STATUS[activeDelegation.status] || {}).label || activeDelegation.status"
+                    />
+                  </div>
+                  <div class="ad-cur-meta">
+                    {{ DELEG_ACTION[activeDelegation.action] || '委派' }} ·
+                    {{ fmtDateTime(activeDelegation.updatedAt || activeDelegation.createdAt) }} ·
+                    发起人 {{ activeDelegation.fromUser?.name || '—' }}
+                  </div>
+                </div>
+              </div>
+              <p v-if="activeDelegation.note" class="ad-note">{{ activeDelegation.note }}</p>
+              <p class="ad-hint">
+                {{
+                  activeDelegation.status === 'pending'
+                    ? '委派已发出，等待 AI 成员接受；项目负责人或成员可代为接受。'
+                    : 'AI 成员正在处理这项委派，交付后可在这里确认完成。'
+                }}
+              </p>
+              <div v-if="canWrite" class="ad-actions">
+                <button
+                  v-if="activeDelegation.status === 'pending'"
+                  class="btn btn--sm btn--primary"
+                  :disabled="delegAccepting"
+                  @click="acceptActiveDelegation"
+                >
+                  <Icon name="check" :size="12" />{{ delegAccepting ? '接受中…' : '接受委派' }}
+                </button>
+                <button
+                  v-if="activeDelegation.status === 'accepted'"
+                  class="btn btn--sm btn--primary"
+                  @click="openDelegAction('complete', activeDelegation)"
+                >
+                  <Icon name="check" :size="12" />标记完成
+                </button>
+                <button class="btn btn--sm" @click="openDelegAction('return', activeDelegation)">
+                  退回委派
+                </button>
+              </div>
+              <p v-else class="ad-hint ad-hint--muted">只读成员可以查看委派进度，不能操作。</p>
+            </template>
+
+            <!-- 未委派 -->
+            <template v-else>
+              <div v-if="!canWrite" class="ad-empty">
+                当前事项未委派给 AI 成员。只读成员不能发起委派。
+              </div>
+              <div v-else-if="!delegateAgents.length" class="ad-empty">
+                这个项目还没有可承接事项的 AI 成员。
+                <router-link
+                  class="ad-link"
+                  :to="{ path: '/agents', query: { project: item.projectId } }"
+                >
+                  去配置 AI 成员
+                </router-link>
+              </div>
+              <template v-else>
+                <button class="btn btn--sm ad-delegate-btn" @click="openDelegate">
+                  <Icon name="sparkle" :size="13" />委派给 AI 成员
+                </button>
+                <p class="ad-hint">
+                  把事项交给 AI 成员承接，委派期间由该成员担任负责人，交付后由你确认完成。
+                </p>
+              </template>
+            </template>
+
+            <!-- 历史委派 -->
+            <div v-if="delegationHistory.length" class="ad-history">
+              <div class="ad-history-k">历史委派 · {{ delegationHistory.length }}</div>
+              <div v-for="d in delegationHistory" :key="d.id" class="ad-hist-row">
+                <div class="ad-hist-top">
+                  <PersonAvatar
+                    :name="d.toAgent?.name || 'AI'"
+                    :size="20"
+                    :tone="d.toAgent?.avatarColor || undefined"
+                  />
+                  <span class="ad-hist-name">{{ d.toAgent?.name || 'AI 成员' }}</span>
+                  <StatusPill
+                    :status="(DELEG_STATUS[d.status] || {}).pill || 'draft'"
+                    :label="(DELEG_STATUS[d.status] || {}).label || d.status"
+                  />
+                  <span class="ad-hist-time">{{
+                    fmtDateTime(d.updatedAt || d.createdAt)
+                  }}</span>
+                </div>
+                <p class="ad-hist-line">
+                  {{ DELEG_ACTION[d.action] || d.action }} · 发起人 {{ d.fromUser?.name || '—' }}
+                </p>
+                <p v-if="d.note" class="ad-hist-note">{{ d.note }}</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- 依赖与阻塞 -->
         <section class="panel">
           <header class="panel-head">
@@ -967,6 +1287,124 @@ watch(() => route.params.itemId, loadItem)
           <button class="btn" @click="depOpen = false">取消</button>
           <button class="btn btn--primary" :disabled="depSaving" @click="submitDependency">
             {{ depSaving ? '保存中…' : '新增依赖' }}
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- 委派给 AI 成员弹层 -->
+    <div v-if="delegateOpen" class="modal-mask" @click.self="closeDelegate">
+      <div class="modal ad-modal">
+        <header class="mo-head">
+          <h3>委派给 AI 成员</h3>
+          <button class="mo-x" :disabled="delegateSaving" @click="closeDelegate">
+            <Icon name="x" :size="16" />
+          </button>
+        </header>
+        <div class="mo-body">
+          <p class="ad-modal-sub">
+            事项「{{ item.title }}」将交给所选 AI 成员承接；发起后事项负责人变更为该 AI 成员，你仍可随时退回委派或确认交付。
+          </p>
+          <label class="label">AI 成员</label>
+          <select
+            v-model="delegateAgentId"
+            class="field ad-field"
+            :class="{ 'ad-field--invalid': delegateFieldErrors.agentId }"
+          >
+            <option value="" disabled>选择要委派的 AI 成员</option>
+            <option v-for="a in delegateAgents" :key="a.id" :value="a.id">
+              {{ a.name }}（{{ a.roleTitle || 'AI 协作成员' }}）{{
+                workloadOf(a) > 0 ? ` · 手头 ${workloadOf(a)} 项` : ' · 空闲'
+              }}
+            </option>
+          </select>
+          <p v-if="delegateFieldErrors.agentId" class="ad-err">{{ delegateFieldErrors.agentId }}</p>
+          <p v-else-if="selectedDelegateAgent" class="ad-pick">
+            {{
+              selectedDelegateAgent.responsibilities ||
+              selectedDelegateAgent.roleTitle ||
+              '该成员暂未填写职责说明'
+            }}
+          </p>
+          <label class="label ad-label-gap">委派说明（可选）</label>
+          <textarea
+            v-model="delegateNote"
+            class="field ad-field"
+            :class="{ 'ad-field--invalid': delegateFieldErrors.note }"
+            rows="3"
+            maxlength="500"
+            placeholder="说明背景、期望产出与注意事项，便于 AI 成员理解任务"
+          ></textarea>
+          <div class="ad-foot-row">
+            <span v-if="delegateFieldErrors.note" class="ad-err">{{ delegateFieldErrors.note }}</span>
+            <span v-else class="ad-hint ad-hint--muted">发起后可在 AI 协作面板查看进度。</span>
+            <span class="ad-count">{{ delegateNote.length }}/500</span>
+          </div>
+          <p v-if="delegateError" class="form-error">{{ delegateError }}</p>
+        </div>
+        <footer class="mo-foot">
+          <button class="btn" :disabled="delegateSaving" @click="closeDelegate">取消</button>
+          <button class="btn btn--primary" :disabled="delegateSaving" @click="submitDelegate">
+            {{ delegateSaving ? '提交中…' : '发起委派' }}
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- 退回委派 / 确认完成弹层 -->
+    <div v-if="delegAction" class="modal-mask" @click.self="closeDelegAction">
+      <div class="modal ad-modal">
+        <header class="mo-head">
+          <h3>{{ delegAction.mode === 'return' ? '退回委派' : '标记委派完成' }}</h3>
+          <button class="mo-x" :disabled="delegAction.saving" @click="closeDelegAction">
+            <Icon name="x" :size="16" />
+          </button>
+        </header>
+        <div class="mo-body">
+          <p v-if="delegAction.mode === 'return'" class="ad-modal-sub">
+            退回后，委派「{{ delegAction.target.toAgent?.name || 'AI 成员' }}」将结束，事项负责人交还发起人，并通知
+            {{ delegAction.target.fromUser?.name || '发起人' }}。
+          </p>
+          <p v-else class="ad-modal-sub">
+            确认 AI 成员「{{ delegAction.target.toAgent?.name || 'AI 成员' }}」已交付成果？标记完成后委派归档为已完成，并通知
+            {{ delegAction.target.fromUser?.name || '发起人' }}。
+          </p>
+          <label class="label">
+            {{ delegAction.mode === 'return' ? '退回原因（可选）' : '交付说明（可选）' }}
+          </label>
+          <textarea
+            v-model="delegAction.note"
+            class="field ad-field"
+            rows="3"
+            maxlength="500"
+            :placeholder="
+              delegAction.mode === 'return'
+                ? '例如：需求范围已变化，暂不需要这项分析'
+                : '例如：已输出对比报告，详见事项资料'
+            "
+          ></textarea>
+          <div class="ad-foot-row">
+            <span class="ad-hint ad-hint--muted">
+              {{
+                delegAction.mode === 'return'
+                  ? '退回原因会附在委派说明后，便于发起人了解原因。'
+                  : '交付说明会写入委派记录。'
+              }}
+            </span>
+            <span class="ad-count">{{ String(delegAction.note || '').length }}/500</span>
+          </div>
+          <p v-if="delegAction.error" class="form-error">{{ delegAction.error }}</p>
+        </div>
+        <footer class="mo-foot">
+          <button class="btn" :disabled="delegAction.saving" @click="closeDelegAction">取消</button>
+          <button class="btn btn--primary" :disabled="delegAction.saving" @click="confirmDelegAction">
+            {{
+              delegAction.saving
+                ? '提交中…'
+                : delegAction.mode === 'return'
+                  ? '确认退回'
+                  : '确认完成'
+            }}
           </button>
         </footer>
       </div>
@@ -1876,5 +2314,214 @@ watch(() => route.params.itemId, loadItem)
   color: var(--st-block-fg);
   font-size: 11.5px;
   line-height: 1.6;
+}
+
+/* ---------- AI 协作面板（FR-13） ---------- */
+.ad {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ad-current {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ad-cur-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.ad-cur-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--txt);
+}
+
+.ad-cur-meta {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--txt-3);
+}
+
+.ad-note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background: var(--bg-sunken);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--txt-2);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.ad-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--txt-2);
+}
+
+.ad-hint--muted {
+  color: var(--txt-3);
+}
+
+.ad-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ad-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--txt-2);
+}
+
+.ad-link {
+  color: var(--brand);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.ad-link:hover {
+  text-decoration: underline;
+}
+
+.ad-delegate-btn {
+  align-self: flex-start;
+  border: 1px dashed var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.ad-delegate-btn:hover {
+  border-style: solid;
+}
+
+.ad-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.ad-history-k {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--txt-3);
+}
+
+.ad-hist-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+}
+
+.ad-hist-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ad-hist-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--txt);
+}
+
+.ad-hist-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--txt-3);
+  font-family: var(--font-mono);
+}
+
+.ad-hist-line {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--txt-2);
+}
+
+.ad-hist-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--txt-2);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.modal.ad-modal {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.ad-modal-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--txt-2);
+}
+
+.ad-field {
+  width: 100%;
+}
+
+.ad-field--invalid {
+  border-color: var(--st-block-fg);
+}
+
+.ad-err {
+  margin: -8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--st-block-fg);
+}
+
+.ad-pick {
+  margin: -8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--txt-3);
+  white-space: pre-line;
+}
+
+.ad-foot-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: -8px;
+}
+
+.ad-count {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--txt-3);
+  font-family: var(--font-mono);
+}
+
+.ad-modal .form-error {
+  margin-top: 0;
 }
 </style>

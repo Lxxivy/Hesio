@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → 四条主流程 → 13 条路由（含 /ai）+ 设置页/顶栏交互 headless Chrome
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → 14 条路由（含 /ai、/agents）+ 设置页/顶栏交互 headless Chrome
 pnpm run e2e
 ```
 
@@ -77,7 +77,7 @@ pnpm run e2e
 ## 技术结构
 
 ```text
-web/                               Vue 3 + Vite 前端（14 个路由页面，含 /ai AI 任务提取与 /settings 设置页；统一 API 客户端，5 套外观主题）
+web/                               Vue 3 + Vite 前端（15 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员与 /settings 设置页；统一 API 客户端，5 套外观主题）
 server/
   build.gradle / gradlew*          Gradle Wrapper（Spring Boot 3.5.5、Java 21）
   src/main/java/com/hesio/
@@ -88,7 +88,7 @@ server/
     config/DatabaseInitializer.java schema.sql 幂等执行 + 触发器安装 + 种子数据
   src/main/resources/
     application.yml                 端口/数据源/会话/Cookie 配置（可用环境变量覆盖）
-    db/schema.sql                   MySQL 8 表结构（22 张业务表含 6 张 ai_* 表 + schema_migrations）
+    db/schema.sql                   MySQL 8 表结构（23 张业务表含 6 张 ai_* 表、project_agents + schema_migrations）
     db/seed-data.json               演示种子数据
 scripts/
   dev.mjs                           本地三合一启动（MySQL → Spring Boot → Vite）
@@ -127,6 +127,16 @@ docs/design/                        API 契约、验证报告、设计资料与�
 
 AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:projectId/ai/*` 与 `/api/ai/wallet`）。
 
+### AI 协作成员（FR-13 完整闭环）
+
+左侧导航「AI 协作成员」（`/#/agents?project=…`）与事项详情右侧「AI 协作」面板构成完整的 AI 成员协作闭环：
+
+- **配置 AI 成员（仅项目负责人）**：在成员页新增 AI 协作成员（姓名、角色头衔、职责说明、能力标签最多 8 个、可调用工具、访问权限 `project` 全部 / `analysis` 仅分析 / `readonly` 只读），可随时编辑或移除。同一项目内成员姓名唯一（忽略大小写与首尾空格），重名新增或改名会被拒绝并定位到姓名字段。新增时服务端创建 `type=agent` 用户（不可登录）并同时写入项目成员与 `project_agents` 配置；移除会解除项目成员关系并删除配置，但保留该成员的历史委派与审计记录。仍持有待接受/进行中委派的 AI 成员不可移除（`409 agent_has_active_delegations`）。
+- **委派事项**：在事项详情把事项委派给某位 AI 成员（可附 ≤500 字委派说明，进入委派记录与通知）。仅 `accessScope=project` 的成员可被委派（其他范围 `403 agent_scope_denied`），同一事项不允许同时存在多条未结束委派（`409 delegation_exists`）。委派后事项负责人转为该 AI 成员并记录委派状态 `pending`。
+- **接受 / 完成 / 退回**：AI 成员本人（自动化接入方）或项目 `owner`/`member` 可代为接受；接受后状态 `accepted`，完成后状态 `completed`（写审计并通知委派发出人）；待接受或已接受均可退回，退回原因写入备注并通知发出人，**事项负责人自动交还委派发出人**。状态机 `pending → accepted → completed`，`pending/accepted → returned`，终态不可再变更（非法流转 `409 invalid_delegation_status`）。
+- **留痕与通知**：每次委派/接受/完成/退回都写 `agent_delegations`（保留完整历史）与只追加的审计日志；接受、完成、退回会通知发出人，新委派会通知承接的 AI 成员（成员页展示该 AI 成员的待办委派与项目内全部委派记录）。
+- 接口契约见 `docs/design/api-contract.md` 第 10 节。
+
 ## 文档
 
 - 需求：`docs/requirements/`
@@ -138,7 +148,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 
 ## 范围与非目标
 
-- 已实现需求 v0.7 的主要业务闭环；FR-13 的 AI 协作成员为最小实现（参与者类型 `agent` + 委派/承接记录与展示）。AI 任务提取为本轮新增的付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。
+- 已实现需求 v0.7 的主要业务闭环；FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕（AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为本轮新增的付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。
 - 不引入状态管理库、UI 组件库、WebSocket/实时推送、SSO、多租户。
 - 单实例 Spring Boot + 单机 MySQL 8 部署，不面向多实例/高并发横向扩展。
 

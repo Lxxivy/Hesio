@@ -30,6 +30,7 @@ import {
 } from './e2e/harness.mjs';
 import { E2E_DB, MYSQL_PORT, mysqlQuery, resetE2eDatabase } from './e2e/db-mysql.mjs';
 import { runApiChecks } from './e2e/api-checks.mjs';
+import { runAgentsChecks } from './e2e/agents-checks.mjs';
 import { runFlows } from './e2e/flows.mjs';
 import { runAiChecks } from './e2e/ai-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
@@ -363,13 +364,15 @@ async function main() {
 
     // --- API 契约 ---
     await runApiChecks();
+    // --- FR-13 数据约束（AI 协作成员与委派：表结构 / 完整性 / 闭环后置条件） ---
+    await runAgentsChecks();
     // --- AI 任务提取（自定义 API stub / 审批 / 官方额度） ---
     await runAiChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---
     if (opts.skipUi) {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 13 路由渲染检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约与主流程已执行）');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 14 路由渲染检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约与主流程已执行）');
     } else if (uiReady) {
       await runUiChecks();
     } else {

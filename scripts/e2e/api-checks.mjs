@@ -1,4 +1,4 @@
-// API 契约检查（API-01～API-31）：逐端点断言状态码/响应形状/权限/负例。
+// API 契约检查（API-01～API-34）：逐端点断言状态码/响应形状/权限/负例。
 // 全部通过真实 HTTP 调用；直接访问 SQLite 仅用于审计触发器负例与 agent_delegation 落库断言。
 
 import {
@@ -824,8 +824,8 @@ await runCheck(G, 'API-10', '项目详情/阶段/成员 GET /api/projects/:id（
     const completed = await api(wang, 'POST', `/agent-delegations/${encodeURIComponent(dlgId)}/complete`, { note: 'E2E 已交付成果' });
     if (expectStatus(c, completed, 200, 'wang complete')) {
       c.eq(completed.json?.id, dlgId, 'complete id');
-      c.eq(completed.json?.status, 'returned', 'complete 后 status');
-      c.eq(completed.json?.action, 'returned', 'complete 后 action');
+      c.eq(completed.json?.status, 'completed', 'complete 后 status');
+      c.eq(completed.json?.action, 'completed', 'complete 后 action');
       c.eq(completed.json?.note, 'E2E 已交付成果', 'complete 后 note');
     }
     expectError(c, await api(wang, 'POST', `/agent-delegations/${encodeURIComponent(dlgId)}/complete`, { note: '再次完成' }), 409, 'invalid_delegation_status', '重复 complete');
@@ -839,7 +839,7 @@ await runCheck(G, 'API-10', '项目详情/阶段/成员 GET /api/projects/:id（
     if (expectStatus(c, byItem, 200, 'GET /projects/hesio/delegations?itemId=HE-0159')) {
       c.ok(Array.isArray(byItem.json?.items), '委派列表 items 非数组');
       const found = (byItem.json?.items ?? []).find((entry) => entry.id === dlgId);
-      if (c.ok(Boolean(found), '项目委派列表缺少新建记录')) c.eq(found.status, 'returned', '委派列表记录状态');
+      if (c.ok(Boolean(found), '项目委派列表缺少新建记录')) c.eq(found.status, 'completed', '委派列表记录状态');
       c.ok((byItem.json?.items ?? []).every((entry) => entry.itemId === 'HE-0159'), 'itemId 过滤生效');
     }
     const byProject = await api(zhao, 'GET', '/projects/hesio/delegations');
@@ -852,7 +852,7 @@ await runCheck(G, 'API-10', '项目详情/阶段/成员 GET /api/projects/:id（
       c.ok(itemAudit >= 1, '委派改 owner 应落事项 update 审计');
       c.note(`审计目标 agent_delegation/${dlgId}：[${auditRows.join(', ')}]，另有 HE-0159 事项 update 审计 ${itemAudit} 条`);
     }
-    c.note('chen 委派 HE-0159→u-agent：201 pending、事项 owner 变为 u-agent（状态仍 doing）；重复委派 409 delegation_exists；zhao 委派 403；委派给 u-li 400 agent_not_found；wang accept→accepted、重复 409；wang complete→returned（note 保留）、重复 409；完成后 owner 仍 u-agent；项目委派列表（itemId 过滤/全量）含该记录且 viewer 可读；zhou 非成员项目 403');
+    c.note('chen 委派 HE-0159→u-agent：201 pending、事项 owner 变为 u-agent（状态仍 doing）；重复委派 409 delegation_exists；zhao 委派 403；委派给 u-li 400 agent_not_found；wang accept→accepted、重复 409；wang complete→completed（note 保留）、重复 409；完成后 owner 仍 u-agent；项目委派列表（itemId 过滤/全量）含该记录且 viewer 可读；zhou 非成员项目 403');
   });
 
   await runCheck(G, 'API-32', '自助注册 POST /api/auth/register：参数校验 400 → 201 创建账号并自动登录（Cookie）→ 重名 409 → 新账号重新登录成功、项目列表为空', async (c) => {
@@ -899,6 +899,345 @@ await runCheck(G, 'API-10', '项目详情/阶段/成员 GET /api/projects/:id（
     if (expectStatus(c, relogin, 200, '新账号重新登录')) c.eq(relogin.json?.user?.username, username, '新账号登录响应 username');
     expectError(c, await api(makeSession('api-register-wrong'), 'POST', '/auth/login', { username, password: 'wrong-password' }), 401, 'invalid_credentials', '新账号错误密码登录');
     c.note(`空对象 → 400 validation_error（details paths=${JSON.stringify((empty.json?.error?.details ?? []).map((d) => d?.path))}）；用户名过短/密码过短/邮箱非法 → 400；合法注册 → 201 ${created.json?.user?.id} 并自动登录（Cookie 生效、/auth/me ${me.status}、/projects items=${(projects.json?.items ?? []).length}）；重名 → 409 username_taken；重复邮箱 → 409 email_taken；logout ${logout.status} → 重新登录 ${relogin.status}；错误密码 → 401`);
+  });
+
+  await runCheck(G, 'API-33', 'FR-13 AI 协作成员配置：工具/权限目录 → 新增（校验/权限/标签去重）→ 编辑 → 移除与审计', async (c) => {
+    const chen = sessions.get('chen');
+    const wang = sessions.get('wang');
+    const zhao = sessions.get('zhao');
+    const zhou = sessions.get('zhou');
+
+    expectError(c, await api(makeSession('api33-anon'), 'GET', '/agents/catalog'), 401, 'unauthorized', '匿名 GET /agents/catalog');
+    const catalog = await api(chen, 'GET', '/agents/catalog');
+    if (!expectStatus(c, catalog, 200, 'chen GET /agents/catalog')) return;
+    c.eq(idsOf(catalog.json?.tools).join(','), 'summarize_discussion,extract_tasks,search_context,analyze_dependencies,draft_acceptance', '可调用工具目录 id');
+    c.eq(idsOf(catalog.json?.accessScopes).join(','), 'project,analysis,readonly', '访问权限目录 id');
+    c.ok((catalog.json?.tools ?? []).every((t) => typeof t.name === 'string' && t.name && typeof t.description === 'string' && t.description), '工具目录每项含 name/description');
+    c.ok((catalog.json?.accessScopes ?? []).every((t) => typeof t.name === 'string' && t.name && typeof t.description === 'string' && t.description), '权限目录每项含 name/description');
+    const zhaoCatalog = await api(zhao, 'GET', '/agents/catalog');
+    if (expectStatus(c, zhaoCatalog, 200, 'zhao GET /agents/catalog')) c.eq(zhaoCatalog.json?.tools?.length, 5, 'viewer 可读目录（工具 5 项）');
+
+    // 既有成员列表：种子何小协（未配置 profile，默认 project 权限）可读、非成员拒绝
+    const baseline = await api(chen, 'GET', '/projects/hesio/agents');
+    if (!expectStatus(c, baseline, 200, 'chen GET /projects/hesio/agents')) return;
+    const seedAgent = (baseline.json?.items ?? []).find((a) => a.id === 'u-agent');
+    if (c.ok(Boolean(seedAgent), '项目 AI 成员应包含种子 u-agent（何小协）')) {
+      c.eq(seedAgent.name, '何小协', '种子成员 name');
+      c.eq(seedAgent.type, 'agent', '种子成员 type');
+      expectKeys(c, seedAgent, ['roleTitle', 'responsibilities', 'capabilities', 'tools', 'accessScope', 'configured', 'delegationStats'], 'AgentProfile 字段');
+      c.eq(seedAgent.configured, false, '种子成员未配置 project_agents → configured=false');
+      c.eq(seedAgent.accessScope, 'project', '种子成员默认权限 project');
+      c.eq(seedAgent.roleTitle, 'AI 协作成员', '种子成员默认职责标题');
+      c.ok(Array.isArray(seedAgent.capabilities) && seedAgent.capabilities.length === 0, '种子成员 capabilities 为空数组');
+      c.ok(Array.isArray(seedAgent.tools) && seedAgent.tools.length === 0, '种子成员 tools 为空数组');
+      c.ok(isObjLike(seedAgent.delegationStats) && typeof seedAgent.delegationStats.completed === 'number', '种子成员含 delegationStats 统计');
+      c.eq(seedAgent.delegationStats.completed, 1, '种子成员已完成委派统计（API-31 已完成 1 条）');
+    }
+    for (const [name, reader, label] of [['zhao', zhao, 'viewer'], ['zhou', zhou, 'member']]) {
+      const res = await api(reader, 'GET', '/projects/hesio/agents');
+      if (expectStatus(c, res, 200, `${name}（${label}）GET /projects/hesio/agents`)) c.ok(Array.isArray(res.json?.items), `${label} 可读成员列表（items 数组）`);
+    }
+    const outsider = makeSession('api33-outsider');
+    const regOutsider = await api(outsider, 'POST', '/auth/register', { username: `e2e_ag_${Date.now().toString(36)}`, name: 'E2E 外部人员', password: 'e2ePass123' });
+    if (expectStatus(c, regOutsider, 201, '注册非项目成员账号')) {
+      expectError(c, await api(outsider, 'GET', '/projects/hesio/agents'), 403, 'forbidden', '非成员 GET /projects/hesio/agents');
+      expectError(c, await api(outsider, 'POST', '/projects/hesio/agents', { name: '项目外助手' }), 403, 'forbidden', '非成员 POST /projects/hesio/agents');
+    }
+
+    // 校验：一次性触发全部字段错误，details 应逐字段指出
+    const invalidBody = {
+      name: '   ',
+      roleTitle: '角'.repeat(61),
+      responsibilities: '责'.repeat(501),
+      capabilities: Array.from({ length: 9 }, (_, i) => `能力${i + 1}`),
+      tools: ['not_a_tool'],
+      accessScope: 'global',
+    };
+    const invalid = await api(chen, 'POST', '/projects/hesio/agents', invalidBody);
+    if (expectError(c, invalid, 400, 'validation_error', '非法成员配置')) {
+      const paths = (invalid.json?.error?.details ?? []).map((d) => d?.path);
+      for (const field of ['name', 'roleTitle', 'responsibilities', 'capabilities', 'tools', 'accessScope']) {
+        c.includes(paths, field, `校验错误 details 含 ${field}`);
+      }
+    }
+    // 权限：项目 owner 才能新增/编辑/移除 AI 协作成员
+    const wangCreate = await api(wang, 'POST', '/projects/hesio/agents', { name: '越权成员' });
+    expectError(c, wangCreate, 403, 'forbidden', 'wang（member）新增 AI 成员');
+    expectError(c, await api(zhao, 'POST', '/projects/hesio/agents', { name: '越权成员' }), 403, 'forbidden', 'zhao（viewer）新增 AI 成员');
+    expectError(c, await api(zhou, 'POST', '/projects/hesio/agents', { name: '越权成员' }), 403, 'forbidden', 'zhou（项目普通成员）新增 AI 成员');
+
+    // 新增主成员：标签/工具去重，未知工具剔除后保留目录内工具
+    const mainBody = {
+      name: 'E2E 验收助手',
+      roleTitle: '验收起草专员',
+      responsibilities: '根据事项描述起草可核对的验收条件。',
+      capabilities: ['验收标准', '测试设计', '验收标准'],
+      tools: ['draft_acceptance', 'extract_tasks', 'draft_acceptance'],
+      accessScope: 'project',
+    };
+    const created = await api(chen, 'POST', '/projects/hesio/agents', mainBody);
+    if (!expectStatus(c, created, 201, 'chen 新增 AI 协作成员（验收）')) return;
+    const projectAgent = created.json?.id;
+    c.ok(typeof projectAgent === 'string' && projectAgent.startsWith('u-ai'), `新增成员 id 形如 u-ai…（${projectAgent}）`);
+    c.eq(created.json?.type, 'agent', '新增成员 type=agent');
+    c.eq(created.json?.name, 'E2E 验收助手', '新增成员 name');
+    c.eq(created.json?.roleTitle, '验收起草专员', '新增成员 roleTitle');
+    c.eq(created.json?.responsibilities, '根据事项描述起草可核对的验收条件。', '新增成员 responsibilities');
+    c.eq((created.json?.capabilities ?? []).join('|'), '验收标准|测试设计', '能力标签去重并计数');
+    c.eq((created.json?.tools ?? []).join('|'), 'draft_acceptance|extract_tasks', '工具按选择去重并保留目录顺序');
+    c.eq(created.json?.accessScope, 'project', '新增成员 accessScope');
+    c.eq(created.json?.configured, true, '新增成员 configured=true');
+    c.ok(created.json?.passwordHash === undefined && created.json?.password === undefined, '成员响应不泄露口令字段');
+    expectKeys(c, created.json?.delegationStats, ['pending', 'accepted', 'completed', 'returned', 'total'], '新增成员 delegationStats 字段');
+    c.eq(created.json?.delegationStats?.total, 0, '新成员委派统计为 0');
+
+    // 同名唯一：同一项目内不能出现重名 AI 成员（忽略大小写与首尾空格）；不同项目互不影响
+    const dupCreate = await api(chen, 'POST', '/projects/hesio/agents', { name: '  e2e 验收助手  ', roleTitle: '重复成员' });
+    if (expectError(c, dupCreate, 400, 'validation_error', '新增同名 AI 成员（忽略大小写与首尾空格）')) {
+      const dupDetails = dupCreate.json?.error?.details ?? [];
+      c.ok(dupDetails.some((d) => d?.path === 'name' && String(d?.message ?? '').includes('已存在同名')), '同名错误定位到 name 字段并提示已存在同名');
+    }
+    c.eq(Number(mysqlQuery("SELECT COUNT(*) AS n FROM project_agents pa JOIN users u ON u.id = pa.user_id WHERE pa.project_id = 'hesio' AND LOWER(TRIM(u.name)) = LOWER('e2e 验收助手')", [], { db: opts.dbName })[0]?.n ?? -1), 1, 'DB：重名新增未落库（同名成员仍为 1 位）');
+
+    const analystCreated = await api(chen, 'POST', '/projects/hesio/agents', {
+      name: 'E2E 分析助手', roleTitle: '风险分析员', tools: ['analyze_dependencies'], accessScope: 'analysis',
+    });
+    if (expectStatus(c, analystCreated, 201, '新增 AI 协作成员（分析权限）')) {
+      c.eq(analystCreated.json?.accessScope, 'analysis', '分析成员 accessScope=analysis');
+      c.eq((analystCreated.json?.tools ?? []).join(','), 'analyze_dependencies', '分析成员 tools');
+    }
+    const renameConflict = await api(chen, 'PATCH', `/projects/hesio/agents/${projectAgent}`, { name: 'E2E 分析助手' });
+    if (expectError(c, renameConflict, 400, 'validation_error', '编辑改名为项目内已有成员同名')) {
+      c.ok((renameConflict.json?.error?.details ?? []).some((d) => d?.path === 'name' && String(d?.message ?? '').includes('已存在同名')), '改名冲突同样定位到 name 字段');
+    }
+    const sameNameEdit = await api(chen, 'PATCH', `/projects/hesio/agents/${analystCreated.json?.id}`, { name: 'E2E 分析助手', roleTitle: '风险分析员' });
+    if (expectStatus(c, sameNameEdit, 200, '编辑保留自己的姓名（不与自己冲突）')) c.eq(sameNameEdit.json?.name, 'E2E 分析助手', '保留原名生效');
+    const tempCreated = await api(chen, 'POST', '/projects/hesio/agents', { name: 'E2E 临时助手' });
+    if (expectStatus(c, tempCreated, 201, '新增 AI 协作成员（默认配置）')) {
+      c.eq(tempCreated.json?.roleTitle, 'AI 协作成员', '默认 roleTitle');
+      c.eq(tempCreated.json?.accessScope, 'project', '默认 accessScope=project');
+      c.ok(Array.isArray(tempCreated.json?.capabilities) && tempCreated.json.capabilities.length === 0, '默认 capabilities 为空数组');
+      c.ok(Array.isArray(tempCreated.json?.tools) && tempCreated.json.tools.length === 0, '默认 tools 为空数组');
+    }
+    c.eq(new Set([projectAgent, analystCreated.json?.id, tempCreated.json?.id]).size, 3, '同一项目新增的 AI 成员 id 各不相同');
+    expectError(c, await api(zhou, 'POST', '/projects/campus/agents', { name: '项目外助手' }), 403, 'forbidden', 'zhou 无法在非成员项目 campus 新增 AI 成员');
+
+    // 编辑：规则校验、部分字段保留、非 owner 拒绝、不存在成员 404
+    expectError(c, await api(wang, 'PATCH', `/projects/hesio/agents/${projectAgent}`, { name: '越权改名' }), 403, 'forbidden', 'wang（member）编辑 AI 成员');
+    expectError(c, await api(zhao, 'PATCH', `/projects/hesio/agents/${projectAgent}`, { name: '越权改名' }), 403, 'forbidden', 'zhao（viewer）编辑 AI 成员');
+    const badPatch = await api(chen, 'PATCH', `/projects/hesio/agents/${projectAgent}`, { roleTitle: '职'.repeat(61), capabilities: Array.from({ length: 9 }, (_, i) => `能力${i}`), tools: ['bad_tool'], accessScope: 'global' });
+    if (expectError(c, badPatch, 400, 'validation_error', '非法 PATCH 成员配置')) {
+      const paths = (badPatch.json?.error?.details ?? []).map((d) => d?.path);
+      for (const field of ['roleTitle', 'capabilities', 'tools', 'accessScope']) c.includes(paths, field, `PATCH 校验错误 details 含 ${field}`);
+    }
+    const edited = await api(chen, 'PATCH', `/projects/hesio/agents/${projectAgent}`, {
+      name: 'E2E 验收专家', roleTitle: '验收起草专家',
+      capabilities: ['验收标准', '测试设计', '边界分析'], tools: ['draft_acceptance', 'search_context'],
+    });
+    if (expectStatus(c, edited, 200, 'chen 编辑 AI 成员')) {
+      c.eq(edited.json?.name, 'E2E 验收专家', '编辑后 name');
+      c.eq(edited.json?.roleTitle, '验收起草专家', '编辑后 roleTitle');
+      c.eq((edited.json?.capabilities ?? []).join('|'), '验收标准|测试设计|边界分析', '编辑后 capabilities');
+      c.eq((edited.json?.tools ?? []).join('|'), 'draft_acceptance|search_context', '编辑后 tools');
+      c.eq(edited.json?.accessScope, 'project', '未传 accessScope 时保留原值');
+      c.eq(edited.json?.responsibilities, '根据事项描述起草可核对的验收条件。', '未传 responsibilities 时保留原值');
+    }
+    const partial = await api(chen, 'PATCH', `/projects/hesio/agents/${projectAgent}`, { responsibilities: '按验收条件逐条可复核，并标注证据。' });
+    if (expectStatus(c, partial, 200, 'chen 仅更新职责说明')) {
+      c.eq(partial.json?.responsibilities, '按验收条件逐条可复核，并标注证据。', '部分更新生效');
+      c.eq(partial.json?.name, 'E2E 验收专家', '部分更新不改 name');
+      c.eq((partial.json?.tools ?? []).join(','), 'draft_acceptance,search_context', '部分更新不改 tools');
+    }
+    expectError(c, await api(chen, 'PATCH', '/projects/hesio/agents/u-ai-not-exist', { name: '幽灵' }), 404, 'agent_not_found', '编辑不存在的 AI 成员');
+    expectError(c, await api(chen, 'DELETE', '/projects/hesio/agents/u-ai-not-exist'), 404, 'agent_not_found', '移除不存在的 AI 成员');
+
+    // 移除临时成员：viewer/member 拒绝；owner 移除后列表消失、成员关系删除、用户行保留、审计留痕
+    expectError(c, await api(wang, 'DELETE', `/projects/hesio/agents/${tempCreated.json?.id}`), 403, 'forbidden', 'wang 移除 AI 成员');
+    expectError(c, await api(zhao, 'DELETE', `/projects/hesio/agents/${tempCreated.json?.id}`), 403, 'forbidden', 'zhao 移除 AI 成员');
+    const removed = await api(chen, 'DELETE', `/projects/hesio/agents/${tempCreated.json?.id}`);
+    if (expectStatus(c, removed, 200, 'chen 移除临时 AI 成员')) {
+      c.eq(removed.json?.ok, true, '移除响应 ok=true');
+      c.eq(removed.json?.id, tempCreated.json?.id, '移除响应 id');
+    }
+    const afterRemove = await api(chen, 'GET', '/projects/hesio/agents');
+    if (expectStatus(c, afterRemove, 200, '移除后 GET /projects/hesio/agents')) {
+      const ids = idsOf(afterRemove.json?.items);
+      c.ok(!ids.includes(tempCreated.json?.id), '移除后列表不再包含临时成员');
+      c.includes(ids, projectAgent, '列表仍包含验收成员');
+      c.includes(ids, 'u-agent', '列表仍包含种子成员 u-agent');
+    }
+    c.eq(Number(mysqlQuery('SELECT COUNT(*) AS n FROM project_agents WHERE project_id = ? AND user_id = ?', ['hesio', tempCreated.json?.id], { db: opts.dbName })[0]?.n ?? -1), 0, 'DB：临时成员配置行已删除');
+    c.eq(Number(mysqlQuery('SELECT COUNT(*) AS n FROM project_members WHERE project_id = ? AND user_id = ?', ['hesio', tempCreated.json?.id], { db: opts.dbName })[0]?.n ?? -1), 0, 'DB：临时成员成员关系已删除');
+    const keptUser = mysqlQuery('SELECT type FROM users WHERE id = ?', [tempCreated.json?.id], { db: opts.dbName })[0];
+    c.eq(keptUser?.type, 'agent', 'DB：临时成员的 users 身份行保留');
+    const auditActionsOf = (targetId) => mysqlQuery('SELECT action FROM audit_log WHERE target_type = ? AND target_id = ?', ['project_agent', targetId], { db: opts.dbName }).map((r) => r.action).sort().join(',');
+    c.eq(auditActionsOf(projectAgent), 'create,update,update', '审计：验收成员 create + 全量编辑 update + 局部 PATCH update');
+    c.eq(auditActionsOf(analystCreated.json?.id), 'create,update', '审计：分析成员 create + 保留原名的编辑 update（撞名改名未产生审计）');
+    c.eq(auditActionsOf(tempCreated.json?.id), 'create,update', '审计：临时成员 create + 移除 update');
+    const auditRow = mysqlQuery("SELECT action, target_label, project_id, detail FROM audit_log WHERE target_type = 'project_agent' AND target_id = ? AND action = 'create'", [projectAgent], { db: opts.dbName })[0];
+    c.eq(auditRow?.project_id, 'hesio', '审计行 project_id=hesio');
+    c.match(String(auditRow?.target_label ?? ''), /E2E 验收助手/, '审计行 target_label 含成员名称');
+    c.match(String(auditRow?.detail ?? ''), /权限=project/, '审计行 detail 记录访问权限');
+    c.note(`创建 3 个 AI 成员（id 形如 u-ai…，能力/工具按选择去重、未知工具 400）；校验 details 覆盖 6 字段；owner-only 新增/编辑/移除；默认 roleTitle=AI 协作成员、accessScope=project；部分 PATCH 保留字段；移除临时成员保留 users 行与历史审计（project_agent: create+update）`);
+  });
+
+  await runCheck(G, 'API-34', 'FR-13 委派闭环：范围拒绝 → 接受/退回 → 负责人交还 → 通知 → 活动委派阻止移除 → 移除后不可委派', async (c) => {
+    const chen = sessions.get('chen');
+    const wang = sessions.get('wang');
+    const zhao = sessions.get('zhao');
+    const item = await api(chen, 'GET', '/items/HE-0159');
+    if (!expectStatus(c, item, 200, 'API-34 基线 GET /items/HE-0159')) return;
+    c.eq(item.json?.owner?.id, 'u-agent', '基线：API-31 后 HE-0159 owner=u-agent');
+    c.eq(item.json?.status, 'doing', '基线：HE-0159 status=doing');
+    const list = await api(chen, 'GET', '/projects/hesio/agents');
+    if (!expectStatus(c, list, 200, 'API-34 GET /projects/hesio/agents')) return;
+    const projectAgent = (list.json?.items ?? []).find((a) => a.name === 'E2E 验收专家')?.id;
+    const analyst = (list.json?.items ?? []).find((a) => a.name === 'E2E 分析助手')?.id;
+    if (!c.ok(Boolean(projectAgent) && Boolean(analyst), `前置：API-33 应已创建验收专家(${projectAgent})与分析助手(${analyst})`)) return;
+
+    // 1) 访问权限不含承接事项的 AI 成员委派被拒
+    expectError(c, await api(chen, 'POST', '/items/HE-0159/delegate', { agentId: analyst, note: '分析范围不承接' }), 403, 'agent_scope_denied', '委派给 analysis 权限成员');
+    const unchanged = await api(chen, 'GET', '/items/HE-0159');
+    if (expectStatus(c, unchanged, 200, '范围拒绝后 GET /items/HE-0159')) c.eq(unchanged.json?.owner?.id, 'u-agent', '范围拒绝后事项负责人不变');
+
+    // 2) 委派 → 接受 → 活动期间不可移除 → 退回
+    const first = await api(chen, 'POST', '/items/HE-0159/delegate', { agentId: projectAgent, note: 'E2E 退回重派' });
+    if (!expectStatus(c, first, 201, 'chen 委派 HE-0159→验收专家')) return;
+    const d1 = first.json?.id;
+    c.eq(first.json?.status, 'pending', '新委派 status=pending');
+    c.eq(first.json?.action, 'delegated', '新委派 action=delegated');
+    c.eq(first.json?.toAgent?.id, projectAgent, '新委派 toAgent 指向验收专家');
+    c.eq(first.json?.fromUser?.id, 'u-chen', '新委派 fromUser=u-chen');
+    const afterDelegate = await api(chen, 'GET', '/items/HE-0159');
+    if (expectStatus(c, afterDelegate, 200, '委派后 GET /items/HE-0159')) {
+      c.eq(afterDelegate.json?.owner?.id, projectAgent, '委派后事项 owner=验收专家');
+      c.eq(afterDelegate.json?.status, 'doing', '委派后事项 status 仍 doing');
+    }
+    // 待接受时：承接方可接受；非承接方接受 403
+    expectError(c, await api(zhao, 'POST', `/agent-delegations/${d1}/accept`), 403, 'forbidden', 'zhao 接受委派');
+    const accepted = await api(wang, 'POST', `/agent-delegations/${d1}/accept`);
+    if (expectStatus(c, accepted, 200, 'wang 接受委派')) {
+      c.eq(accepted.json?.status, 'accepted', '接受后 status=accepted');
+      c.eq(accepted.json?.action, 'accepted', '接受后 action=accepted');
+      c.eq(accepted.json?.note, 'E2E 退回重派', '接受不清空委派备注');
+    }
+    expectError(c, await api(wang, 'POST', `/agent-delegations/${d1}/accept`), 409, 'invalid_delegation_status', '重复接受委派');
+    expectError(c, await api(chen, 'POST', '/items/HE-0159/delegate', { agentId: projectAgent, note: '重复委派' }), 409, 'delegation_exists', 'accepted 期间重复委派同一 agent');
+    expectError(c, await api(chen, 'POST', '/items/HE-0159/delegate', { agentId: analyst, note: '范围拒绝优先' }), 403, 'agent_scope_denied', 'accepted 期间委派给非承接权限成员仍先报 403');
+    expectError(c, await api(zhao, 'POST', `/agent-delegations/${d1}/return`, { reason: 'viewer 退回' }), 403, 'forbidden', 'zhao 退回委派');
+    const blockedRemove = await api(chen, 'DELETE', `/projects/hesio/agents/${projectAgent}`);
+    if (expectError(c, blockedRemove, 409, 'agent_has_active_delegations', '有进行中委派时移除 AI 成员')) {
+      c.match(String(blockedRemove.json?.error?.message ?? ''), /1 条待接受或进行中的委派/, '移除冲突消息含活动委派数量');
+    }
+    const stillThere = await api(chen, 'GET', '/projects/hesio/agents');
+    if (expectStatus(c, stillThere, 200, '移除受阻后 GET /projects/hesio/agents')) c.includes(idsOf(stillThere.json?.items), projectAgent, '移除受阻后成员仍在列表');
+
+    const returned = await api(chen, 'POST', `/agent-delegations/${d1}/return`, { reason: '需求范围调整，先退回' });
+    if (expectStatus(c, returned, 200, 'chen 退回已接受委派')) {
+      c.eq(returned.json?.status, 'returned', '退回后 status=returned');
+      c.eq(returned.json?.action, 'returned', '退回后 action=returned');
+      c.eq(returned.json?.note, 'E2E 退回重派\n退回原因：需求范围调整，先退回', '退回备注保留原备注并追加退回原因');
+    }
+    const afterReturn = await api(chen, 'GET', '/items/HE-0159');
+    if (expectStatus(c, afterReturn, 200, '退回后 GET /items/HE-0159')) {
+      c.eq(afterReturn.json?.owner?.id, 'u-chen', '退回后事项负责人交还委派人 u-chen');
+      c.eq(afterReturn.json?.status, 'doing', '退回后事项 status 仍 doing');
+    }
+    expectError(c, await api(chen, 'POST', `/agent-delegations/${d1}/return`, { reason: '再退一次' }), 409, 'invalid_delegation_status', '重复退回');
+    expectError(c, await api(wang, 'POST', `/agent-delegations/${d1}/complete`, { note: '退回后完成' }), 409, 'invalid_delegation_status', '退回后不可再完成');
+    expectError(c, await api(wang, 'POST', `/agent-delegations/${d1}/accept`), 409, 'invalid_delegation_status', '退回后不可再接受');
+    const chenNotes = await api(chen, 'GET', '/notifications?unread=1');
+    if (expectStatus(c, chenNotes, 200, 'chen GET /notifications?unread=1')) {
+      const n = (chenNotes.json?.items ?? []).find((x) => x.title === '委派被退回' && x.linkTo === '/items/HE-0159');
+      if (c.ok(Boolean(n), '委派人收到「委派被退回」通知（linkTo=/items/HE-0159）')) {
+        c.eq(n.detail, '需求范围调整，先退回', '退回通知 detail=退回原因');
+        c.eq(n.read, false, '退回通知未读');
+      }
+    }
+
+    // 3) 待接受状态可直接退回（无原因时备注保留原值、不追加退回原因）
+    const second = await api(chen, 'POST', '/items/HE-0159/delegate', { agentId: projectAgent, note: 'E2E 待接受退回' });
+    if (!expectStatus(c, second, 201, '第二次委派（待接受退回）')) return;
+    const d2 = second.json?.id;
+    expectError(c, await api(wang, 'POST', `/agent-delegations/${d2}/complete`, { note: '未接受就完成' }), 409, 'invalid_delegation_status', 'pending 状态直接完成');
+    const returnedPending = await api(chen, 'POST', `/agent-delegations/${d2}/return`, {});
+    if (expectStatus(c, returnedPending, 200, 'pending 状态直接退回（无原因）')) {
+      c.eq(returnedPending.json?.status, 'returned', 'pending 退回后 status=returned');
+      c.eq(returnedPending.json?.note, 'E2E 待接受退回', '无退回原因时备注保持原委派说明');
+    }
+    const afterPendingReturn = await api(chen, 'GET', '/items/HE-0159');
+    if (expectStatus(c, afterPendingReturn, 200, 'pending 退回后 GET /items/HE-0159')) c.eq(afterPendingReturn.json?.owner?.id, 'u-chen', 'pending 退回后事项负责人交还 u-chen');
+
+    // 4) 正常完成路径：委派 → 接受 → 委派人确认完成；事项负责人保持为 agent
+    const third = await api(chen, 'POST', '/items/HE-0159/delegate', { agentId: projectAgent, note: 'E2E 完成路径' });
+    if (!expectStatus(c, third, 201, '第三次委派（完成路径）')) return;
+    const d3 = third.json?.id;
+    const acc3 = await api(wang, 'POST', `/agent-delegations/${d3}/accept`);
+    if (expectStatus(c, acc3, 200, '接受第三次委派')) c.eq(acc3.json?.status, 'accepted', '第三次委派 accepted');
+    const completed = await api(chen, 'POST', `/agent-delegations/${d3}/complete`, { note: 'E2E 确认交付成果' });
+    if (expectStatus(c, completed, 200, 'chen 以委派人身份确认完成委派')) {
+      c.eq(completed.json?.status, 'completed', '完成后 status=completed');
+      c.eq(completed.json?.action, 'completed', '完成后 action=completed');
+      c.eq(completed.json?.note, 'E2E 确认交付成果', '完成后 note 记录交付说明');
+    }
+    expectError(c, await api(chen, 'POST', `/agent-delegations/${d3}/complete`, { note: '重复完成' }), 409, 'invalid_delegation_status', '重复完成委派');
+    expectError(c, await api(chen, 'POST', `/agent-delegations/${d3}/return`, { reason: '完成后退回' }), 409, 'invalid_delegation_status', '完成后不可退回');
+    const afterComplete = await api(chen, 'GET', '/items/HE-0159');
+    if (expectStatus(c, afterComplete, 200, '完成后 GET /items/HE-0159')) {
+      c.eq(afterComplete.json?.owner?.id, projectAgent, '完成后事项负责人仍为验收专家');
+      c.eq(afterComplete.json?.status, 'doing', '完成后事项 status 仍 doing');
+    }
+    const doneNotes = await api(chen, 'GET', '/notifications?unread=1');
+    if (expectStatus(c, doneNotes, 200, '完成后 chen GET /notifications?unread=1')) {
+      const n = (doneNotes.json?.items ?? []).find((x) => x.title === '委派已完成' && x.detail === 'E2E 确认交付成果');
+      if (c.ok(Boolean(n), '委派人收到「委派已完成」通知（detail=交付说明）')) c.eq(n.linkTo, '/items/HE-0159', '完成通知 linkTo');
+    }
+    const dto3 = await api(chen, 'GET', '/projects/hesio/delegations?itemId=HE-0159');
+    if (expectStatus(c, dto3, 200, 'GET /projects/hesio/delegations?itemId=HE-0159')) {
+      const mine = (dto3.json?.items ?? []).filter((d) => d.itemId === 'HE-0159' && d.toAgent?.id === projectAgent);
+      c.eq(mine.length, 3, 'API-34 产生 3 条验收专家委派记录');
+      const statuses = mine.map((d) => `${d.status}:${d.action}`).sort().join('|');
+      c.eq(statuses, 'completed:completed|returned:returned|returned:returned', '三条委派最终状态/action 汇总');
+    }
+
+    // 5) 审计动作（按最终事件核对集合，避免同毫秒 uuid 排序歧义）
+    const actionsOf = (dlgId) => mysqlQuery('SELECT action FROM audit_log WHERE target_type = ? AND target_id = ?', ['agent_delegation', dlgId], { db: opts.dbName }).map((r) => r.action).sort().join(',');
+    c.eq(actionsOf(d1), 'accept,create,reject', '审计：d1 create + accept + reject（退回）');
+    c.eq(actionsOf(d2), 'create,reject', '审计：d2 create + reject（pending 直接退回）');
+    c.eq(actionsOf(d3), 'accept,create,update', '审计：d3 create + accept + update（完成）');
+    c.eq(mysqlQuery('SELECT status, action FROM agent_delegations WHERE id = ?', [d3], { db: opts.dbName })[0]?.status, 'completed', 'DB：d3 状态落库 completed');
+    c.eq(mysqlQuery('SELECT status, action FROM agent_delegations WHERE id = ?', [d1], { db: opts.dbName })[0]?.action, 'returned', 'DB：d1 action 落库 returned');
+
+    // 6) 无活动委派后可移除；移除后列表消失、历史委派保留、不能再被委派
+    const rmMain = await api(chen, 'DELETE', `/projects/hesio/agents/${projectAgent}`);
+    if (expectStatus(c, rmMain, 200, '完成后移除验收专家')) c.eq(rmMain.json?.id, projectAgent, '移除响应 id=验收专家');
+    const rmAnalyst = await api(chen, 'DELETE', `/projects/hesio/agents/${analyst}`);
+    if (expectStatus(c, rmAnalyst, 200, '移除分析助手')) c.eq(rmAnalyst.json?.ok, true, '移除分析助手 ok=true');
+    const finalList = await api(chen, 'GET', '/projects/hesio/agents');
+    if (expectStatus(c, finalList, 200, '清理后 GET /projects/hesio/agents')) {
+      c.eq(idsOf(finalList.json?.items).join(','), 'u-agent', '清理后只剩种子 AI 成员 u-agent');
+    }
+    const history = await api(chen, 'GET', '/projects/hesio/delegations?itemId=HE-0159');
+    if (expectStatus(c, history, 200, '移除后历史委派列表仍可读')) {
+      const mine = (history.json?.items ?? []).filter((d) => d.toAgent?.id === projectAgent);
+      c.eq(mine.length, 3, '移除成员后历史委派 3 条仍保留');
+      c.ok(mine.every((d) => d.toAgent?.name === 'E2E 验收专家'), '历史委派仍带承接成员显示名');
+    }
+    expectError(c, await api(chen, 'POST', '/items/HE-0159/delegate', { agentId: projectAgent, note: '移除后再委派' }), 400, 'agent_not_found', '委派给已移除的 AI 成员');
+    c.eq(auditActionsOf2(projectAgent), 'create,update,update,update', '审计：验收专家 create + 两次编辑 update + 移除 update');
+    c.eq(auditActionsOf2(analyst), 'create,update,update', '审计：分析助手 create + 保留原名编辑 update + 移除 update');
+    c.note('范围拒绝 403 agent_scope_denied；委派→201 pending owner→agent；accepted 期间重复委派 409 delegation_exists、移除 409 agent_has_active_delegations；退回（accepted/pending）→returned、备注追加/保留原因、负责人交还 u-chen、审计 reject、委派人收到通知；完成→completed/completed、负责人保持 agent、通知委派人；完成后可移除成员且历史委派 3 条保留、再委派 400 agent_not_found');
+
+    function auditActionsOf2(targetId) {
+      return mysqlQuery('SELECT action FROM audit_log WHERE target_type = ? AND target_id = ?', ['project_agent', targetId], { db: opts.dbName }).map((r) => r.action).sort().join(',');
+    }
+
+    // 收尾留存样例：供只读数据约束检查 AG-03 验证「同项目唯一姓名」在有配置数据时成立
+    const retained = await api(chen, 'POST', '/projects/hesio/agents', { name: 'E2E 留存助手', roleTitle: '收尾留存样例' });
+    if (expectStatus(c, retained, 201, '收尾新增留存 AI 成员（供 AG-03 数据检查）')) {
+      c.eq(retained.json?.name, 'E2E 留存助手', '留存成员姓名');
+      c.eq(retained.json?.delegationStats?.total, 0, '留存成员无委派');
+    }
   });
 }
 

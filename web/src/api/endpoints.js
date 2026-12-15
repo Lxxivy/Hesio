@@ -97,6 +97,10 @@ export const endpoints = {
   delegations: {
     // 可选 AI 成员列表（t3 额外提供）
     agents: () => '/agents',
+    agentCatalog: () => '/agents/catalog',
+    projectAgents: (projectId) => `/projects/${seg(projectId)}/agents`,
+    projectAgent: (projectId, userId) => `/projects/${seg(projectId)}/agents/${seg(userId)}`,
+    list: (projectId) => `/projects/${seg(projectId)}/delegations`,
     accept: (delegationId) => `/agent-delegations/${seg(delegationId)}/accept`,
     complete: (delegationId) => `/agent-delegations/${seg(delegationId)}/complete`,
     return: (delegationId) => `/agent-delegations/${seg(delegationId)}/return`,

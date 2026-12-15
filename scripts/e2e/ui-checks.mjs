@@ -1,4 +1,4 @@
-// 前端 13 个 hash 路由的 headless Chrome 渲染检查（CDP，无第三方依赖）。
+// 前端 14 个 hash 路由的 headless Chrome 渲染检查（CDP，无第三方依赖）。
 // 断言：路由路径正确、页面有且可读到主标题（h1）、无未捕获异常 / console.error / 非预期失败请求 / 非预期 4xx-5xx。
 
 import path from 'node:path';
@@ -127,6 +127,20 @@ function routeList(targets) {
         new RegExp(`^/api/projects/${pid}/ai/proposals$`),
         new RegExp(`^/api/projects/${pid}/ai/runs\\?limit=`),
         /^\/api\/ai\/wallet$/,
+      ],
+    },
+    {
+      id: 'UI-ROUTE-14',
+      path: `/agents?project=${pid}`,
+      expectPath: '/agents',
+      label: 'AI 协作成员',
+      apiExpect: [
+        /^\/api\/projects$/,
+        new RegExp(`^/api/projects/${pid}$`),
+        new RegExp(`^/api/projects/${pid}/agents$`),
+        new RegExp(`^/api/projects/${pid}/delegations$`),
+        new RegExp(`^/api/projects/${pid}/items(\\?|$)`),
+        /^\/api\/agents\/catalog$/,
       ],
     },
   ];
@@ -322,7 +336,7 @@ export async function runUiChecks() {
       c.note(`hash=${probe?.hash}；h1=「${probe?.h1s?.[0] ?? ''}」；title=「${probe?.title ?? ''}」；bodyLength=${probe?.bodyLength}；API ${apiOk.length} 个 2xx 调用（${apiBrief.slice(0, 300)}）${apiExpectNote}；预期 401 守卫探针 ${collector.authProbe401 ?? 0} 次`);
     };
 
-    // --- 13 个路由：先以匿名态打开 /login 与 /register ---
+    // --- 14 个路由：先以匿名态打开 /login 与 /register ---
     const anonymousRoutes = routes.filter((route) => route.anonymous);
     const appRoutes = routes.filter((route) => !route.anonymous);
     let loginSucceeded = false;

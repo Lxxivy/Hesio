@@ -9,7 +9,9 @@ import com.hesio.common.ProjectAccessService;
 import com.hesio.common.Web;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -76,6 +78,57 @@ public class AgentsController {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("items", agents.listDelegations(String.valueOf(granted.project().get("id")), itemId));
         return result;
+    }
+
+    // ------------------------------------------------------------------ AI 协作成员配置（FR-13）
+
+    /** 可调用工具与访问权限目录（登录即可读取，供前端渲染选项）。 */
+    @GetMapping("/agents/catalog")
+    public Map<String, Object> catalog() {
+        AuthContext.require();
+        return agents.catalog();
+    }
+
+    /** 项目 AI 协作成员列表（含职责/能力/工具/访问权限/委派统计）；项目成员可读。 */
+    @GetMapping("/projects/{projectId}/agents")
+    public Map<String, Object> listProjectAgents(@PathVariable String projectId) {
+        AuthUser actor = AuthContext.require();
+        ProjectAccess granted = access.requireProjectAccess(projectId, actor.id, READ_ROLES);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("items", agents.listAgentProfiles(String.valueOf(granted.project().get("id"))));
+        return result;
+    }
+
+    /** 新增 AI 协作成员：仅项目 owner。 */
+    @PostMapping("/projects/{projectId}/agents")
+    public ResponseEntity<Map<String, Object>> createProjectAgent(@PathVariable String projectId,
+                                                                  @RequestBody(required = false) Map<String, Object> body,
+                                                                  HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        ProjectAccess granted = access.requireProjectAccess(projectId, actor.id, "owner");
+        Map<String, Object> agent = agents.createAgent(actor, String.valueOf(granted.project().get("id")),
+                body == null ? Map.of() : body, Web.ip(request));
+        return ResponseEntity.status(201).body(agent);
+    }
+
+    /** 编辑 AI 协作成员配置（名称/角色职责/职责说明/能力标签/可调用工具/访问权限）：仅 owner。 */
+    @PatchMapping("/projects/{projectId}/agents/{userId}")
+    public Map<String, Object> updateProjectAgent(@PathVariable String projectId, @PathVariable String userId,
+                                                  @RequestBody(required = false) Map<String, Object> body,
+                                                  HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        ProjectAccess granted = access.requireProjectAccess(projectId, actor.id, "owner");
+        return agents.updateAgent(actor, String.valueOf(granted.project().get("id")), userId,
+                body == null ? Map.of() : body, Web.ip(request));
+    }
+
+    /** 移除 AI 协作成员（存在待接受/已接受的委派时 409）：仅 owner。历史委派与审计保留。 */
+    @DeleteMapping("/projects/{projectId}/agents/{userId}")
+    public Map<String, Object> removeProjectAgent(@PathVariable String projectId, @PathVariable String userId,
+                                                  HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        ProjectAccess granted = access.requireProjectAccess(projectId, actor.id, "owner");
+        return agents.removeAgent(actor, String.valueOf(granted.project().get("id")), userId, Web.ip(request));
     }
 
     @PostMapping("/items/{itemId}/delegate")
@@ -157,6 +210,34 @@ public class AgentsController {
         if (!issues.isEmpty()) throw ApiException.validation(issues);
 
         return agents.completeDelegation(actor, delegationId, note, Web.ip(request));
+    }
+
+    /** 退回委派（待接受或已接受）：写入 reason/note 作为退回原因。 */
+    @PostMapping("/agent-delegations/{delegationId}/return")
+    public Map<String, Object> returnDelegation(@PathVariable String delegationId,
+                                                @RequestBody(required = false) Map<String, Object> body,
+                                                HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        requireDelegationActor(delegationId, actor);
+
+        Map<String, Object> input = body == null ? Map.of() : body;
+        List<Map<String, Object>> issues = new ArrayList<>();
+        String reason = null;
+        for (String key : new String[]{"reason", "note"}) {
+            if (!input.containsKey(key)) continue;
+            Object raw = input.get(key);
+            if (raw == null) continue;
+            if (!(raw instanceof String s)) {
+                issues.add(issue(key, "退回原因必须是字符串"));
+            } else if (s.length() > 300) {
+                issues.add(issue(key, "退回原因不能超过 300 个字符"));
+            } else if (reason == null) {
+                reason = s;
+            }
+        }
+        if (!issues.isEmpty()) throw ApiException.validation(issues);
+
+        return agents.returnDelegation(actor, delegationId, reason, Web.ip(request));
     }
 
     private void requireDelegationActor(String delegationId, AuthUser actor) {
