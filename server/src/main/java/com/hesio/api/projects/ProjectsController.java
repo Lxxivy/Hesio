@@ -566,6 +566,36 @@ public class ProjectsController {
         return out;
     }
 
+    /**
+     * FR-01 邀请成员前的账号检索：仅项目负责人可用，只返回尚未加入本项目的人类账号。
+     * 关键词按字面子串匹配用户名 / 姓名 / 简称 / 邮箱（不区分大小写）；不返回 agent 账号。
+     */
+    @GetMapping("/projects/{projectId}/member-candidates")
+    public Object searchMemberCandidates(@PathVariable String projectId,
+                                         @RequestParam(required = false) String q,
+                                         @RequestParam(required = false) String limit) {
+        AuthUser actor = AuthContext.require();
+        guard(projectId, actor, OWNER_ROLES);
+        projects.requireProjectRow(projectId);
+        V v = new V();
+        String keyword = q == null ? "" : trimJs(q);
+        if (keyword.isEmpty()) v.add("q", "请输入姓名、用户名或邮箱关键词");
+        else if (keyword.length() > 60) v.add("q", "关键词不能超过 60 个字符");
+        int max = 8;
+        if (limit != null && !limit.isEmpty()) {
+            try {
+                max = Integer.parseInt(trimJs(limit));
+            } catch (NumberFormatException e) {
+                v.add("limit", "limit 必须是 1–20 的整数");
+            }
+            if (max < 1 || max > 20) v.add("limit", "limit 必须是 1–20 的整数");
+        }
+        v.fail();
+        LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+        out.put("items", projects.searchMemberCandidates(projectId, keyword, max));
+        return out;
+    }
+
     @PostMapping("/projects/{projectId}/members")
     public ResponseEntity<Object> addMember(@PathVariable String projectId,
                                             @RequestBody(required = false) Map<String, Object> rawBody,

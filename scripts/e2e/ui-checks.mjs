@@ -1,4 +1,4 @@
-// 前端 17 个 hash 路由（含设置页数据面板 ?section=data）的 headless Chrome 渲染检查（CDP，无第三方依赖）。
+// 前端 18 个 hash 路由（含设置页数据面板 ?section=data、项目成员 /members）的 headless Chrome 渲染检查（CDP，无第三方依赖）。
 // 断言：路由路径正确、页面有且可读到主标题（h1）、无未捕获异常 / console.error / 非预期失败请求 / 非预期 4xx-5xx。
 
 import path from 'node:path';
@@ -172,6 +172,13 @@ function routeList(targets) {
       expectPath: '/settings',
       label: '设置 · 数据导出、备份与恢复',
       apiExpect: [/^\/api\/projects$/],
+    },
+    {
+      id: 'UI-ROUTE-18',
+      path: `/members?project=${pid}`,
+      expectPath: '/members',
+      label: '项目成员',
+      apiExpect: [/^\/api\/projects$/, new RegExp(`^/api/projects/${pid}$`)],
     },
   ];
 }

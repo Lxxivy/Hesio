@@ -808,3 +808,64 @@ interface AuditLogDto {
 - 设置页（任何已登录用户可见）：项目下拉仅列出当前账号有权访问的项目，显示 `名称 · 角色`；`导出项目 JSON`、`导出事项 CSV` 对所有角色可用（浏览器下载对应附件）；`生成并下载完整备份` 仅 owner 可用，非 owner 按钮禁用并提示；`从备份恢复…` 打开本地文件选择，读取上限 8 MB，提交前在前端先判断是否为 JSON 及 `format`，最终以服务端校验为准；成功后提示恢复摘要（事项/讨论/画布节点数）并跳转到新项目看板 `/project/<新 id>/board`。无项目时面板显示空态说明。导出/备份通过 Blob 下载并提示成功；失败显示服务端可读消息。
 - `scripts/e2e/data-checks.mjs`：`DT-01` 导出权限与范围（viewer/member/owner 均可、非成员 403、匿名 401）、JSON 结构/脱敏（无密码、无 aiSettings、无凭证）、CSV 字节级 BOM/表头/转义/公式注入防护；`DT-02` 备份仅 owner、格式/版本/校验和稳定性与摘要、连续两次 checksum 一致、备份附件头；`DT-03` 恢复参数校验（匿名 401、空体/非 JSON/错误 format/错误 version/缺 data/篡改 data/伪造 checksum/直接提交导出文件均 400 且不创建项目）；`DT-04` 同库往返恢复（成员映射、原 owner 降级、引用重建、画布小数坐标与 checksum 保持、审计仅一条、原项目不被修改、再次恢复生成独立副本、项目隔离）。
 - `scripts/e2e/ui-checks.mjs` 的 `UI-ROUTE-17` 验证 `/settings?section=data` 路由渲染；真实浏览器全流程见 `.runtime/ui-data-check.mjs`（导出下载、owner 生成备份、member 禁用备份、上传损坏备份报错、合法备份恢复跳转新项目并核对事项与审计、截图 `.runtime/shots/data-*.png`）。
+
+---
+
+## 14. 项目成员管理（FR-01 成员与角色补全）
+
+实现：`server/src/main/java/com/hesio/api/projects/ProjectsController.java`、`ProjectsService.java`（成员查询、候选检索与写操作校验）；前端 `web/src/views/MembersView.vue`（路由 `/#/members?project=…`）、`web/src/api/projects.js`、`web/src/api/endpoints.js`；端到端用例 `scripts/e2e/members-checks.mjs`（`MB-01`～`MB-06`）与 `scripts/e2e/ui-checks.mjs`（`UI-ROUTE-18`）。第 3 节端点表中的 `GET /api/projects/:projectId/members` 为基础读取；本节为完整的成员邀请、角色与负责人管理层。
+
+### 14.1 角色与不变量
+
+- 成员角色取值 `owner`（负责人）、`member`（成员）、`viewer`（只读）。每个项目有且仅有一个 `owner`，由 `projects.owner_id` 与 `project_members.role='owner'` 共同表达，成员行 `(project_id, user_id)` 唯一。
+- 读取成员名单：任何项目成员（owner / member / viewer）均可；写操作（候选检索、邀请、改角色/转让、移除）**仅现任 owner**，其余角色与项目外账号返回 `403 forbidden`。未登录 `401 unauthorized`；项目不存在 `404 not_found`（`项目不存在`）。
+- **只管理人类账号**：成员接口仅接受 `users.type='human'` 的目标。AI 协作成员（`type='agent'`）的生命周期归第 10 节 AI 协作接口（`project_agents` 画像与 `project_members` 成员关系同步维护）；通过成员接口邀请/改角色/移除 AI 账号一律 `400 validation_error` 拒绝，不产生无画像的 AI 成员或孤立的 AI 配置。
+- 所有写操作单事务执行并写入一条只追加审计；失败尝试不写审计、不改变数据。写操作均以服务端校验为准，返回最新完整成员名单（见 14.2）。
+
+### 14.2 成员与候选 DTO
+
+- 成员响应形如 `{ "items": [ { "user": { "id", "username", "name", "shortName", "email", "type", "title", "avatarColor", "createdAt" }, "role": "owner|member|viewer", "joinedAt": "ISO8601" } ] }`。按 `owner → member → viewer` 排序，同角色按 `joined_at ASC, name ASC`；AI 成员以其成员角色（通常 `member`）参与排序，`user.type='agent'`。不返回密码哈希或会话。
+- 候选用户为同类公开资料对象（`id/username/name/shortName/email/type/title/avatarColor/createdAt`，不含凭证），始终 `type='human'` 且不是当前项目成员。
+- 校验错误统一 `400 validation_error`，`error.details` 为 `[{ path, message }]`；业务冲突 `409 conflict`；未找到 `404 not_found`。
+
+### 14.3 端点
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/projects/:projectId/members` | 项目成员 | 成员名单 `{items}`（见 14.2） |
+| GET | `/api/projects/:projectId/member-candidates?q=…&limit=…` | owner | 检索可邀请的人类账号候选 `{items:[user]}` |
+| POST | `/api/projects/:projectId/members` | owner | 邀请用户加入项目，成功 `201 {items}`（加入后的完整名单） |
+| PATCH | `/api/projects/:projectId/members/:userId` | owner | 变更角色；`role=owner` 即原子转让负责人，成功 `200 {items}` |
+| DELETE | `/api/projects/:projectId/members/:userId` | owner | 移除成员，成功 `200 {items}`（移除后的完整名单） |
+
+**候选检索 `GET …/member-candidates`**：`q` 必填（服务端先做 JS 风格 trim，空白返回校验错误「请输入姓名、用户名或邮箱关键词」；长度上限 60，超出「关键词不能超过 60 个字符」）。`limit` 可选，默认 `8`，须为 1–20 的整数，否则校验错误「limit 必须是 1–20 的整数」。匹配在全部人类账号中对 `username / name / short_name / email` 做**整串不区分大小写子串**匹配（SQL `LOCATE`，`%`、`_` 按字面，不做分词）；排除 `type≠'human'` 与已是项目成员的用户。排序：用户名或邮箱与关键词完全相等者优先，其次 `name ASC, id ASC`，最多 `limit` 条。非 owner 含普通成员/只读成员返回 `403 forbidden`。
+
+**邀请 `POST …/members`**：请求体 `{ "userId": "<用户 id>", "role": "member" | "viewer" | "owner" }`；`userId` 必填非空字符串，`role` 省略时默认 `member`，非法取值校验错误。规则与错误：
+
+- 用户不存在 → `404 not_found`「用户不存在」；目标 `type='agent'` → `400 validation_error`「仅支持邀请人类账号；AI 协作成员请在「AI 协作」页管理」；已是成员 → `409 conflict`「该用户已是项目成员」。
+- 邀请为普通成员/只读直接写入；**邀请接口永远不会授予负责人**：目标是现任负责人（或任一已有成员）时先命中「该用户已是项目成员」，其他非成员用户传 `role='owner'` → `409 conflict`「项目已存在负责人，请使用角色变更接口转让」（转让必须走 PATCH）。
+- 成功后立即可用：被邀请者会话无需刷新即获得对应角色权限（成员可写、只读仅读），项目列表可见；审计动作 `create`。
+
+**变更角色 / 转让负责人 `PATCH …/members/:userId`**：请求体 `{ "role": "owner" | "member" | "viewer" }`（必填，枚举非法 → `400 validation_error`）。规则与错误：
+
+- 目标不是项目成员 → `404 not_found`「该项目中没有此成员」；目标为 AI 成员 → `400 validation_error`「AI 协作成员的职责与权限请在「AI 协作」页管理」；新旧角色相同 → `400 validation_error`「角色未发生变化」。
+- 非 `owner` 的新角色：直接更新目标成员行（`member` ↔ `viewer` 即时生效——降为只读立即失去写权限，升为成员立即获得写权限）。若目标是现任负责人且试图改为非 owner → `409 conflict`「不能直接降级负责人，请先转让负责人」（不能绕过转让直接产生无 owner 状态）。
+- `role='owner'`：**转让负责人**。同一事务内先把原负责人成员行更新为 `member`，再把目标成员行更新为 `owner`，并更新 `projects.owner_id=目标用户` 与 `projects.updated_at`；不限目标原角色（`member` 或 `viewer` 均可被转让）。完成后原负责人立即失去 owner 专属能力（管理成员、备份、审批等）并成为普通成员，新负责人立即获得完整管理权，唯一 owner 不变量保持；审计只写一条 `update`。
+- 成功响应 `200 {items}` 为更新后的完整成员名单。
+
+**移除成员 `DELETE …/members/:userId`**：目标不是成员 → `404 not_found`「该项目中没有此成员」；目标为 AI 成员 → `400 validation_error`「AI 协作成员请在「AI 协作」页移除」；目标是现任负责人 → `409 conflict`「不能移除项目负责人，请先转让负责人」。成功后删除 `project_members` 关系并返回剩余名单 `200 {items}`：被移除者立即失去项目全部读写与项目可见性，但 `users` 账号、历史操作审计与其已创建的事项/讨论保留；可再次通过邀请恢复成员关系。
+
+### 14.4 审计留痕
+
+- 每次成功写操作在 `audit_log` 追加一条记录（`actor` 为操作者、`project_id` 为项目），`target_type="project_member"`，`target_id="<projectId>:<userId>"`：
+  - 邀请：`action="create"`，`message="新增项目成员"`，`label="<key> · <userId> (<role>)"`，`before=null`，`after={userId, role}`。
+  - 变更角色：`action="update"`，`message="变更项目成员角色"`，`label="<key> · <userId> (<旧角色> → <新角色>)"`，`before={userId, role:<旧>}`，`after={userId, role:<新>}`（`before/after` 只记录被 PATCH 的目标成员；所有成员角色与 `projects.owner_id` 的完整结果见同一事务与响应名单）。
+  - 转让负责人：同样只追加一条 `action="update"`，`message="变更项目成员角色"`，`target_id` 指向新负责人，`before={userId:<新负责人>, role:<其原角色>}`、`after={userId:<新负责人>, role:"owner"}`；原负责人降为 `member` 体现在成员名单与成员表中，不另写一条审计。
+  - 移除：`action="update"`，`message="移除项目成员"`，`label="<key> · <userId>"`，`before={userId, role:<旧>}`，`after=null`。
+- 被拒绝的邀请/改角色/移除（403、404、409、400）不产生新的审计记录；`audit_log` 由数据库触发器保持只追加（不可 UPDATE/DELETE）。
+
+### 14.5 前端与自动化对照
+
+- 前端入口「项目成员」页 `/#/members?project=…`（侧栏及 `web/src/router/index.js`，`api/projects.js` 的 `listMembers / searchMemberCandidates / addProjectMember / updateProjectMemberRole / removeProjectMember`）。页面结构、交互与截图说明见 `docs/design/Hesio-UI原型设计说明.md` 第 9.6 节。UI 为纯前端调用既有 REST 接口，无额外后端专用端点。
+- `scripts/e2e/members-checks.mjs`：`MB-01` 候选检索（仅 owner；姓名/用户名/不区分大小写、`%` 字面、排除已有成员与 AI 账号、分页边界、非法查询）；`MB-02` 邀请成员与角色权限（201、立即生效、只读不可写/不可管理、重复/非法/越权拒绝并写审计）；`MB-03` 角色变更与负责人转让（成员↔只读、角色未变/非法/非成员/负责人自降被拒、转让后新负责人完整管理权、唯一 owner 不变量）；`MB-04` 移除成员（权限、立即失效、重复 404、重新邀请恢复、候选恢复）；`MB-05` AI 成员隔离（成员接口不得邀请/改角色/移除 AI 账号，AI 协作接口移除后成员关系同步清理）；`MB-06` 审计与不变量（每条成功写操作恰一条审计、失败不写、目标/动作/前后值、`owner_id` 与成员角色一致）。
+- 修复记录（2026-12-16）：此前通用成员写接口未限制账号类型——owner 可通过 `POST/PATCH/DELETE /members` 直接操作 AI 成员账号，可能生成缺少 `project_agents` 画像的 AI 成员或移除成员后残留画像；本轮新增 `assertHumanMemberTarget` 硬化并由 `MB-05` 回归。成员管理界面此前完全缺失，本轮补齐前端与自动化。

@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-12 数据导出/备份/恢复 → 17 条路由（含 /ai、/agents、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板交互 headless Chrome
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-01 成员管理 → FR-12 数据导出/备份/恢复 → 18 条路由（含 /ai、/agents、/members、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板/项目成员页交互 headless Chrome
 pnpm run e2e
 ```
 
@@ -77,7 +77,7 @@ pnpm run e2e
 ## 技术结构
 
 ```text
-web/                               Vue 3 + Vite 前端（17 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/project/:projectId/list 事项列表、/project/:projectId/canvas 自由画布与 /settings 设置页；统一 API 客户端，5 套外观主题）
+web/                               Vue 3 + Vite 前端（18 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/members 项目成员、/project/:projectId/list 事项列表、/project/:projectId/canvas 自由画布与 /settings 设置页；统一 API 客户端，5 套外观主题）
 server/
   build.gradle / gradlew*          Gradle Wrapper（Spring Boot 3.5.5、Java 21）
   src/main/java/com/hesio/
@@ -166,6 +166,18 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **从备份恢复**（任意已登录的人类账号；AI 协作成员账号不可恢复）：`POST /api/projects/restore`，请求体为备份文件**原始文本**。`format`/`version`/`data`/`checksum` 全部通过校验才会在一个事务中创建**新项目**，不覆盖任何已有项目（重复恢复会再生成独立副本）；新项目编号自动追加后缀（如原 `HESIO` → `HESIO-2`、`HESIO-3`），恢复者成为新项目 owner，原 owner 若在成员中降为 member、其他成员角色保持，AI 成员按用户名重新绑定为 `type=agent` 成员并恢复 `project_agents` 配置（职责、能力、工具、访问范围），委派历史、画布坐标、讨论消息、验收与依赖等原 id 引用关系完整重建。**不恢复**通知、AI 提取建议/运行记录、AI 设置与密钥、钱包与额度流水；恢复本身只在新项目写一条审计（`target_type=project`，动作 `create`，说明来自备份恢复）。校验或解析失败统一返回 `400 invalid_backup`（可读消息区分空文件、非 JSON、格式/版本不支持、缺 data、校验失败），且不产生部分数据；未登录 `401`。备份文件上限 8 MB（前端读取后原样提交）。
 - 接口契约见 `docs/design/api-contract.md` 第 13 节；自动化验证见 `scripts/e2e/data-checks.mjs`（`DT-01`～`DT-04`：导出权限与脱敏/CSV 转义与注入防护、备份结构与校验和稳定、坏备份拒绝、同库往返恢复含成员映射与项目隔离），浏览器回归见 `.runtime/ui-data-check.mjs`（截图 `.runtime/shots/data-*.png`）。
 
+### 项目成员管理（FR-01 成员与角色）
+
+左侧导航「项目成员」（`/#/members?project=<projectId>`）把服务端已有的成员接口补成可操作的完整界面，项目负责人和普通成员均可进入查看（只读成员同样能看名单，但不能写入）：
+
+- **页面内容**：顶部项目切换器（只列当前账号参与的项目）、四张统计卡（项目成员、人类成员含角色分布、只读成员、AI 协作成员）和按角色排序的成员名单（负责人 → 成员 → 只读）。每行显示头像色块、姓名、`@username`、角色徽标与加入日期；当前账号标「你」。非负责人看到说明条「你当前的角色是「成员」/「只读」，可查看成员名单；邀请成员、调整角色和移除成员仅项目负责人可操作」。右侧说明各角色权限边界、管理规则与 AI 成员入口。
+- **邀请成员（仅 owner）**：弹窗输入姓名/用户名/简称/邮箱，输入防抖 280ms 调 `GET /api/projects/:id/member-candidates?q=…&limit=…`（不区分大小写的子串匹配、`%`/`_` 按字面、排除已是成员与 AI 账号），先点选候选再选角色（成员为默认、只读可选），底部确认摘要「将邀请 X（@username）加入项目，角色为 …」后才提交 `POST /api/projects/:id/members`。无结果、加载失败、空白关键词各有提示；成功后刷新名单并 toast。角色权限差异以服务端为准。
+- **调整角色与转让负责人（仅 owner）**：对成员可在「成员 / 只读」间即时切换（`PATCH /api/projects/:id/members/:userId`，角色未变化、目标为原负责人等由服务端拒绝并提示）。「转让负责人」弹出二次确认，说明自己将变为普通成员、对方成为唯一负责人；确认后以新负责人身份继续操作（`role=owner` 请求原子完成：新 owner、原 owner 降为 member、`projects.owner_id` 更新并写审计）。当前负责人和 AI 成员行不显示角色切换/转让/移除按钮。
+- **移除成员（仅 owner）**：确认弹窗说明移除后对方将无法再查看本项目、其项目访问权限立即撤销，历史操作审计与已创建的事项/讨论保留，之后可重新邀请；成功后名单、统计与当前账号即时更新（`DELETE /api/projects/:id/members/:userId`）。移除后账号仍存在，可被重新邀请。
+- **AI 协作成员在名单中只读展示**：带「AI 协作成员」标签与「在 AI 协作中管理」入口跳转 `/#/agents?project=…`。服务端对成员接口硬化：目标是 AI 账号（`type=agent`）时一律 `400` 拒绝邀请/改角色/移除（提示改用「AI 协作」页），不产生孤立画像；成员候选只含人类账号。AI 成员只能通过 FR-13 的 AI 协作接口增删改。
+- **接口**（`docs/design/api-contract.md` 第 14 节）：`GET /api/projects/:projectId/members`、`GET /api/projects/:projectId/member-candidates?q=&limit=`、`POST /api/projects/:projectId/members`、`PATCH /api/projects/:projectId/members/:userId`、`DELETE /api/projects/:projectId/members/:userId`；写操作仅项目负责人，每次成功写一条只追加审计（新增成员 / 变更成员角色 / 移除成员），失败尝试不写审计；负责人唯一性、不能移除或直接降级负责人、AI 成员隔离均由服务端强校验。
+- **自动化验证**：`scripts/e2e/members-checks.mjs` 的 `MB-01`～`MB-06`（候选检索、邀请与角色权限、角色变更与转让、移除与重新邀请、AI 成员隔离、审计与不变量）；`scripts/e2e/ui-checks.mjs` 的 `UI-ROUTE-18` 与成员页浏览器全流程（`.runtime/ui-members-check.mjs`，截图 `.runtime/shots/members-*.png`）。
+
 ## 文档
 
 - 需求：`docs/requirements/`
@@ -177,7 +189,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 
 ## 范围与非目标
 
-- 已实现需求 v0.7 的主要业务闭环；FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕（AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为本轮新增的付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。FR-12 支持项目 JSON/CSV 导出、带 SHA-256 校验和的完整备份与同库恢复为新项目；恢复按用户名映射人类成员，不恢复通知、AI 提取建议、AI 设置/密钥与钱包流水（跨实例迁移还需按部署手册另行迁移库或文件介质）。
+- 已实现需求 v0.7 的主要业务闭环；FR-01 成员与角色提供项目成员页（负责人检索邀请、角色调整、转让负责人、移除，成员只读可见，AI 成员由 AI 协作页单独管理）。FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕（AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为本轮新增的付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。FR-12 支持项目 JSON/CSV 导出、带 SHA-256 校验和的完整备份与同库恢复为新项目；恢复按用户名映射人类成员，不恢复通知、AI 提取建议、AI 设置/密钥与钱包流水（跨实例迁移还需按部署手册另行迁移库或文件介质）。
 - 不引入状态管理库、UI 组件库、WebSocket/实时推送、SSO、多租户。
 - 单实例 Spring Boot + 单机 MySQL 8 部署，不面向多实例/高并发横向扩展。
 

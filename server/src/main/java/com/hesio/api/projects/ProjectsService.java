@@ -103,6 +103,31 @@ public class ProjectsService {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    /**
+     * FR-01 邀请候选：仅在人类账号中按用户名 / 姓名 / 简称 / 邮箱做不区分大小写的子串匹配，
+     * 并排除已是项目成员（含 AI 成员）与 agent 账号。调用方（controller）负责限定为项目负责人。
+     * 使用 LOCATE 而不是 LIKE，避免关键词中的 % / _ 被当作通配符。
+     */
+    public List<Map<String, Object>> searchMemberCandidates(String projectId, String keyword, int limit) {
+        String needle = keyword.toLowerCase(Locale.ROOT);
+        String sql = "SELECT u.id, u.username, u.name, u.short_name, u.email, u.type, u.title, "
+                + "u.avatar_color, u.created_at "
+                + "FROM users u "
+                + "WHERE u.type = 'human' "
+                + "AND NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ? AND pm.user_id = u.id) "
+                + "AND (LOCATE(?, LOWER(u.username)) > 0 "
+                + "  OR LOCATE(?, LOWER(u.name)) > 0 "
+                + "  OR LOCATE(?, LOWER(COALESCE(u.short_name, ''))) > 0 "
+                + "  OR LOCATE(?, LOWER(COALESCE(u.email, ''))) > 0) "
+                + "ORDER BY (LOWER(u.username) = ? OR LOWER(COALESCE(u.email, '')) = ?) DESC, "
+                + "u.name ASC, u.id ASC LIMIT ?";
+        List<Map<String, Object>> rows = jdbc.queryForList(sql, projectId, needle, needle, needle, needle,
+                needle, needle, limit);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) out.add(mapUser(r));
+        return out;
+    }
+
     public Map<String, Object> requireProjectRow(String projectId) {
         Map<String, Object> row = getProjectRow(projectId);
         if (row == null) throw ApiException.notFound("项目不存在");
@@ -371,6 +396,21 @@ public class ProjectsService {
         if (rows.isEmpty()) throw ApiException.notFound("用户不存在");
     }
 
+    private String userType(String userId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT type FROM users WHERE id = ?", userId);
+        return rows.isEmpty() ? null : Json.str(rows.get(0).get("type"));
+    }
+
+    /**
+     * FR-01 成员管理只面向人类账号：AI 协作成员由 AgentsService 同步维护 project_members 与 project_agents，
+     * 若允许从通用成员接口直接加入/改角色/移除，会产生无画像的 AI 成员或孤立的 project_agents 记录。
+     */
+    private void assertHumanMemberTarget(String userId) {
+        if (!"human".equals(userType(userId))) {
+            throw ApiException.badRequest("仅支持邀请人类账号；AI 协作成员请在「AI 协作」页管理");
+        }
+    }
+
     private String memberRole(String projectId, String userId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT role FROM project_members WHERE project_id = ? AND user_id = ?", projectId, userId);
@@ -382,6 +422,7 @@ public class ProjectsService {
                                                       String userId, String role, String ip) {
         String projectId = Json.str(project.get("id"));
         assertUserExists(userId);
+        assertHumanMemberTarget(userId);
 
         if (memberRole(projectId, userId) != null) throw ApiException.conflict("该用户已是项目成员");
         if ("owner".equals(role) && !userId.equals(Json.str(project.get("owner_id")))) {
@@ -406,6 +447,9 @@ public class ProjectsService {
         String projectId = Json.str(project.get("id"));
         String existingRole = memberRole(projectId, userId);
         if (existingRole == null) throw ApiException.notFound("该项目中没有此成员");
+        if (!"human".equals(userType(userId))) {
+            throw ApiException.badRequest("AI 协作成员的职责与权限请在「AI 协作」页管理");
+        }
         if (existingRole.equals(role)) throw ApiException.badRequest("角色未发生变化");
 
         if ("owner".equals(role)) {
@@ -440,6 +484,9 @@ public class ProjectsService {
         String projectId = Json.str(project.get("id"));
         String existingRole = memberRole(projectId, userId);
         if (existingRole == null) throw ApiException.notFound("该项目中没有此成员");
+        if (!"human".equals(userType(userId))) {
+            throw ApiException.badRequest("AI 协作成员请在「AI 协作」页移除");
+        }
         if (userId.equals(Json.str(project.get("owner_id")))) {
             throw ApiException.conflict("不能移除项目负责人，请先转让负责人");
         }

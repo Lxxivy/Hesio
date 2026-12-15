@@ -55,14 +55,17 @@ pnpm preview       # 预览构建产物 http://127.0.0.1:4173
 | 模块 | 主要函数 |
 | --- | --- |
 | `auth.js` | `login` / `register` / `logout` / `me` |
-| `projects.js` | `listProjects` / `getProject` / `createProject` / `updateProject` / `listStages` / `listMembers` / `listProjectItems` / `listProjectAuditLogs` / `listProjectDelegations` |
+| `projects.js` | `listProjects` / `getProject` / `createProject` / `updateProject` / `listStages` / `listMembers` / `searchMemberCandidates` / `addProjectMember` / `updateProjectMemberRole` / `removeProjectMember` / `listProjectItems` / `listProjectAuditLogs` / `listProjectDelegations` |
 | `items.js` | `listItems` / `getItem` / `createItem` / `updateItem` / `blockItem` / `unblockItem` / `updateAcceptance` / `addDeliverable` / `addDependency` / `removeDependency` / `listDownstream` / `delegateItem` |
 | `discussions.js` | `listDiscussions` / `createDiscussion` / `getDiscussion` / `sendMessage` / `convertDiscussion` |
 | `notifications.js` | `listNotifications` / `markNotificationRead` / `markAllNotificationsRead` |
 | `changes.js` | `listChanges` / `getChange` / `createChange` / `approveChange` / `reviseChange` / `rejectChange` |
 | `contributions.js` | `listContributions` / `confirmContribution` / `disputeContribution` |
 | `search.js` / `audit.js` | `search` / `listAuditLogs` |
-| `agents.js` | `listAgents` / `acceptDelegation` / `completeDelegation` / `returnDelegation` |
+| `agents.js` | `listAgents` / `getAgentCatalog` / `listProjectAgents` / `createProjectAgent` / `updateProjectAgent` / `removeProjectAgent` / `listProjectDelegations` / `acceptDelegation` / `completeDelegation` / `returnDelegation` |
+| `ai.js` | `getAiSettings` / `saveAiSettings` / `testAiProvider` / `extractDiscussion` / `listAiProposals` / `listAiRuns` / `approveProposal` / `rejectProposal` / `getAiWallet` / `subscribeAiPro` |
+| `canvas.js` | `getCanvas` / `createCanvasNode` / `updateCanvasLayout` / `updateCanvasNode` / `deleteCanvasNode` |
+| `data.js` | `exportProject` / `downloadProjectBackup` / `restoreProjectBackup` / `restoreProjectBackupObject` |
 
 服务端接口以 `docs/design/api-contract.md` 与 `server/` 的实现为准（路径冲突时以 `endpoints.js` 为准）。
 
@@ -76,14 +79,18 @@ pnpm preview       # 预览构建产物 http://127.0.0.1:4173
 | `/project/:id/board` | 看板（含新建事项） | FR-03 统一工作事项管理 / FR-06 多视图 |
 | `/project/:id/timeline` | 时间轴 | FR-06 多视图 · 时间轴 |
 | `/project/:id/graph` | 关系图 | FR-07 任务位置与影响分析 |
+| `/project/:id/list` | 事项列表（表格、筛选、分组、排序，第 4 视图） | FR-06 多视图 · 列表 |
+| `/project/:id/canvas` | 自由画布（事项节点与资料卡空间化整理，第 5 视图） | FR-06 多视图 · 自由画布 |
 | `/item/:itemId` | 事项详情（验收、成果、依赖、讨论、变更、贡献） | FR-03 / FR-05 / FR-08 |
 | `/discussions` | 讨论与事项转化 | FR-04 团队讨论与事项转化 |
+| `/agents` | AI 协作成员（AI 成员配置、委派记录与处理） | FR-13 AI 协作成员 |
+| `/members` | 项目成员（检索邀请、角色调整、转让负责人、移除） | FR-01 成员与角色 |
 | `/changes` | 计划变更 | FR-09 计划变更处理 |
 | `/contribution` | 贡献确认 | FR-10 贡献确认与项目复盘 |
 | `/search` | 搜索与通知 | FR-11 搜索与事件通知 |
 | `/audit` | 操作审计与归档 | FR-12 操作审计与项目归档 |
 | `/ai` | AI 任务提取（分析讨论 → 待审核事项建议、AI 设置、额度与订阅） | 付费能力（AI 任务提取，见根 README） |
-| `/settings` | 设置（外观与主题、账户信息） | — |
+| `/settings` | 设置（外观与主题、账户信息、数据导出/备份/恢复；`?section=data` 定位） | FR-12 数据可携带 |
 
 ## 目录结构
 
@@ -96,12 +103,12 @@ web/
 │   ├── App.vue             # meta.bare 时无外壳，否则套 AppShell；全局 AppToast
 │   ├── api/                # request/errors/endpoints/mode + 各域客户端
 │   ├── composables/        # useAuth / useToast / theme
-│   ├── router/index.js     # 12 条路由（hash 模式）+ 登录守卫
+│   ├── router/index.js     # 18 条路由（hash 模式）+ 登录守卫
 │   ├── router/redirect.js  # 登录回跳参数解析
 │   ├── layouts/AppShell.vue
-│   ├── components/         # Icon / TopBar / Sidebar / StatusPill / PersonAvatar / PanelBox / AppToast / ThemePicker …
+│   ├── components/         # Icon / TopBar / Sidebar / ProjectViewTabs / StatusPill / PersonAvatar / PanelBox / AppToast / HelpDialog
 │   ├── styles/             # tokens.css（深色令牌）/ base.css / ui.css
-│   └── views/              # 12 个页面
+│   └── views/              # 18 个页面
 └── dist/                   # 构建产物
 ```
 

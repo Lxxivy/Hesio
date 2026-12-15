@@ -78,6 +78,12 @@ const routes = [
     meta: { title: 'AI 协作成员', nav: 'agents', crumb: 'AI 协作成员' },
   },
   {
+    path: '/members',
+    name: 'members',
+    component: () => import('@/views/MembersView.vue'),
+    meta: { title: '项目成员', nav: 'members', crumb: '项目成员' },
+  },
+  {
     path: '/changes',
     name: 'changes',
     component: () => import('@/views/ChangeRequestView.vue'),

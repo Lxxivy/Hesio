@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Hesio 端到端验证入口（Spring Boot + MySQL 8 栈）：
 //   一次性 E2E 库（hesio_test，重建后由服务端启动时建表 + seed）
-//   → 真实 Spring Boot jar（随机端口）→ 静态托管 + /api 反代 → API 契约 → 四条主流程 → headless Chrome 17 路由。
+//   → 真实 Spring Boot jar（随机端口）→ 静态托管 + /api 反代 → API 契约 → 四条主流程 → headless Chrome 18 路由。
 // 用法：node scripts/verify-e2e.mjs --local
 // 前置：MySQL 8 已在 127.0.0.1:3307 就绪（node scripts/dev-mysql.mjs）；JDK 21 可用（JAVA_HOME 或 PATH）。
 // 退出码：0 = 全部 PASS（或显式 SKIP）；1 = 存在 FAIL；2 = 参数错误。
@@ -35,6 +35,7 @@ import { runFlows } from './e2e/flows.mjs';
 import { runAiChecks } from './e2e/ai-checks.mjs';
 import { runCanvasChecks } from './e2e/canvas-checks.mjs';
 import { runDataChecks } from './e2e/data-checks.mjs';
+import { runMembersChecks } from './e2e/members-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 
 const USAGE = [
@@ -46,7 +47,7 @@ const USAGE = [
   '',
   '选项：',
   '  --local            本地模式：构建 server(Spring Boot jar)/web → 重建 hesio_test 库 → 启动真实服务端（随机端口）',
-  '                     → 启动静态托管 + /api 反向代理（等价 Nginx 同源部署）→ API 契约 → 四条主流程 → headless Chrome 渲染 17 路由',
+  '                     → 启动静态托管 + /api 反向代理（等价 Nginx 同源部署）→ API 契约 → 四条主流程 → headless Chrome 渲染 18 路由',
   '  --api-base <url>   远程模式：对已启动的服务端执行 API 契约与主流程；ctx 数据会被写入，请仅指向一次性 seed 实例',
   '  --web-base <url>   远程模式：前端站点地址（/api 需同源可访问）；提供后执行浏览器渲染检查',
   '  --skip-build       跳过 server/web 构建，复用已有 jar 与 web/dist（仅 --local）',
@@ -141,7 +142,7 @@ function renderReport(meta) {
     lines.push('');
   }
   if (meta.runnerError) lines.push('## 运行器异常', '', '```', meta.runnerError, '```', '');
-  lines.push('> 本报告由 `node scripts/verify-e2e.mjs --local` 自动生成；覆盖 API 契约、四条主流程、FR-12 数据可携带与 17 路由 headless Chrome 渲染（含事项列表、自由画布与设置页数据面板）。');
+  lines.push('> 本报告由 `node scripts/verify-e2e.mjs --local` 自动生成；覆盖 API 契约、四条主流程、FR-01 成员管理与 FR-12 数据可携带与 18 路由 headless Chrome 渲染（含事项列表、自由画布、数据面板与项目成员）。');
   return { markdown: lines.join('\n'), counts, exitCode };
 }
 
@@ -374,15 +375,17 @@ async function main() {
     await runCanvasChecks();
     // --- FR-12 数据可携带性（导出 / 备份 / 恢复 / 注入防护） ---
     await runDataChecks();
+    // --- FR-01 项目成员管理（邀请候选 / 角色 / 转让 / 移除 / AI 成员隔离 / 成员审计） ---
+    await runMembersChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---
     if (opts.skipUi) {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 17 路由渲染检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约与主流程已执行）');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约与主流程已执行）');
     } else if (uiReady) {
       await runUiChecks();
     } else {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 17 路由渲染检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }
   } catch (error) {
     if (error instanceof StopRun) {

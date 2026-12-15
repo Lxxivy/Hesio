@@ -29,6 +29,26 @@ export function listMembers(projectId) {
   return http.get(endpoints.projects.members(projectId))
 }
 
+/** FR-01 邀请成员：owner 检索尚未加入项目的人类账号（姓名 / 用户名 / 邮箱子串）。 */
+export function searchMemberCandidates(projectId, q, limit = 8) {
+  return http.get(endpoints.projects.memberCandidates(projectId), { q, limit })
+}
+
+/** FR-01 邀请成员：owner 添加项目成员，payload = { userId, role: 'member' | 'viewer' } → { items }。 */
+export function addProjectMember(projectId, payload) {
+  return http.post(endpoints.projects.members(projectId), payload)
+}
+
+/** FR-01 角色配置：owner 调整成员角色；role=owner 表示转让负责人 → { items }。 */
+export function updateProjectMemberRole(projectId, userId, role) {
+  return http.patch(`${endpoints.projects.members(projectId)}/${encodeURIComponent(userId)}`, { role })
+}
+
+/** FR-01 访问权限撤销：owner 移除成员（负责人需先转让）→ { items }。 */
+export function removeProjectMember(projectId, userId) {
+  return http.delete(`${endpoints.projects.members(projectId)}/${encodeURIComponent(userId)}`)
+}
+
 /**
  * 项目作用域事项列表（契约 §3 的实现路径）：
  * GET /api/projects/:id/items → { total, items, page, pageSize }。
