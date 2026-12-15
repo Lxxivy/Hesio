@@ -3,7 +3,7 @@
  * 不直接使用 fetch（README「API 接入」有约定）。
  */
 export { ApiError, request, http, setRequestHooks, clearUnauthorizedRedirect } from './request'
-export { API_MODE, IS_MOCK, API_BASE } from './mode'
+export { API_BASE } from './mode'
 export { endpoints } from './endpoints'
 
 export * as authApi from './auth'

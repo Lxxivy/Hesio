@@ -854,6 +854,52 @@ await runCheck(G, 'API-10', '项目详情/阶段/成员 GET /api/projects/:id（
     }
     c.note('chen 委派 HE-0159→u-agent：201 pending、事项 owner 变为 u-agent（状态仍 doing）；重复委派 409 delegation_exists；zhao 委派 403；委派给 u-li 400 agent_not_found；wang accept→accepted、重复 409；wang complete→returned（note 保留）、重复 409；完成后 owner 仍 u-agent；项目委派列表（itemId 过滤/全量）含该记录且 viewer 可读；zhou 非成员项目 403');
   });
+
+  await runCheck(G, 'API-32', '自助注册 POST /api/auth/register：参数校验 400 → 201 创建账号并自动登录（Cookie）→ 重名 409 → 新账号重新登录成功、项目列表为空', async (c) => {
+    const fresh = makeSession('api-register');
+    const suffix = Date.now().toString(36).slice(-6);
+    const username = `e2e_reg_${suffix}`;
+    const email = `${username}@example.com`;
+    const password = 'e2ePass123';
+
+    const empty = await api(fresh, 'POST', '/auth/register', {});
+    if (expectError(c, empty, 400, 'validation_error', '注册空对象')) {
+      const paths = (empty.json?.error?.details ?? []).map((d) => d?.path);
+      c.ok(paths.includes('username') && paths.includes('name') && paths.includes('password'), `空对象 details 应含 username/name/password（实际 ${JSON.stringify(paths)}）`);
+    }
+    expectError(c, await api(fresh, 'POST', '/auth/register', { username: 'ab', name: '注册', password: '12345' }), 400, 'validation_error', '用户名过短 + 密码过短');
+    expectError(c, await api(fresh, 'POST', '/auth/register', { username: `e2e_reg_bad_${suffix}`, name: '注册', password, email: 'not-an-email' }), 400, 'validation_error', '邮箱格式非法');
+    c.eq(fresh.cookie, '', '校验失败的注册不应下发会话 Cookie');
+
+    const created = await api(fresh, 'POST', '/auth/register', { username, name: '注册测试员', password, email });
+    if (expectStatus(c, created, 201, 'POST /api/auth/register')) {
+      c.eq(created.json?.user?.username, username, '注册响应 user.username');
+      c.eq(created.json?.user?.name, '注册测试员', '注册响应 user.name');
+      c.eq(created.json?.user?.type, 'human', '注册账号 type=human');
+      c.ok(typeof created.json?.user?.id === 'string' && created.json.user.id.startsWith('u_'), '注册响应 user.id 形如 u_…');
+      c.eq(created.json?.user?.passwordHash, undefined, '注册响应不应泄露 passwordHash');
+      c.eq(created.json?.user?.password, undefined, '注册响应不应泄露 password');
+    }
+    c.ok(Boolean(fresh.cookie) && /hesio_session=/.test(fresh.cookie), '注册成功应下发 hesio_session Cookie');
+
+    const me = await api(fresh, 'GET', '/auth/me');
+    if (expectStatus(c, me, 200, '注册后 GET /auth/me')) c.eq(me.json?.user?.username, username, '注册自动登录：/auth/me 返回新账号');
+    const projects = await api(fresh, 'GET', '/projects');
+    if (expectStatus(c, projects, 200, '新账号 GET /projects')) {
+      c.ok(Array.isArray(projects.json?.items), '新账号 GET /projects 返回 items 数组');
+      c.eq((projects.json?.items ?? []).length, 0, '新注册账号没有任何项目（默认空库，无内置演示数据）');
+    }
+
+    expectError(c, await api(fresh, 'POST', '/auth/register', { username, name: '重复用户名', password, email: `other_${email}` }), 409, 'username_taken', '重复用户名');
+    expectError(c, await api(fresh, 'POST', '/auth/register', { username: `${username}_x`, name: '重复邮箱', password, email }), 409, 'email_taken', '重复邮箱');
+
+    const logout = await api(fresh, 'POST', '/auth/logout');
+    c.eq(logout.status, 204, '新账号 POST /auth/logout');
+    const relogin = await api(fresh, 'POST', '/auth/login', { username, password });
+    if (expectStatus(c, relogin, 200, '新账号重新登录')) c.eq(relogin.json?.user?.username, username, '新账号登录响应 username');
+    expectError(c, await api(makeSession('api-register-wrong'), 'POST', '/auth/login', { username, password: 'wrong-password' }), 401, 'invalid_credentials', '新账号错误密码登录');
+    c.note(`空对象 → 400 validation_error（details paths=${JSON.stringify((empty.json?.error?.details ?? []).map((d) => d?.path))}）；用户名过短/密码过短/邮箱非法 → 400；合法注册 → 201 ${created.json?.user?.id} 并自动登录（Cookie 生效、/auth/me ${me.status}、/projects items=${(projects.json?.items ?? []).length}）；重名 → 409 username_taken；重复邮箱 → 409 email_taken；logout ${logout.status} → 重新登录 ${relogin.status}；错误密码 → 401`);
+  });
 }
 
 // 本地小工具（避免额外导入）

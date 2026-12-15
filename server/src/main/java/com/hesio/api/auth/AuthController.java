@@ -30,6 +30,10 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
+    private static final String[] AVATAR_COLORS = {
+            "#4F46E5", "#0EA5E9", "#F59E0B", "#10B981", "#EF4444", "#8B5CF6", "#14B8A6", "#EC4899"
+    };
+
     private final JdbcTemplate jdbc;
     private final SessionService sessions;
     private final AuditService audit;
@@ -99,6 +103,83 @@ public class AuthController {
         HttpHeaders headers = new HttpHeaders();
         headers.add(HttpHeaders.SET_COOKIE, sessions.clearCookieHeader());
         return new ResponseEntity<>(headers, HttpStatus.NO_CONTENT);
+    }
+
+    /** 公开注册：创建 human 账号并直接建立会话（注册即登录）。 */
+    @PostMapping("/register")
+    public ResponseEntity<Map<String, Object>> register(@RequestBody(required = false) Map<String, Object> body,
+                                                        HttpServletRequest req) {
+        Object rawUsername = body == null ? null : body.get("username");
+        Object rawName = body == null ? null : body.get("name");
+        Object rawPassword = body == null ? null : body.get("password");
+        Object rawEmail = body == null ? null : body.get("email");
+        List<Map<String, Object>> issues = new ArrayList<>();
+        String username = null;
+        String name = null;
+        String password = null;
+        String email = null;
+        if (!(rawUsername instanceof String s) || s.trim().isEmpty()) {
+            issues.add(Maps.of("path", "username", "message", "请输入用户名"));
+        } else {
+            username = s.trim();
+            if (!username.matches("[A-Za-z0-9_]{3,32}")) {
+                issues.add(Maps.of("path", "username", "message", "用户名需为 3–32 位字母、数字或下划线"));
+            }
+        }
+        if (!(rawName instanceof String n) || n.trim().isEmpty()) {
+            issues.add(Maps.of("path", "name", "message", "请输入姓名"));
+        } else {
+            name = n.trim();
+            if (name.length() > 40) issues.add(Maps.of("path", "name", "message", "姓名不能超过 40 个字符"));
+        }
+        if (!(rawPassword instanceof String p) || p.isEmpty()) {
+            issues.add(Maps.of("path", "password", "message", "请输入密码"));
+        } else {
+            password = p;
+            if (password.length() < 6) issues.add(Maps.of("path", "password", "message", "密码至少 6 位"));
+            if (password.length() > 100) issues.add(Maps.of("path", "password", "message", "密码过长"));
+        }
+        if (rawEmail != null && !(rawEmail instanceof String es && es.trim().isEmpty())) {
+            if (!(rawEmail instanceof String e2)) {
+                issues.add(Maps.of("path", "email", "message", "邮箱格式不正确"));
+            } else {
+                email = e2.trim();
+                if (email.length() > 255 || !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                    issues.add(Maps.of("path", "email", "message", "邮箱格式不正确"));
+                }
+            }
+        }
+        if (!issues.isEmpty()) throw ApiException.validation(issues);
+
+        Integer usernameTaken = jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE username = ?", Integer.class, username);
+        if (usernameTaken != null && usernameTaken > 0) throw new ApiException(409, "username_taken", "用户名已被使用");
+        if (email != null) {
+            Integer emailTaken = jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE email = ?", Integer.class, email);
+            if (emailTaken != null && emailTaken > 0) throw new ApiException(409, "email_taken", "邮箱已被注册");
+        }
+
+        String userId = Ids.newId("u");
+        String shortName = name.substring(0, 1).toUpperCase();
+        String avatarColor = AVATAR_COLORS[Math.floorMod(name.hashCode(), AVATAR_COLORS.length)];
+        String now = Ids.nowIso();
+        jdbc.update("INSERT INTO users (id, username, name, short_name, email, password_hash, type, title, avatar_color, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, 'human', NULL, ?, ?, ?)",
+                userId, username, name, shortName, email, encoder.encode(password), avatarColor, now, now);
+
+        String ip = Web.ip(req);
+        String userAgent = req.getHeader("User-Agent");
+        audit.record(AuditEntry.of(userId, name, "create", "注册账号 " + username)
+                .target("user", userId, username).ip(ip));
+
+        Map<String, Object> user = jdbc.queryForMap("SELECT * FROM users WHERE id = ?", userId);
+        Map<String, Object> session = sessions.createSession(userId, ip, userAgent);
+        audit.record(AuditEntry.of(userId, name, "login", "登录 " + username)
+                .target("session", Json.str(session.get("sessionId")), "登录 " + username)
+                .ip(ip).detail(userAgent));
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.add(HttpHeaders.SET_COOKIE, sessions.cookieHeader(Json.str(session.get("token"))));
+        return new ResponseEntity<>(Maps.of("user", Serializers.toUserPublic(user)), headers, HttpStatus.CREATED);
     }
 
     @GetMapping("/me")

@@ -53,7 +53,7 @@ function routeList(targets) {
   const iid = targets.itemId;
   return [
     { id: 'UI-ROUTE-01', path: '/login', label: '登录页', anonymous: true },
-    { id: 'UI-ROUTE-02', path: '/index', label: '原型索引页', anonymous: true },
+    { id: 'UI-ROUTE-02', path: '/register', label: '注册页', anonymous: true },
     {
       id: 'UI-ROUTE-03',
       path: '/workbench',
@@ -97,7 +97,7 @@ function routeList(targets) {
       apiExpect: [/^\/api\/projects$/, /^\/api\/changes\?.*project=/, /^\/api\/changes\/[^/?]+$/],
     },
     {
-      // 规范路由为单数 /contribution（web/src/router/index.js:63）；未知路径（含复数 /contributions）会回落 #/index
+      // 规范路由为单数 /contribution；未知路径（含复数 /contributions）会回落 #/workbench
       id: 'UI-ROUTE-10',
       path: '/contribution',
       label: '贡献确认',
@@ -308,7 +308,7 @@ export async function runUiChecks() {
       c.note(`hash=${probe?.hash}；h1=「${probe?.h1s?.[0] ?? ''}」；title=「${probe?.title ?? ''}」；bodyLength=${probe?.bodyLength}；API ${apiOk.length} 个 2xx 调用（${apiBrief.slice(0, 300)}）${apiExpectNote}；预期 401 守卫探针 ${collector.authProbe401 ?? 0} 次`);
     };
 
-    // --- 12 个路由：先以匿名态打开 /login 与 /index ---
+    // --- 12 个路由：先以匿名态打开 /login 与 /register ---
     const anonymousRoutes = routes.filter((route) => route.anonymous);
     const appRoutes = routes.filter((route) => !route.anonymous);
     let loginSucceeded = false;
@@ -320,6 +320,32 @@ export async function runUiChecks() {
         finishRouteCheck(c, route, route.path, result);
       });
     }
+
+    // --- 注册页校验：空提交给出字段级错误，且不发起注册请求 ---
+    await runCheck(G, 'UI-REGISTER', '注册页：空提交显示字段级校验错误（不调用 /auth/register），并有返回登录入口', async (c) => {
+      const collector = resetCollector('UI-REGISTER', { allowAuthProbe: true });
+      await freshNavigate('/register');
+      const waiter = await waitForProbe(cdp, (probe) => probe.path === '#/register' && probe.h1s.length >= 1, { timeoutMs: 12_000, intervalMs: 150 });
+      await delay(400);
+      const probe = await readProbe();
+      c.ok(Boolean(waiter.ok) && probe?.path === '#/register', `注册页未渲染：hash=${probe?.hash ?? '?'}`);
+      c.ok((probe?.bodyText ?? '').includes('注册'), '注册页正文包含「注册」');
+      const loginLink = await evalJs(cdp, "Boolean(document.querySelector('a[href*=\"/login\"]')) || /返回登录/.test(document.body.innerText)");
+      c.ok(Boolean(loginLink), '注册页有返回登录入口');
+      const click = await evalJs(
+        cdp,
+        `(() => { const b = [...document.querySelectorAll('button')].find((el) => (el.textContent || '').includes('注册并进入')); if (!b) return { clicked: false }; b.click(); return { clicked: true }; })()`,
+      );
+      c.ok(Boolean(click?.clicked), '未找到「注册并进入」按钮');
+      await delay(350);
+      const errs = await evalJs(cdp, "Array.from(document.querySelectorAll('.field-err')).map((el) => (el.textContent || '').trim()).filter(Boolean)");
+      c.ok(Array.isArray(errs) && errs.length >= 3, `空提交后应出现至少 3 条字段错误，实际 ${JSON.stringify(errs)}`);
+      const calls = (collector.apiCalls ?? []).map((call) => call.path);
+      c.ok(!calls.some((p) => /^\/api\/auth\/register/.test(p)), `空提交不应调用注册接口：${JSON.stringify(calls)}`);
+      const failures = [...new Set([...collectorFailures(collector), ...(await readWindowErrors()).filter(Boolean).map((text) => `DOM 错误事件：${text}`)])];
+      c.eq(failures.length, 0, `运行时错误：${failures.slice(0, 6).join(' | ')}`);
+      c.note(`hash=${probe?.hash}；h1=「${probe?.h1s?.[0] ?? ''}」；空提交字段错误 ${errs?.length ?? 0} 条：${JSON.stringify(errs).slice(0, 220)}；API：${calls.join(', ') || '无'}`);
+    });
 
     // --- 页面内真实登录（cookie 由浏览器持有，验证 HttpOnly Cookie 链路） ---
     await runCheck(G, 'UI-LOGIN', '登录页真实登录：POST /api/auth/login → cookie 生效 → /api/auth/me 返回 chen', async (c) => {
@@ -362,32 +388,32 @@ export async function runUiChecks() {
       c.note(`登录前 hash=${before?.hash}、h1=「${before?.h1s?.[0] ?? ''}」；页面内 fetch 登录 ${loginRes?.status}（${loginRes?.user}），随后 /auth/me ${meRes?.status}（${meRes?.user}）→ HttpOnly cookie 生效`);
     });
 
-    // --- 附加：已登录访问 /index（原型索引页应定位到真实项目与事项入口，而不是显示定位失败） ---
-    await runCheck(G, 'UI-INDEX-AUTH', '已登录访问 /index：原型索引页定位真实项目/事项入口（无「项目定位失败」）', async (c) => {
+    // --- 旧入口 /index 与未知路径：已无原型索引页，已登录时一律回落到工作台 ---
+    await runCheck(G, 'UI-INDEX-AUTH', '旧入口 /index 与未知路径：已登录时回落到 #/workbench 工作台（无原型索引页 / 演示数据字样）', async (c) => {
       if (!loginSucceeded) {
-        c.fail(`前置页面登录未成功，无法验证已登录的 /index：${loginFailure}`);
+        c.fail(`前置页面登录未成功，无法验证 /index 回落：${loginFailure}`);
         return;
       }
       const collector = resetCollector('UI-INDEX-AUTH', { allowAuthProbe: false });
       await freshNavigate('/index');
-      const waiter = await waitForProbe(cdp, (probe) => probe.ready === 'complete' && probe.path === '#/index' && probe.h1s.length >= 1, { timeoutMs: 15_000, intervalMs: 150 });
+      const waiter = await waitForProbe(cdp, (probe) => probe.ready === 'complete' && probe.path === '#/workbench' && probe.h1s.length >= 1, { timeoutMs: 15_000, intervalMs: 150 });
       await delay(1000);
       const probe = await readProbe();
-      const links = await evalJs(cdp, "Array.from(document.querySelectorAll('a')).map((a) => a.getAttribute('href') || '')");
       const apiCalls = collector.apiCalls ?? [];
       const apiBrief = apiCalls.map((call) => `${call.method} ${call.path}→${call.status}`).join('，') || '无';
-      c.ok(Boolean(waiter.ok), `已登录访问 /index 未渲染出主标题：hash=${probe?.hash ?? '?'} h1=${JSON.stringify(probe?.h1s ?? [])}`);
-      c.eq(probe?.path, '#/index', '最终路由路径');
-      c.ok(!(probe?.bodyText ?? '').includes('项目定位失败'), `页面出现「项目定位失败」：${(probe?.bodyText ?? '').match(/项目定位失败[^。]{0,80}/)?.[0] ?? ''}`);
-      c.ok((probe?.bodyText ?? '').includes('Hesio') || (probe?.bodyText ?? '').length > 100, '原型索引页正文已渲染');
-      const projectHref = `/project/${targets.projectId}/board`;
-      c.ok((links ?? []).some((href) => href.includes(projectHref)), `未在页面链接中找到真实项目入口（期望含 ${projectHref}；实际链接 ${JSON.stringify((links ?? []).slice(0, 8))}）`);
-      c.ok((links ?? []).some((href) => /^#?\/item\/[^/?#]+/.test(href.replace(/^#/, '')) || /#\/item\//.test(href)), `未在页面链接中找到真实事项入口（实际链接 ${JSON.stringify((links ?? []).slice(0, 8))}）`);
+      c.ok(Boolean(waiter.ok), `已登录访问 /index 未回落到 #/workbench：hash=${probe?.hash ?? '?'} h1=${JSON.stringify(probe?.h1s ?? [])}`);
+      c.eq(probe?.path, '#/workbench', '最终路由路径');
+      c.ok(!/原型索引|演示数据|UI 原型|软件原型/.test(probe?.bodyText ?? ''), `页面仍出现原型字样：${(probe?.bodyText ?? '').match(/.{0,12}(原型索引|演示数据|UI 原型|软件原型).{0,20}/)?.[0] ?? ''}`);
       c.ok(apiCalls.some((call) => /^\/api\/projects$/.test(call.path) && call.status === 200), `未观测到 GET /api/projects→200（实际 API：${apiBrief}）`);
-      c.ok(apiCalls.some((call) => new RegExp(`^/api/projects/${targets.projectId}/items\\?`).test(call.path) && call.status === 200), `未观测到 GET /api/projects/${targets.projectId}/items→200（实际 API：${apiBrief}）`);
+      c.ok(apiCalls.some((call) => /^\/api\/items\?/.test(call.path) && call.status === 200), `未观测到 GET /api/items→200（实际 API：${apiBrief}）`);
       const failures = [...new Set(collectorFailures(collector))];
       c.eq(failures.length, 0, `运行时错误：${failures.slice(0, 6).join(' | ')}`);
-      c.note(`hash=${probe?.hash}；h1=「${probe?.h1s?.[0] ?? ''}」；bodyLength=${probe?.bodyLength}；页面链接 ${JSON.stringify((links ?? []).slice(0, 8))}；API：${apiBrief.slice(0, 300)}`);
+      await freshNavigate('/no-such-page');
+      const waiter2 = await waitForProbe(cdp, (p) => p.ready === 'complete' && p.path === '#/workbench' && p.h1s.length >= 1, { timeoutMs: 12_000, intervalMs: 150 });
+      await delay(300);
+      const probe2 = await readProbe();
+      c.ok(Boolean(waiter2.ok) && probe2?.path === '#/workbench', `未知路径未回落到 #/workbench：hash=${probe2?.hash ?? '?'}`);
+      c.note(`hash=${probe?.hash}；h1=「${probe?.h1s?.[0] ?? ''}」；bodyLength=${probe?.bodyLength}；API：${apiBrief.slice(0, 300)}；未知路径 → ${probe2?.hash}`);
     });
 
     // --- 其余 10 个已登录路由 ---
@@ -429,6 +455,13 @@ export async function runUiChecks() {
         `(async () => { const r = await fetch('/api/auth/me', { credentials: 'include' }); return { status: r.status }; })()`,
       );
       c.eq(meAfterLogout?.status, 401, '退出后 /api/auth/me 状态码');
+      // 匿名访问旧入口 /index 同样被守卫送往登录页
+      await freshNavigate('/index');
+      const idxGuard = await waitForProbe(cdp, (probe) => probe.path === '#/login' && probe.h1s.length >= 1, { timeoutMs: 12_000, intervalMs: 150 });
+      await delay(300);
+      const probeIdx = await readProbe();
+      c.ok(Boolean(idxGuard.ok) && probeIdx?.path === '#/login', `未登录访问 /index 未跳转到 /login：实际 hash=${probeIdx?.hash ?? '?'}`);
+      c.ok(String(probeIdx?.hash ?? '').includes('redirect='), `匿名 /index 跳转地址应带 redirect 参数：${probeIdx?.hash ?? '?'}`);
       // 重新登录后访问贡献页（规范路由 /contribution）
       const col2 = resetCollector('UI-GUARD-alias', { allowAuthProbe: true });
       const relogin = await evalJs(

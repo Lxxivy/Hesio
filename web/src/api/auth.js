@@ -22,6 +22,20 @@ export function logout() {
 }
 
 /**
+ * 注册新账号（注册成功即建立会话并自动登录）。
+ * @param {{ username: string, name: string, password: string, email?: string }} payload
+ * @returns {Promise<{ user: import('./types').UserPublic }>}
+ */
+export function register(payload) {
+  return http.post(endpoints.auth.register(), {
+    username: payload?.username,
+    name: payload?.name,
+    password: payload?.password,
+    email: payload?.email || undefined,
+  })
+}
+
+/**
  * 初始化会话。401 是“未登录”的正常路径，不触发自动跳转与全局错误条。
  * @param {{ signal?: AbortSignal }} [options]
  */

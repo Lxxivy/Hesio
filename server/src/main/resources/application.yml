@@ -31,7 +31,9 @@ hesio:
     secret: ${HESIO_SESSION_SECRET:}
     cookie-secure: ${HESIO_COOKIE_SECURE:false}
   seed:
-    enabled: ${HESIO_SEED:true}
+    # 默认不导入任何演示数据：空库只建表 + 触发器。
+    # 仅端到端测试（scripts/verify-e2e.mjs）显式传 HESIO_SEED=true 时加载 db/seed-data.json。
+    enabled: ${HESIO_SEED:false}
 
 logging:
   level:

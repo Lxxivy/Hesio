@@ -50,23 +50,20 @@ async function submit() {
           一次协作沉淀为可确认的贡献。
         </p>
 
-        <!-- 一屏一个亮点：真实形态的事项存根 -->
-        <article class="ticket is-blocked">
-          <div class="tk-top">
-            <span class="tk-code num">HE-0142</span>
-            <span class="pill pill--doing">处理中</span>
-          </div>
-          <h3 class="tk-title">登录态失效时前端未跳转</h3>
-          <div class="tk-rows">
-            <div class="tk-row"><span>负责人</span><b>陈晓豪</b></div>
-            <div class="tk-row"><span>验收条件</span><b class="num">2 条</b></div>
-            <div class="tk-row"><span>计划</span><b class="num">11-18 → 11-20</b></div>
-          </div>
-          <div class="tk-stub">
-            <span class="tk-block">阻塞 · 等待后端补字段</span>
-            <span class="tk-src">来自讨论 ds-1</span>
-          </div>
-        </article>
+        <ul class="points">
+          <li>
+            <b>讨论 → 事项</b>
+            <span>一条消息可以直接转化为带验收标准的事项</span>
+          </li>
+          <li>
+            <b>依赖 → 变更</b>
+            <span>计划调整走审批，影响范围与审计自有记录</span>
+          </li>
+          <li>
+            <b>贡献 → 确认</b>
+            <span>关键协作动作沉淀为可确认的贡献明细</span>
+          </li>
+        </ul>
       </div>
 
       <footer class="bs-foot">
@@ -80,7 +77,7 @@ async function submit() {
     <section class="form-side">
       <div class="form-wrap">
         <h2>登录协作空间</h2>
-        <p class="sub">使用团队邮箱登录，或通过企业 SSO 进入。</p>
+        <p class="sub">使用用户名或邮箱登录。</p>
 
         <form class="form" @submit.prevent="submit">
           <label class="label" for="username">用户名或工作邮箱</label>
@@ -95,7 +92,6 @@ async function submit() {
 
           <div class="pwd-label">
             <label class="label" for="pwd">密码</label>
-            <a class="link" href="#">忘记密码？</a>
           </div>
           <div class="pwd">
             <input
@@ -124,22 +120,14 @@ async function submit() {
           </button>
         </form>
 
-        <div class="or"><i /><span>或</span><i /></div>
-
-        <button class="btn btn--lg sso">
-          <span class="sso-mark num">SSO</span>
-          使用企业单点登录
-        </button>
-
         <div class="invite">
-          <span>还没有协作空间？</span>
-          <a href="#">创建一个</a>
+          <span>还没有账号？</span>
+          <router-link to="/register">注册新账号</router-link>
         </div>
       </div>
 
       <footer class="form-foot">
         <span>© 2026 Hesio</span>
-        <router-link to="/index" class="back">设计规范</router-link>
       </footer>
     </section>
   </div>
@@ -200,6 +188,34 @@ async function submit() {
 .bs-main .lede {
   margin-top: 16px;
   max-width: 440px;
+}
+
+.points {
+  margin: 40px 0 0;
+  padding: 0;
+  max-width: 460px;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.points li {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--txt-2);
+}
+
+.points b {
+  flex: 0 0 92px;
+  font-weight: 500;
+  color: var(--txt);
+}
+
+.points span {
+  flex: 1 1 auto;
 }
 
 /* 事项存根：编号 + 虚线撕口 + 阻塞发丝线 */

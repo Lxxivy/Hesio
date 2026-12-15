@@ -4,18 +4,18 @@ import { useAuth } from '@/composables/useAuth'
 import { loginLocation, normalizeRedirect } from './redirect'
 
 const routes = [
-  { path: '/', redirect: '/index' },
-  {
-    path: '/index',
-    name: 'index',
-    component: () => import('@/views/ProtoIndexView.vue'),
-    meta: { title: '设计规范', bare: true },
-  },
+  { path: '/', redirect: '/workbench' },
   {
     path: '/login',
     name: 'login',
     component: () => import('@/views/LoginView.vue'),
     meta: { title: '登录', bare: true },
+  },
+  {
+    path: '/register',
+    name: 'register',
+    component: () => import('@/views/RegisterView.vue'),
+    meta: { title: '注册', bare: true },
   },
   {
     path: '/workbench',
@@ -77,7 +77,7 @@ const routes = [
     component: () => import('@/views/AuditView.vue'),
     meta: { title: '审计与归档', nav: 'project', crumb: '项目 / Hesio v1.0 内测 / 审计日志' },
   },
-  { path: '/:pathMatch(.*)*', redirect: '/index' },
+  { path: '/:pathMatch(.*)*', redirect: '/workbench' },
 ]
 
 const router = createRouter({
@@ -88,9 +88,8 @@ const router = createRouter({
 
 /**
  * 全局前置守卫（登录态 + 回跳）。
- * - 未登录访问除 /login、/index 之外的页面：跳 #/login?redirect=<原 hash 路由>
- * - 已登录访问 /login：回跳 redirect 或 #/workbench
- * - /index 是设计规范 / 页面索引导航页，始终可访问
+ * - 未登录访问除 /login、/register 之外的页面：跳 #/login?redirect=<原 hash 路由>
+ * - 已登录访问 /login、/register：回跳 redirect 或 #/workbench
  */
 router.beforeEach(async (to) => {
   const auth = useAuth()
@@ -98,11 +97,11 @@ router.beforeEach(async (to) => {
   await auth.ensureLoaded()
 
   const loggedIn = auth.isAuthenticated.value
-  const isPublic = to.name === 'login' || to.name === 'index'
+  const isPublic = to.name === 'login' || to.name === 'register'
 
   if (!loggedIn && !isPublic) return loginLocation(to.fullPath)
 
-  if (loggedIn && to.name === 'login') {
+  if (loggedIn && (to.name === 'login' || to.name === 'register')) {
     return normalizeRedirect(to.query.redirect) || { name: 'workbench' }
   }
 
@@ -114,7 +113,7 @@ setUnauthorizedHandler(async () => {
   const auth = useAuth()
   auth.clearSession()
   const current = router.currentRoute.value
-  if (!current || current.name === 'login' || current.name === 'index') return
+  if (!current || current.name === 'login' || current.name === 'register') return
   await router.replace({ name: 'login', query: { redirect: current.fullPath } })
 })
 

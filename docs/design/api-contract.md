@@ -118,6 +118,7 @@
 | --- | --- | --- | --- | --- |
 | 1 | GET | `/api/health` | 公开 | 健康检查 |
 | 2 | POST | `/api/auth/login` | 公开 | 登录 |
+| 2a | POST | `/api/auth/register` | 公开 | 自助注册（登录页「注册新账号」，成功即登录） |
 | 3 | POST | `/api/auth/logout` | 公开（幂等） | 登出 |
 | 4 | GET | `/api/auth/me` | 登录 | 当前用户 |
 | 5 | GET | `/api/projects` | 登录 | 我参与的项目 |
@@ -184,6 +185,37 @@ Set-Cookie: hesio_session=<opaque-token>; Path=/; HttpOnly; SameSite=Lax; Max-Ag
 
 演示账号（`seed`）：`chen` / `li` / `zhou` / `lin` / `wang` / `zhao`，密码统一 `demo1234`。
 `zhao` 为 viewer（只读演示）。
+
+### 4.2.1 POST /api/auth/register
+
+公开。登录页「注册新账号」使用；成功创建 `users.type='human'` 账号并直接建立 Session（响应带 `Set-Cookie`，与登录相同），同时写入 `user/create` 与 `session/login` 两条审计。服务端 `HESIO_SEED=false`（默认）启动时库为空，这是获得第一个账号的入口。
+
+**请求**
+
+```json
+{ "username": "alice", "name": "Alice", "password": "change-me-123", "email": "alice@example.com" }
+```
+
+- `username`：必填，3–32 位字母 / 数字 / 下划线，全局唯一（冲突 409 `username_taken`）；
+- `name`：必填，不超过 40 个字符；
+- `password`：必填，6–100 位；
+- `email`：选填；格式非法 400，已被占用 409 `email_taken`。
+
+**201**
+
+```json
+{ "user": { "id": "u_…", "username": "alice", "name": "Alice", "type": "human" } }
+```
+
+响应头同 4.2：`Set-Cookie: hesio_session=<opaque-token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800`。
+
+**400** `validation_error`，`error.details` 为 `[{ path, message }]`：
+
+```json
+{ "error": { "code": "validation_error", "message": "请求参数不合法", "details": [ { "path": "username", "message": "用户名需为 3–32 位字母、数字或下划线" } ] } }
+```
+
+**409** `username_taken`（「用户名已被使用」）/ `email_taken`（「邮箱已被注册」）。
 
 ### 4.3 POST /api/auth/logout
 

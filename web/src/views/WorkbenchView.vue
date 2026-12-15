@@ -340,8 +340,67 @@ const createTarget = computed(() => {
     projectFilter.value ||
     state.projects.find((project) => project.role !== 'viewer')?.id ||
     state.projects[0]?.id
-  return target ? `/project/${target}/board?new=1` : '/index'
+  return target ? `/project/${target}/board?new=1` : null
 })
+
+/* 新建项目：POST /api/projects → 通知侧栏刷新项目列表 → 进入新项目看板。 */
+const projectDialog = reactive({
+  open: false,
+  saving: false,
+  error: '',
+  name: '',
+  goal: '',
+  startDate: '',
+  dueDate: '',
+})
+
+function openProjectDialog() {
+  projectDialog.open = true
+  projectDialog.error = ''
+  projectDialog.name = ''
+  projectDialog.goal = ''
+  projectDialog.startDate = ''
+  projectDialog.dueDate = ''
+}
+
+function closeProjectDialog() {
+  if (projectDialog.saving) return
+  projectDialog.open = false
+}
+
+async function submitProject() {
+  if (projectDialog.saving) return
+  const name = projectDialog.name.trim()
+  if (!name) {
+    projectDialog.error = '请输入项目名称'
+    return
+  }
+  if (projectDialog.startDate && projectDialog.dueDate && projectDialog.dueDate < projectDialog.startDate) {
+    projectDialog.error = '计划完成日期不能早于开始日期'
+    return
+  }
+  projectDialog.saving = true
+  projectDialog.error = ''
+  try {
+    const created = await projectsApi.createProject({
+      name,
+      goal: projectDialog.goal.trim() || undefined,
+      startDate: projectDialog.startDate || undefined,
+      dueDate: projectDialog.dueDate || undefined,
+    })
+    projectDialog.open = false
+    window.dispatchEvent(new Event('hesio:projects-changed'))
+    if (created?.id) {
+      await router.push(`/project/${created.id}/board`)
+    } else {
+      await load()
+    }
+  } catch (error) {
+    projectDialog.error = error?.message || '创建项目失败，请稍后重试'
+  } finally {
+    projectDialog.saving = false
+  }
+}
 
 const milestoneDone = computed(
   () => state.milestones.filter((item) => item.status === 'done').length,
@@ -390,11 +449,15 @@ function feedLink(entry) {
         </p>
       </div>
       <div class="page-actions">
+        <button class="btn" type="button" @click="openProjectDialog">
+          <Icon name="plus" :size="14" />
+          新建项目
+        </button>
         <router-link v-if="canWrite" to="/discussions" class="btn">
           <Icon name="chat" :size="14" />
           从讨论转化
         </router-link>
-        <router-link v-if="canWrite" :to="createTarget" class="btn btn--primary">
+        <router-link v-if="canWrite && createTarget" :to="createTarget" class="btn btn--primary">
           <Icon name="plus" :size="14" />
           新建事项
         </router-link>
@@ -546,6 +609,9 @@ function feedLink(entry) {
               <span>{{ emptyState.text }}</span>
               <span>{{ emptyState.hint }}</span>
               <div class="empty-actions">
+                <button v-if="!state.projects.length" type="button" class="btn btn--sm btn--primary" @click="openProjectDialog">
+                  新建项目
+                </button>
                 <router-link v-if="emptyState.link" :to="emptyState.link.to" class="btn btn--sm">
                   {{ emptyState.link.label }}
                 </router-link>
@@ -649,6 +715,72 @@ function feedLink(entry) {
       </div>
     </div>
   </div>
+
+    <div v-if="projectDialog.open" class="modal-mask" @click.self="closeProjectDialog">
+      <section class="modal card" role="dialog" aria-modal="true" aria-label="新建项目">
+        <header class="modal-head">
+          <h3 class="modal-title">新建项目</h3>
+          <button class="btn btn--sm btn--ghost" type="button" aria-label="关闭" @click="closeProjectDialog">
+            <Icon name="x" :size="14" />
+          </button>
+        </header>
+
+        <div class="modal-body">
+          <div class="form-col">
+            <label class="label" for="npj-name">项目名称</label>
+            <input
+              id="npj-name"
+              v-model="projectDialog.name"
+              class="field"
+              maxlength="60"
+              placeholder="例如：Hesio v1.1 迭代"
+              :disabled="projectDialog.saving"
+              @keydown.enter.prevent="submitProject"
+            />
+          </div>
+
+          <div class="form-col">
+            <label class="label" for="npj-goal">项目目标</label>
+            <textarea
+              id="npj-goal"
+              v-model="projectDialog.goal"
+              class="field field--area"
+              rows="3"
+              maxlength="300"
+              placeholder="一句话说明这个项目要达成什么（选填）"
+              :disabled="projectDialog.saving"
+            />
+          </div>
+
+          <div class="form-row">
+            <div class="form-col">
+              <label class="label" for="npj-start">开始日期</label>
+              <input id="npj-start" v-model="projectDialog.startDate" class="field" type="date" :disabled="projectDialog.saving" />
+            </div>
+            <div class="form-col">
+              <label class="label" for="npj-due">计划完成日期</label>
+              <input id="npj-due" v-model="projectDialog.dueDate" class="field" type="date" :disabled="projectDialog.saving" />
+            </div>
+          </div>
+
+          <p class="modal-hint">
+            创建后你将成为项目负责人，系统默认生成「需求 → 设计 → 开发 → 测试 → 发布」五个阶段，可在项目内继续调整阶段、成员与里程碑。
+          </p>
+
+          <div v-if="projectDialog.error" class="note note--warn">{{ projectDialog.error }}</div>
+        </div>
+
+        <footer class="modal-foot">
+          <span class="muted-3">项目创建后立即可用</span>
+          <div class="modal-actions">
+            <button class="btn" type="button" :disabled="projectDialog.saving" @click="closeProjectDialog">取消</button>
+            <button class="btn btn--primary" type="button" :disabled="projectDialog.saving" @click="submitProject">
+              {{ projectDialog.saving ? '正在创建…' : '创建项目' }}
+            </button>
+          </div>
+        </footer>
+      </section>
+    </div>
 </template>
 
 <style scoped>
@@ -1079,5 +1211,100 @@ a.feed-link:hover {
   100% {
     background-position: 0 50%;
   }
+}
+
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--overlay);
+}
+
+.modal {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card);
+  box-shadow: var(--shadow-pop);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.modal-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.modal-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-body .label {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.form-col {
+  min-width: 0;
+}
+
+.modal-body .field {
+  height: 34px;
+  font-size: 12.5px;
+}
+
+.modal-body .field--area {
+  height: auto;
+  padding: 8px 10px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.modal-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--txt-3);
+}
+
+.modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.modal-foot .btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 </style>

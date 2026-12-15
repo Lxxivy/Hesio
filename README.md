@@ -21,7 +21,7 @@ pnpm run dev     # 确保本地 MySQL 就绪 → Spring Boot(:3001) + Vite(:5175
 2. `gradlew bootRun` 启动 Spring Boot 服务端（`server/`，默认端口 3001）；
 3. `pnpm --dir web run dev` 启动 Vite（默认端口 5175，`/api` 代理到 3001）。
 
-服务端每次启动会幂等执行 `server/src/main/resources/db/schema.sql` 并安装触发器（审计表只追加、依赖环路校验）；`users` 表为空时从 `db/seed-data.json` 写入演示种子数据。
+服务端每次启动会幂等执行 `server/src/main/resources/db/schema.sql` 并安装触发器（审计表只追加、依赖环路校验）。**默认不写入任何数据**（`HESIO_SEED=false`），空库启动后请先打开登录页点「注册新账号」创建账号，再在工作台点「新建项目」开始使用。只有显式设置 `HESIO_SEED=true` 时，才会在 `users` 表为空时从 `db/seed-data.json` 写入演示种子数据（自动化端到端验证会用它，正常开发与部署不需要）。
 
 默认数据源写在 `server/src/main/resources/application.yml`：`jdbc:mysql://127.0.0.1:3307/hesio`（`useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false`），账号 `hesio / hesio_dev`。若要使用自己的 MySQL 实例，设置环境变量 `HESIO_DB_URL`、`HESIO_DB_USER`、`HESIO_DB_PASSWORD` 后再启动，例如：
 
@@ -30,7 +30,7 @@ HESIO_DB_URL="jdbc:mysql://127.0.0.1:3306/hesio?useUnicode=true&characterEncodin
 HESIO_DB_USER=root HESIO_DB_PASSWORD=yourpass pnpm run dev
 ```
 
-演示账号（种子数据，密码均为 `demo1234`）：
+演示账号（仅当以 `HESIO_SEED=true` 启动且库为空时存在，密码均为 `demo1234`）：
 
 | 账号 | 角色 | 说明 |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ HESIO_DB_USER=root HESIO_DB_PASSWORD=yourpass pnpm run dev
 | `wang`、`li`、`lin` | member | 其他成员 |
 | `agent` | agent | AI 协作成员（「何小协」），不能登录 |
 
-重置演示库（`hesio`）：删除该库后重启服务端即可重新建表并写入种子；例如 `mysql -h 127.0.0.1 -P 3307 -u hesio -phesio_dev -e "DROP DATABASE hesio; CREATE DATABASE hesio;"`。
+重置数据库（`hesio`）：删除该库后重启服务端即可重新建表；例如 `mysql -h 127.0.0.1 -P 3307 -u hesio -phesio_dev -e "DROP DATABASE hesio; CREATE DATABASE hesio;"`。默认（`HESIO_SEED=false`）重建后为空库；需要演示数据时再加 `HESIO_SEED=true` 启动。
 
 ## 本地开发
 
@@ -51,7 +51,7 @@ pnpm run dev:server   # 只启动 Spring Boot（Gradle bootRun --console=plain�
 node scripts/dev-mysql.mjs   # 仅确保本地 MySQL 8 开发实例就绪
 ```
 
-前端统一通过 `web/src/api/*` 访问接口，视图层不直接 `fetch`；`VITE_API_MODE=live|mock`、`VITE_API_BASE` 在 `web/src/api/mode.js` 中解析（正式运行走 live 同源 `/api`）。
+前端统一通过 `web/src/api/*` 访问接口，视图层不直接 `fetch`；只对接真实服务端接口，不再有 mock 模式或内置演示数据。`VITE_API_BASE`（默认同源 `/api`）在 `web/src/api/mode.js` 中解析。
 
 ## 构建与测试
 
@@ -100,7 +100,7 @@ scripts/
 docs/design/                        API 契约、验证报告、设计资料与截图
 ```
 
-鉴权为自建账号 + HttpOnly / SameSite=Lax Cookie Session（`hesio_session`，会话落库、7 天有效）；角色 `owner` / `member` / `viewer` 由服务端强校验（用例对照见 `docs/design/api-contract.md`）。所有写操作落审计表（数据库触发器禁止 UPDATE / DELETE）；错误统一 `{error:{code,message,details?}}`，分页集合统一 `{total,items,page,pageSize}`。
+鉴权为自建账号（登录页自助注册 `POST /api/auth/register`，或 `HESIO_SEED=true` 时的种子账号）+ HttpOnly / SameSite=Lax Cookie Session（`hesio_session`，会话落库、7 天有效）；角色 `owner` / `member` / `viewer` 由服务端强校验（用例对照见 `docs/design/api-contract.md`）。所有写操作落审计表（数据库触发器禁止 UPDATE / DELETE）；错误统一 `{error:{code,message,details?}}`，分页集合统一 `{total,items,page,pageSize}`。
 
 ## 文档
 

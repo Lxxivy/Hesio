@@ -18,8 +18,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Creates the MySQL schema (idempotent), installs the integrity triggers and seeds the
- * demo data on a fresh database. Replaces the SQLite migrations/seed of the prototype.
+ * Creates the MySQL schema (idempotent) and installs the integrity triggers.
+ * The seed fixture (db/seed-data.json) is only loaded when hesio.seed.enabled=true
+ * (HESIO_SEED=true, used by the end-to-end tests); a normal start leaves the database empty.
  */
 @Component
 public class DatabaseInitializer {
@@ -33,7 +34,7 @@ public class DatabaseInitializer {
 
     private final JdbcTemplate jdbc;
 
-    @Value("${hesio.seed.enabled:true}")
+    @Value("${hesio.seed.enabled:false}")
     private boolean seedEnabled;
 
     public DatabaseInitializer(JdbcTemplate jdbc) {

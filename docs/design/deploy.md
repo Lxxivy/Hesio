@@ -48,7 +48,8 @@ pnpm run dev            # 起本地 MySQL(3307，若未运行) + Spring Boot(300
 ```
 
 - 本地访问：<http://127.0.0.1:5175>（Vite 把 `/api` 代理到 3001）。
-- 演示账号（仅 seed 数据存在时）：`chen` / `zhou` / `zhao` / `li` / `wang` / `lin`，密码均为 `demo1234`（`agent` 是智能体成员，不可登录）。
+- 默认空库：`HESIO_SEED` 默认 `false`，启动后没有任何账号与业务数据，请在登录页「注册新账号」创建自己的账号。
+- 演示账号（仅当 `HESIO_SEED=true` 且 `users` 表为空启动时写入）：`chen` / `zhou` / `zhao` / `li` / `wang` / `lin`，密码均为 `demo1234`（`agent` 是智能体成员，不可登录）。
 - 一键端到端验证：`pnpm test`（即 `node scripts/verify-e2e.mjs --local`）——会构建前后端、重建一次性库 `hesio_test`、随机端口起 jar、静态托管 dist 并做同源反代冒烟，依次运行 API 契约（API-01～31）、四条主流程（FLOW-A～D）、无头浏览器 UI 路由（UI-*），结果写入 `docs/design/verification.md`。只验 API 可加 `--skip-ui`，复用已构建产物加 `--skip-build`。
 
 ## 4. 服务器部署（手工步骤）
@@ -70,7 +71,7 @@ PORT=3001
 HESIO_DB_URL=jdbc:mysql://127.0.0.1:3306/hesio?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false
 HESIO_DB_USER=hesio
 HESIO_DB_PASSWORD=请替换为强密码
-HESIO_SEED=true
+HESIO_SEED=false
 HESIO_COOKIE_SECURE=true
 HESIO_SESSION_TTL_DAYS=7
 ```
@@ -79,7 +80,7 @@ HESIO_SESSION_TTL_DAYS=7
 sudo chown root:hesio /etc/hesio/hesio.env && sudo chmod 640 /etc/hesio/hesio.env
 ```
 
-- `HESIO_SEED=true`：仅在 `users` 表为空时写演示数据；**正式上线请在空库首次启动前改为 `false`**（演示账号密码是公开的）。
+- `HESIO_SEED`：默认 `false`，不写任何数据。设为 `true` 时仅在 `users` 表为空时写入演示数据（演示账号密码是公开的，仅用于演示与自动化测试）；**正式上线保持 `false`**，由第一位用户在登录页「注册新账号」（`POST /api/auth/register`）创建账号，再在工作台「新建项目」创建项目并成为负责人。
 - `HESIO_COOKIE_SECURE=true`：站点走 HTTPS 时开启（会话 Cookie 带 `Secure`）；纯 HTTP 调试时保持 `false`。
 
 ### 4.3 systemd 单元 `/etc/systemd/system/hesio-server.service`
@@ -165,15 +166,20 @@ ss -ltnp | grep -E '3001|443'
 # 2) 健康检查（经 Nginx）
 curl -fsS https://hesio.example.com/api/health          # {"ok":true,"version":"1.0.0"}
 
-# 3) 登录冒烟（-c 保存 Cookie，-b 带上 Cookie）
+# 3) 注册 / 登录冒烟（-c 保存 Cookie，-b 带上 Cookie）
+#    空库首次使用：注册一个账号（201，响应 Set-Cookie）
 curl -sS -c /tmp/hesio.jar -H 'Content-Type: application/json' \
-  -d '{"username":"chen","password":"demo1234"}' \
+  -d '{"username":"alice","name":"Alice","password":"change-me-123"}' \
+  https://hesio.example.com/api/auth/register
+#    之后每次登录
+curl -sS -c /tmp/hesio.jar -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"change-me-123"}' \
   https://hesio.example.com/api/auth/login
 curl -sS -b /tmp/hesio.jar https://hesio.example.com/api/projects
 curl -sS -b /tmp/hesio.jar https://hesio.example.com/api/notifications
 ```
 
-浏览器打开站点，用演示账号登录后应看到与原型一致的工作台、项目看板等 12 个页面。若用非演示数据（`HESIO_SEED=false`），当前没有注册入口，需按下节说明直接写库创建账号。
+浏览器打开站点：空库（`HESIO_SEED=false`，默认）先点「注册新账号」创建账号并登录；以 `HESIO_SEED=true` 启动的演示环境可用 `chen / demo1234` 登录。登录后应能进入工作台、项目看板等页面；新账号没有项目时在工作台点「新建项目」创建第一个项目，系统会自动生成默认阶段并把你设为负责人。
 
 ## 6. 运行参数
 
@@ -182,7 +188,7 @@ curl -sS -b /tmp/hesio.jar https://hesio.example.com/api/notifications
 | `PORT` | `3001` | HTTP 监听端口（`server.port`） |
 | `HESIO_DB_URL` | `jdbc:mysql://127.0.0.1:3307/hesio?...` | JDBC 连接串（生产改为 3306 或实际地址） |
 | `HESIO_DB_USER` / `HESIO_DB_PASSWORD` | `hesio` / `hesio_dev` | 数据库账号（生产务必改密码） |
-| `HESIO_SEED` | `true` | 是否在空库首次启动时写入演示数据 |
+| `HESIO_SEED` | `false` | 设为 `true` 时在空库首次启动时写入演示种子数据（仅演示/测试用） |
 | `HESIO_COOKIE_SECURE` | `false` | HTTPS 站点请设 `true` |
 | `HESIO_SESSION_TTL_DAYS` | `7` | 会话有效期（天） |
 | `HESIO_SESSION_SECRET` | 空 | 预留，当前会话令牌为随机值存库，可不设置 |
@@ -212,11 +218,11 @@ sudo systemctl restart hesio-server && sudo systemctl reload nginx
 | 页面正常但接口 401 | `HESIO_COOKIE_SECURE=true` 而站点是 HTTP；或浏览器禁用了 Cookie |
 | 接口 502 | API 未起；`curl http://127.0.0.1:3001/api/health` 直连确认 |
 | 中文乱码 | 连接串需 `characterEncoding=utf8`；库与表均为 `utf8mb4` |
-| 重新初始化演示数据 | 停服后 `DROP DATABASE hesio; CREATE DATABASE hesio …`，保持 `HESIO_SEED=true` 再启动 |
+| 重新初始化演示数据 | 停服后 `DROP DATABASE hesio; CREATE DATABASE hesio …`，以 `HESIO_SEED=true` 启动；要回到空库则去掉该变量（默认 `false`）重启 |
 
 ## 9. 安全与运维注意事项
 
-- 生产必须替换演示账号密码（或 `HESIO_SEED=false` 后自建账号）；`hesio_dev` 只是本地默认值。
+- 生产保持 `HESIO_SEED=false` 并在登录页自建账号，不要带入演示账号；`hesio_dev` 只是本地默认值。注册接口是公开的，面向公网开放时建议在网关层限制注册入口或增加邀请校验。
 - Cookie 为 HttpOnly 会话令牌，配合 HTTPS + `HESIO_COOKIE_SECURE=true` 使用；服务端不做 CSRF token（同站 Cookie，写接口为 JSON 请求）。
 - MySQL 只监听回环 / 内网，不对公网开放 3306；`hesio` 账号只授予 `hesio.*`。
 - 审计只追加由数据库触发器强制；不要给应用账号 `DROP`/`SUPER` 级权限，以免绕过。
@@ -224,7 +230,7 @@ sudo systemctl restart hesio-server && sudo systemctl reload nginx
 
 ## 10. 已知限制
 
-- 无注册、找回密码、账号管理后台接口：非演示账号需直接向 `users` 表写入（密码为 bcrypt 哈希），或临时以 `HESIO_SEED=true` 初始化演示数据。
+- 仅提供自助注册（登录页 `POST /api/auth/register`，字段 `username` / `name` / `password`，可选 `email`），暂无找回密码、修改密码、账号停用与账号管理后台；这些操作目前需直接维护 `users` 表。项目成员与角色通过项目内成员接口管理。
 - 不内置 TLS 与静态托管，均由 Nginx 承担；后端不启用 CORS，要求同源部署。
 - 单机单体：会话表 + MySQL，无 Redis / 共享会话，不支持多实例水平扩展。
 - 旧的 Node/SQLite 一键部署（`scripts/deploy.sh`、`/opt/hesio/server` 的 `node dist/index.js`、`/var/lib/hesio/hesio.db`、`aiplat` 站点）已随本版切换废弃，请勿混用。

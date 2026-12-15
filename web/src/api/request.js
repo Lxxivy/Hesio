@@ -1,5 +1,5 @@
 /**
- * 统一 fetch 封装（live / mock 两种模式共用入口）。
+ * 统一 fetch 封装（唯一入口：同源 /api）。
  *
  * 约定（docs/design/api-contract.md §1、§2）：
  *   - Cookie Session：credentials: 'include'；同源部署时浏览器自动携带 hesio_session。
@@ -8,9 +8,8 @@
  *   - 401：默认自动跳登录页并带上 redirect（可用 authRedirect:false 关闭，
  *      /auth/me、/auth/login 必须关闭，避免登录页自身被重定向）。
  *   - 全局加载/错误条：通过 setRequestHooks 注入，API 层不依赖任何 UI 组件。
- *   - mock 模式：动态 import('./mock.js')，不进入 live 首屏包。
  */
-import { API_BASE, IS_MOCK } from './mode'
+import { API_BASE } from './mode'
 import { ApiError, defaultErrorCode, defaultErrorMessage, toApiError } from './errors'
 
 let hooks = {
@@ -128,11 +127,6 @@ async function httpRequest(path, options) {
   return payload
 }
 
-async function mockRequest(path, options) {
-  const { mockRequest: dispatch } = await import('./mock.js')
-  return dispatch(path, options)
-}
-
 /**
  * 发起一次 API 请求。
  *
@@ -150,8 +144,7 @@ export async function request(path, options = {}) {
 
   if (typeof hooks.onRequestStart === 'function') hooks.onRequestStart()
   try {
-    const data = IS_MOCK ? await mockRequest(path, opts) : await httpRequest(path, opts)
-    return data
+    return await httpRequest(path, opts)
   } catch (error) {
     // 主动取消（例如组件卸载）不提示、不算失败
     if (error && error.name === 'AbortError') throw error

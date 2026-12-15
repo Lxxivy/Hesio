@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from './Icon.vue'
 import ThemePicker from './ThemePicker.vue'
@@ -34,7 +34,15 @@ async function loadProjects() {
   }
 }
 
-onMounted(loadProjects)
+function onProjectsChanged() {
+  loadProjects()
+}
+
+onMounted(() => {
+  loadProjects()
+  window.addEventListener('hesio:projects-changed', onProjectsChanged)
+})
+onBeforeUnmount(() => window.removeEventListener('hesio:projects-changed', onProjectsChanged))
 watch(() => user.value?.id, loadProjects)
 
 /** 顶部「项目」入口跟随真实项目列表，无项目时回到工作台。 */
@@ -53,7 +61,7 @@ const navs = computed(() => [
 
 <template>
   <aside class="sidebar">
-    <router-link to="/index" class="brand">
+    <router-link to="/workbench" class="brand">
       <span class="brand-mark">He</span>
       <span class="brand-name">Hesio</span>
     </router-link>
@@ -91,10 +99,6 @@ const navs = computed(() => [
 
     <div class="side-foot">
       <ThemePicker />
-      <router-link to="/index" class="foot-link">
-        <Icon name="layers" :size="15" />
-        <span>设计规范</span>
-      </router-link>
       <div class="foot-user">
         <span class="av">{{ user?.shortName || user?.name?.slice(0, 1) || '·' }}</span>
         <div class="fu-txt">

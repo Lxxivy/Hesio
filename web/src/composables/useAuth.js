@@ -123,6 +123,26 @@ export function clearSession() {
   clearProjectRoles()
 }
 
+/**
+ * 注册新账号：成功即登录并进入工作台。
+ * @param {{ username: string, name: string, password: string, email?: string }} payload
+ */
+export async function register(payload = {}) {
+  const result = await authApi.register({
+    username: payload.username,
+    name: payload.name,
+    password: payload.password,
+    email: payload.email,
+  })
+  applyUser(result?.user)
+  state.error = null
+  clearProjectRoles()
+  clearUnauthorizedRedirect()
+  const { default: router } = await import('@/router')
+  await router.replace(DEFAULT_AFTER_LOGIN)
+  return state.user
+}
+
 export function setProjectRole(projectId, role) {
   if (!projectId) return
   if (!role) {
@@ -189,6 +209,7 @@ export function useAuth() {
     projectRoles,
     ensureLoaded,
     login,
+    register,
     logout,
     clearSession,
     setProjectRole,
