@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → 14 条路由（含 /ai、/agents）+ 设置页/顶栏交互 headless Chrome
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → 15 条路由（含 /ai、/agents、/project/:id/list）+ 设置页/顶栏/列表视图交互 headless Chrome
 pnpm run e2e
 ```
 
@@ -77,7 +77,7 @@ pnpm run e2e
 ## 技术结构
 
 ```text
-web/                               Vue 3 + Vite 前端（15 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员与 /settings 设置页；统一 API 客户端，5 套外观主题）
+web/                               Vue 3 + Vite 前端（16 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/project/:projectId/list 事项列表与 /settings 设置页；统一 API 客户端，5 套外观主题）
 server/
   build.gradle / gradlew*          Gradle Wrapper（Spring Boot 3.5.5、Java 21）
   src/main/java/com/hesio/
@@ -103,6 +103,16 @@ docs/design/                        API 契约、验证报告、设计资料与�
 鉴权为自建账号（登录页自助注册 `POST /api/auth/register`，或 `HESIO_SEED=true` 时的种子账号）+ HttpOnly / SameSite=Lax Cookie Session（`hesio_session`，会话落库、7 天有效；登录页「在此设备保持登录 7 天」勾选对应 `remember` 参数，取消勾选则为浏览器会话 Cookie）；角色 `owner` / `member` / `viewer` 由服务端强校验（用例对照见 `docs/design/api-contract.md`）。所有写操作落审计表（数据库触发器禁止 UPDATE / DELETE）；错误统一 `{error:{code,message,details?}}`，分页集合统一 `{total,items,page,pageSize}`。
 
 界面入口：右上角头像菜单 →「外观与主题」或设置页可切换 5 套主题（工单板、纸张、蓝图、冷雾、高对比）；顶栏支持 `Ctrl/⌘+K` 聚焦搜索、通知跳转定位、帮助与快捷键弹窗。
+
+### 事项列表视图（项目第 4 个视图）
+
+项目页的视图切换器现有 **看板 / 时间轴 / 关系图 / 列表** 四项，列表对应 `/#/project/<projectId>/list`。它是面向"查、比、批量浏览"的表格视图，与其它视图共用同一套事项数据，点开仍是同一个事项详情：
+
+- **表格列**：事项（编号、类型徽标、标题、标签；标签超过 3 个显示 `+N`）、状态、负责人、阶段、截止日期（逾期红标 / 今天 / 未来日期 / 无截止日显示 `—`，已完成不再标逾期）、验收进度（`已完成/总数`、百分比与进度条，全部完成时进度条高亮）、依赖（前置依赖与后续依赖的编号胶囊，悬停可看标题）、验收人。
+- **筛选条件写入 URL**（可收藏、可刷新、切换视图时透传）：状态快捷条（全部 / 待开始 / 处理中 / 待验收 / 已完成 / 草稿，带数量）、负责人（含「仅我负责」开关）、类型（任务 / 决策 / 里程碑）、阶段、仅看阻塞、关键词搜索（标题、编号、标签、描述，输入防抖同步到 `q`）。看板、时间轴、关系图、列表之间切换会保留这些查询参数。
+- **仅本机的展示配置**：分组（不分组 / 按阶段 / 按状态 / 按负责人）、排序（最近更新 / 截止日期近→远 / 截止日期远→近 / 状态流转 / 负责人）、行密度（舒适 / 紧凑）。三者只存 `localStorage`（键 `hesio:list-config:<projectId>`，按项目隔离、按用户浏览器保存），不写入 URL，也不影响其它视图；负数或非法值回落到默认「最近更新 / 不分组 / 舒适」。分组后组头显示数量与状态胶囊，组内仍遵守所选排序；无截止日的事项在日期排序中始终排最后。
+- **行交互**：点击标题或聚焦行后按 Enter 打开事项详情；浏览器后退回到列表时保留筛选与滚动前的原查询条件；加载中、加载失败（可重试）、筛选无结果（可「清除筛选」）、空项目（负责人可「新建第一个事项」，携带 `new=1` 跳到看板并自动打开新建事项弹窗）各有独立空态。只读成员（viewer）看不到「新建事项」入口。
+- 纯前端视图，未改动后端接口；顺带修复看板「仅我负责」开关此前读错查询参数、点第二次无法取消的问题。实现见 `web/src/views/ListView.vue`，视图切换器 `web/src/components/ProjectViewTabs.vue`；真实浏览器全链路回归见 `scripts/e2e/ui-checks.mjs` 的 `UI-ROUTE-15` 与 `UI-LIST`。
 
 ### AI 任务提取（付费能力）
 

@@ -1,4 +1,4 @@
-﻿# Hesio API 契约 v1.0
+# Hesio API 契约 v1.0
 
 > 状态：**t1 已实现**（服务端骨架 + 鉴权 + 项目/事项只读与创建 + 审计查询）。
 > 对齐：`docs/requirements`（需求 v0.7）、`docs/Hesio软件设计规格说明书v1.0.docx`（SDS v1.0）。
@@ -728,3 +728,10 @@ interface AuditLogDto {
 - `scripts/e2e/api-checks.mjs`：`API-30` 目录与授权、`API-31` 委派接受与完成、`API-33` 成员配置全流程（权限/校验/标签与工具去重/**同名新增与撞名改名 400、保留原名允许**/编辑/移除/审计）、`API-34` 委派闭环（范围拒绝/接受/退回两条路径/完成/通知/活动委派阻止移除/移除后行为）。
 - `scripts/e2e/agents-checks.mjs`：`AG-01` 表结构与 CHECK 约束、数据完整性；`AG-02` 每条委派均有 `create` 审计、结束时无遗留 `pending`/`accepted` 委派；`AG-03` 项目内 AI 成员姓名唯一、同一身份不跨项目复用配置。
 - `scripts/e2e/ui-checks.mjs`：`UI-ROUTE-14`（`/agents?project=…`）渲染与成员页接口请求检查；真实浏览器全链路另以 `.runtime/ui-agents-check.mjs` 人工回归（成员新增/编辑/移除、重名拦截、事项详情委派—接受—完成、列表内接受/退回、负责人归还、移除拦截，截图见 `.runtime/shots/agents-*.png`）。
+
+## 11. 事项列表视图（纯前端，`/project/:projectId/list`）
+
+列表是 FR-06 项目页新增的第 4 个视图，不新增后端接口：页面读取 `GET /api/projects/:projectId` 与 `GET /api/items?project=:projectId&page=1&pageSize=100`（分页拉全量后在前端完成筛选计数、关键词匹配、排序与分组；与看板共用同一套 `/api/items` 查询参数约定）。筛选条件（`owner/type/stage/status/blocked/q`）保存在 URL 查询串；分组/排序/密度只保存在 `localStorage`（`hesio:list-config:<projectId>`），不影响服务端与其它视图。完整交互说明见 `Hesio-UI原型设计说明.md` 第 9.3 节。
+
+- `scripts/e2e/ui-checks.mjs`：`UI-ROUTE-15` 验证 `/project/:projectId/list` 渲染与接口请求（项目详情 + 事项列表）；`UI-LIST` 在种子项目上验证四视图切换含「列表」并高亮、8 列表头、状态条与默认配置，并在真实浏览器点击「已完成」「全部」验证 `status=done` 写回 URL、行状态过滤与恢复。
+- 真实浏览器全流程回归另见 `.runtime/ui-list-check.mjs`（临时项目 5 条不同状态/类型/截止日/标签/验收/依赖事项：默认排序与各列渲染、类型/关键词/状态/负责人/仅我负责/清除筛选、分组与组内排序、密度切换与刷新后 localStorage 持久、视图切换透传 query、标题链接/Enter 进入详情与浏览器后退、看板「仅我负责」回归、空项目新建入口，截图 `.runtime/shots/list-*.png`）。

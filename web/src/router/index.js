@@ -42,6 +42,12 @@ const routes = [
     meta: { title: '事项关系图', nav: 'project' },
   },
   {
+    path: '/project/:projectId/list',
+    name: 'list',
+    component: () => import('@/views/ListView.vue'),
+    meta: { title: '项目事项列表', nav: 'project' },
+  },
+  {
     path: '/item/:itemId',
     name: 'item',
     component: () => import('@/views/ItemDetailView.vue'),

@@ -143,6 +143,17 @@ function routeList(targets) {
         /^\/api\/agents\/catalog$/,
       ],
     },
+    {
+      id: 'UI-ROUTE-15',
+      path: `/project/${pid}/list`,
+      expectPath: `/project/${pid}/list`,
+      label: '事项列表',
+      apiExpect: [
+        /^\/api\/projects$/,
+        new RegExp(`^/api/projects/${pid}$`),
+        new RegExp(`^/api/items\\?project=${pid}(&|$)`),
+      ],
+    },
   ];
 }
 
@@ -455,6 +466,83 @@ export async function runUiChecks() {
         finishRouteCheck(c, route, route.expectPath ?? route.path, result);
       });
     }
+
+    // --- 路由守卫：未登录访问受保护路由 → /login?redirect=…；重新登录后进入贡献页（规范路由为单数 /contribution） ---
+    await runCheck(G, 'UI-LIST', '列表视图：四视图切换含「列表」并高亮、8 列表头、状态快速筛选写回 URL 且仅显示已完成', async (c) => {
+      if (!loginSucceeded) {
+        c.fail(`前置页面登录未成功，无法验证列表视图：${loginFailure}`);
+        return;
+      }
+      const collector = resetCollector('UI-LIST', { allowAuthProbe: false });
+      const listPath = `/project/${targets.projectId}/list`;
+      await freshNavigate(listPath);
+      let ready = false;
+      for (let i = 0; i < 90; i++) {
+        const ok = await evalJs(
+          cdp,
+          "document.readyState === 'complete' && location.hash.split('?')[0] === " + JSON.stringify('#' + listPath) + " && document.querySelector('h1')?.textContent.trim() === '事项列表' && document.querySelectorAll('.lv-table .lv-row').length > 0",
+        ).catch(() => false);
+        if (ok) {
+          ready = true;
+          break;
+        }
+        await delay(150);
+      }
+      c.ok(ready, '列表页未在 13.5 秒内渲染出标题「事项列表」与表格行');
+      const view = ready
+        ? await evalJs(
+            cdp,
+            `(() => ({
+              tabs: [...document.querySelectorAll('.toolbar .segment .seg-btn')].map((x) => x.textContent.replace(/\\s+/g, ' ').trim()),
+              active: document.querySelector('.toolbar .segment .seg-btn.is-active')?.textContent.trim() || '',
+              cols: [...document.querySelectorAll('.lv-table thead th')].map((x) => x.textContent.trim()),
+              chips: [...document.querySelectorAll('.status-chip')].map((x) => x.textContent.replace(/\\s+/g, ' ').trim()),
+              rows: document.querySelectorAll('.lv-table .lv-row').length,
+              group: document.querySelector('.lv-group')?.value || '',
+              sort: document.querySelector('.lv-sort')?.value || '',
+              density: document.querySelector('.density-toggle .seg-btn.is-active')?.textContent.trim() || '',
+            }))()`,
+          )
+        : null;
+      c.eq(JSON.stringify(view?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表']), '四视图切换项');
+      c.eq(view?.active, '列表', '高亮的视图页签');
+      c.eq(JSON.stringify(view?.cols), JSON.stringify(['事项', '状态', '负责人', '阶段', '截止日期', '验收进度', '依赖', '验收人']), '列表表头 8 列');
+      c.ok((view?.chips?.length ?? 0) >= 6, `状态快速筛选条应有至少 6 项（全部/待开始/处理中/待验收/已完成/草稿），实际 ${JSON.stringify(view?.chips ?? [])}`);
+      c.eq(view?.group, 'none', '默认分组');
+      c.eq(view?.sort, 'updated_desc', '默认排序');
+      c.eq(view?.density, '舒适', '默认密度');
+      // 点击状态快速筛选「已完成」：写回 URL status=done，且表格只剩已完成事项
+      await evalJs(cdp, "(() => { const b = [...document.querySelectorAll('.status-chip')].find((x) => x.textContent.replace(/\\s+/g, ' ').includes('已完成')); if (!b) return 'missing'; b.click(); return 'clicked'; })()");
+      let filtered = false;
+      for (let i = 0; i < 50; i++) {
+        filtered = await evalJs(
+          cdp,
+          `(() => {
+            if (!location.hash.includes('status=done')) return false;
+            const rows = [...document.querySelectorAll('.lv-table .lv-row')];
+            return rows.length > 0 && rows.every((r) => r.querySelector('.col-status .pill')?.textContent.trim() === '已完成') && [...document.querySelectorAll('.status-chip')].find((x) => x.textContent.includes('已完成'))?.getAttribute('aria-selected') === 'true';
+          })()`,
+        ).catch(() => false);
+        if (filtered) break;
+        await delay(150);
+      }
+      c.ok(filtered, '点击「已完成」后 URL 未带 status=done、行未全部为已完成或筛选条未高亮');
+      // 再点「全部」恢复，不改变配置默认值
+      await evalJs(cdp, "(() => { const b = [...document.querySelectorAll('.status-chip')].find((x) => x.textContent.replace(/\\s+/g, ' ').includes('全部')); if (!b) return 'missing'; b.click(); return 'clicked'; })()");
+      let restored = false;
+      for (let i = 0; i < 50; i++) {
+        restored = await evalJs(
+          cdp,
+          "!location.hash.includes('status=done') && document.querySelectorAll('.lv-table .lv-row').length === " + Number(view?.rows ?? 0),
+        ).catch(() => false);
+        if (restored) break;
+        await delay(150);
+      }
+      c.ok(restored, '点击「全部」后未清除 status=done 或未恢复全部行');
+      const failures = [...new Set([...collectorFailures(collector), ...(await readWindowErrors()).filter(Boolean).map((text) => `DOM 错误事件：${text}`)])];
+      c.eq(failures.length, 0, `列表视图运行时错误：${failures.join(' | ')}`);
+      c.note(`列表 URL /project/${targets.projectId}/list：页签 ${JSON.stringify(view?.tabs)}，表头 ${view?.cols?.length ?? 0} 列，状态条 ${JSON.stringify(view?.chips)}，默认 ${view?.rows ?? 0} 行；状态筛选已完成 → URL 带 status=done 仅显示已完成 → 全部恢复 ${view?.rows ?? 0} 行`);
+    });
 
     // --- 路由守卫：未登录访问受保护路由 → /login?redirect=…；重新登录后进入贡献页（规范路由为单数 /contribution） ---
     await runCheck(G, 'UI-GUARD', '路由守卫：未登录访问 /workbench 跳转 /login?redirect=/workbench，退出后 /auth/me=401；重新登录后 /contribution 正常渲染', async (c) => {

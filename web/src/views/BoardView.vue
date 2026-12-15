@@ -49,7 +49,12 @@ const typeFilter = computed(() =>
 const stageFilter = computed(() =>
   typeof route.query.stage === 'string' ? route.query.stage : '',
 )
-const onlyMine = computed(() => route.query.mine === '1')
+// 「仅我负责」= 负责人筛选正好是自己（与 toggleMine 写入 owner 的约定一致），外部带 mine=1 也兼容
+const onlyMine = computed(
+  () =>
+    Boolean(me.value?.id && ownerFilter.value === me.value.id) ||
+    (route.query.mine === '1' && !ownerFilter.value),
+)
 const blockedOnly = computed(() => route.query.blocked === '1')
 
 const hasFilters = computed(
@@ -198,7 +203,7 @@ function acceptanceDone(item) {
 }
 
 function toggleMine() {
-  setQuery({ owner: onlyMine.value ? null : me.value?.id || null })
+  setQuery({ owner: onlyMine.value ? null : me.value?.id || null, mine: null })
 }
 
 function toggleBlocked() {
@@ -212,6 +217,8 @@ function clearFilters() {
     stage: null,
     mine: null,
     blocked: null,
+    status: null,
+    q: null,
     new: null,
   })
 }
