@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → 四条主流程 → 12 条路由 + 设置页/顶栏交互 headless Chrome
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → 四条主流程 → 13 条路由（含 /ai）+ 设置页/顶栏交互 headless Chrome
 pnpm run e2e
 ```
 
@@ -77,18 +77,18 @@ pnpm run e2e
 ## 技术结构
 
 ```text
-web/                               Vue 3 + Vite 前端（13 个路由页面，含 /settings 设置页；统一 API 客户端，5 套外观主题）
+web/                               Vue 3 + Vite 前端（14 个路由页面，含 /ai AI 任务提取与 /settings 设置页；统一 API 客户端，5 套外观主题）
 server/
   build.gradle / gradlew*          Gradle Wrapper（Spring Boot 3.5.5、Java 21）
   src/main/java/com/hesio/
     HesioApplication.java
-    api/auth|health|projects|items|discussions|changes|contributions|notifications|search|audit|agents/
+    api/auth|health|projects|items|discussions|changes|contributions|notifications|search|audit|agents|ai/
                                     Controller + Service（REST，全部挂 /api）
     common/                         统一错误体、会话鉴权过滤器、审计、项目访问控制、JSON/ID 小工具
     config/DatabaseInitializer.java schema.sql 幂等执行 + 触发器安装 + 种子数据
   src/main/resources/
     application.yml                 端口/数据源/会话/Cookie 配置（可用环境变量覆盖）
-    db/schema.sql                   MySQL 8 表结构（16 张业务表 + schema_migrations）
+    db/schema.sql                   MySQL 8 表结构（22 张业务表含 6 张 ai_* 表 + schema_migrations）
     db/seed-data.json               演示种子数据
 scripts/
   dev.mjs                           本地三合一启动（MySQL → Spring Boot → Vite）
@@ -104,6 +104,29 @@ docs/design/                        API 契约、验证报告、设计资料与�
 
 界面入口：右上角头像菜单 →「外观与主题」或设置页可切换 5 套主题（工单板、纸张、蓝图、冷雾、高对比）；顶栏支持 `Ctrl/⌘+K` 聚焦搜索、通知跳转定位、帮助与快捷键弹窗。
 
+### AI 任务提取（付费能力）
+
+左侧导航「AI 提取」（`/#/ai`）让 AI 分析项目内某条讨论的文本消息，自动提取**待审核事项建议**（标题、描述、类型 task/milestone/decision、验收标准、建议负责人、截止日期、置信度与依据）；建议只进入审核队列，**不会直接创建事项**，必须由项目负责人确认（可修改后再采纳）或驳回并填写原因。采纳后生成正式事项（带「AI 提取」标签并在描述中注明来源讨论），同时写入审计并通知负责人；驳回原因落库可追溯。
+
+- 负责人可在页面右侧「AI 设置」中选择：**官方 AI**（平台密钥，按次消耗用量）或**自定义 API**（任意 OpenAI 兼容的 `/chat/completions` 服务：Base URL、模型、API Key）；API Key 服务端加密保存、响应只回显掩码尾号。
+- **用量与订阅（演示环境为模拟支付，不接真实扣款）**：每个用户首次读取钱包赠送 20 次官方 AI 用量；开通专业版（¥39/月，演示）额度 +300 并标记套餐；每次用官方 AI 提取消耗 1 次额度，自定义 API 不消耗；每笔额度变动写入流水。
+- **自动提取**：负责人可开启「自动提取新讨论」并设置总结间隔（1–1440 分钟，页面提供 15/30/60/120/360/1440 选项）；服务端定时任务（默认每 60 秒检查一次）对「有新文本消息且距上次分析已满间隔」的讨论自动发起提取并通知负责人，每个周期每个项目最多自动处理 3 条讨论。
+- 权限：仅项目负责人可保存设置、测试连接、发起分析与审核建议；其他成员只读查看建议与运行记录。
+
+相关服务端环境变量（均可在部署时覆盖）：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `HESIO_AI_OFFICIAL_API_KEY`（或 `DEEPSEEK_API`） | 空 | 官方 AI 密钥；未配置时页面会提示改用自定义 API |
+| `HESIO_AI_OFFICIAL_BASE_URL` | `https://api.deepseek.com/v1` | 官方 AI 的 OpenAI 兼容地址 |
+| `HESIO_AI_OFFICIAL_MODEL` | `deepseek-chat` | 官方 AI 模型名 |
+| `HESIO_AI_FREE_CREDITS` / `HESIO_AI_PRO_CREDITS` / `HESIO_AI_PRO_PRICE` | `20` / `300` / `39` | 新用户赠送额度、专业版额度与月价（演示） |
+| `HESIO_AI_SCHEDULER` / `HESIO_AI_TICK_MS` / `HESIO_AI_INITIAL_DELAY_MS` | `true` / `60000` / `20000` | 自动提取调度开关、检查间隔与启动延迟 |
+| `HESIO_AI_SECRET` | `hesio-dev-ai-secret` | 自定义 API Key 的服务端加密密钥（AES-256-GCM）；生产环境请用环境变量覆盖 |
+| `HESIO_AI_DEMO_CHECKOUT` | `true` | 开通专业版/续费为演示直充（不接真实支付）；设为 `false` 将拒绝模拟结算 |
+
+AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:projectId/ai/*` 与 `/api/ai/wallet`）。
+
 ## 文档
 
 - 需求：`docs/requirements/`
@@ -115,7 +138,7 @@ docs/design/                        API 契约、验证报告、设计资料与�
 
 ## 范围与非目标
 
-- 已实现需求 v0.7 的主要业务闭环；FR-13 的 AI 协作成员为最小实现（参与者类型 `agent` + 委派/承接记录与展示），不接入外部大模型。
+- 已实现需求 v0.7 的主要业务闭环；FR-13 的 AI 协作成员为最小实现（参与者类型 `agent` + 委派/承接记录与展示）。AI 任务提取为本轮新增的付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。
 - 不引入状态管理库、UI 组件库、WebSocket/实时推送、SSO、多租户。
 - 单实例 Spring Boot + 单机 MySQL 8 部署，不面向多实例/高并发横向扩展。
 

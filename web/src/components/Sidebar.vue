@@ -54,6 +54,7 @@ const navs = computed(() => [
   { key: 'workbench', label: '工作台', icon: 'grid', to: '/workbench' },
   { key: 'project', label: '项目', icon: 'folder', to: projectHome.value },
   { key: 'discussions', label: '讨论', icon: 'chat', to: '/discussions' },
+  { key: 'ai', label: 'AI 提取', icon: 'sparkle', to: '/ai' },
   { key: 'notifications', label: '通知', icon: 'bell', to: '/search' },
 ])
 </script>

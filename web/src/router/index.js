@@ -54,6 +54,12 @@ const routes = [
     meta: { title: '讨论与事项转化', nav: 'discussions', crumb: '讨论 / Hesio v1.0 内测' },
   },
   {
+    path: '/ai',
+    name: 'ai',
+    component: () => import('@/views/AiView.vue'),
+    meta: { title: 'AI 任务提取', nav: 'ai', crumb: 'AI 任务提取' },
+  },
+  {
     path: '/changes',
     name: 'changes',
     component: () => import('@/views/ChangeRequestView.vue'),

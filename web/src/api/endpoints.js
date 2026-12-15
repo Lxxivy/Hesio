@@ -81,6 +81,19 @@ export const endpoints = {
   search: () => '/search',
   audit: () => '/audit',
 
+  // AI 从讨论提取待审核事项（项目管理端 ai/* 路由）
+  ai: {
+    settings: (projectId) => `/projects/${seg(projectId)}/ai/settings`,
+    test: (projectId) => `/projects/${seg(projectId)}/ai/test`,
+    extract: (projectId) => `/projects/${seg(projectId)}/ai/extractions`,
+    proposals: (projectId) => `/projects/${seg(projectId)}/ai/proposals`,
+    runs: (projectId) => `/projects/${seg(projectId)}/ai/runs`,
+    approve: (proposalId) => `/ai/proposals/${seg(proposalId)}/approve`,
+    reject: (proposalId) => `/ai/proposals/${seg(proposalId)}/reject`,
+    wallet: () => '/ai/wallet',
+    subscribe: () => '/ai/wallet/subscribe',
+  },
+
   delegations: {
     // 可选 AI 成员列表（t3 额外提供）
     agents: () => '/agents',

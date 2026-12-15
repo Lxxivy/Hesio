@@ -8,6 +8,8 @@
 
 > **实现状态（2026-11-19）**：设计说明中的 12 屏已在 `web/src/views/` 全部实现并可交互，
 > 12 屏截图见 `docs/design/screenshots/`，运行方式见 `web/README.md`。
+>
+> **补充（2026-12-15）**：在 12 屏之外新增付费能力页「AI 提取」（/#/ai，侧栏「AI 提取」入口）：左侧讨论列表与消息预览、手动「分析当前讨论」，中间待审核/已采纳/已驳回/运行记录四个页签与可编辑的采纳表单，右侧 AI 设置（官方 AI / 自定义 OpenAI 兼容 API、自动提取开关与总结间隔）以及用量钱包与专业版演示订阅。对应接口见 docs/design/api-contract.md 第 9 节，端到端验证见 docs/design/verification.md（AI-01～AI-03、UI-ROUTE-13）。
 > 第 3 节已按**深色方案**与「工单板」视觉方向重写，一切以 `web/src/styles/tokens.css` 为准。
 > 视觉改造依据 `docs/skills/unslop/`（Damir Sokolovsky，CC BY 4.0）的审计与九道 pass 执行，
 > 主要处理：去渐变与光斑、收敛色相（8 种状态色降饱和 + 单一强调色）、主按钮改米白实心、

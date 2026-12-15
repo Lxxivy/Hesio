@@ -646,3 +646,43 @@ interface AuditLogDto {
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
 | 1.0 | 2025-11-19 | t1：健康检查、Cookie Session 认证、项目/阶段/成员/事项查询与创建、审计查询；建立通用错误/分页/角色约定 |
+
+| 1.1 | 2026-12-15 | 新增 AI 任务提取：负责人配置官方/自定义 API 与自动提取间隔；手动/定时分析讨论生成待审核事项建议，审批后创建正式事项；官方 AI 额度钱包与演示订阅 |
+
+---
+
+## 9. AI 任务提取（/api/ai）
+
+### 9.1 角色与约定
+
+- 读取设置/建议/运行记录：项目任一成员（`owner`/`member`/`viewer`）；**保存设置、测试连接、发起分析、审批建议仅项目负责人（`owner`）**，其他角色 `403`（`FORBIDDEN`）。
+- 官方额度按登录用户计（跨项目共享）；自定义 API 不消耗额度。自定义 API 的 Key 以 AES-256-GCM 加密落库，响应只返回掩码（`apiKeyMasked`、`hasApiKey`），不回传明文。
+- 建议状态：`pending`（待审核）/ `approved`（已采纳）/ `rejected`（已驳回）。建议只是草稿，**只有 approve 才会创建正式事项**。
+- 自动提取由服务端进程内定时任务驱动（默认每 60s 检查一次，启动 20s 后开始）：仅当项目 `autoEnabled=true` 且讨论出现新文本消息、距上次分析已满 `intervalMinutes` 时触发，`trigger='schedule'`、`createdBy=null`，并通知负责人。
+
+### 9.2 端点清单
+
+| 方法 | 路径 | 权限 | 用途 |
+| --- | --- | --- | --- |
+| GET | `/api/projects/:projectId/ai/settings` | 成员 | 读取 AI 设置（含 `provider`/`baseUrl`/`model`/`hasApiKey`/`apiKeyMasked`/`autoEnabled`/`intervalMinutes` 等） |
+| PUT | `/api/projects/:projectId/ai/settings` | owner | 保存设置；`apiKey` 省略或空则保持原 Key，`apiKey:""` 会清空并通过校验错误提示 |
+| POST | `/api/projects/:projectId/ai/test` | owner | 测试当前（或请求体覆盖的）服务商连通性，返回 `{ ok, ... }` |
+| POST | `/api/projects/:projectId/ai/extractions` | owner | 手动分析讨论 `{ discussionId }` → 运行记录 + 本轮 `proposalCount`（`trigger='manual'`） |
+| GET | `/api/projects/:projectId/ai/proposals?status=&discussionId=` | 成员 | 建议列表 `{ items, counts, pendingCount }`，每条含 `type`/`title`/`description`/`acceptance`/`suggestedOwnerId`/`dueDate`/`confidence`/`status`/`createdItemId` 等 |
+| GET | `/api/projects/:projectId/ai/runs?limit=` | 成员 | 最近运行记录 `{ items }`（含 `provider`/`model`/`status`/`trigger`/`proposalCount`/`creditCost`/`latencyMs`/`promptTokens`/`completionTokens`） |
+| POST | `/api/ai/proposals/:proposalId/approve` | owner | 采纳建议 → `201` `{ proposal, item }`；可传 `title`/`description`/`type`/`ownerId`/`stageId`/`reviewerId`/`dueDate`/`acceptance` 修订草稿；缺负责人 `400`，非 pending `409` |
+| POST | `/api/ai/proposals/:proposalId/reject` | owner | 驳回 `{ reason }` → `{ proposal }`；`reason` 可选（≤300 字，超出截断）并写入建议记录与审计；非 pending `409` |
+| GET | `/api/ai/wallet` | 登录 | 当前用户额度钱包：`credits`/`plan`/`demoCheckout` 等 |
+| POST | `/api/ai/wallet/subscribe` | 登录 | 演示开通/续费专业版 `{ plan: "pro" }`：额度 `+300`、写入流水；`demo-checkout=false` 时返回 `501 checkout_disabled` |
+
+### 9.3 采纳创建的正式事项
+
+- `code` 按项目序生成；`tags` 追加「AI 提取」；`description` 末尾注明「由 AI 从讨论《…》提取，经项目负责人采纳后创建」；写入审计并通知事项负责人。
+- 校验：`provider` 仅 `official`/`custom`；`intervalMinutes` 范围 1–1440；`baseUrl` 必须为合法 URL；`plan` 仅 `pro`。非法入参统一 `400`。建议类型归一化为 `task`/`milestone`/`decision`，其他值回落为 `task`。
+
+### 9.4 额度与流水
+
+- 新用户首个钱包：`free_grant +20`（`HESIO_AI_FREE_CREDITS`）。
+- 官方 AI 每次成功提取 `-1`（`consume`，扣项目负责人的额度）；自定义 API 不扣额度。分析前检查负责人余额，`≤0` 时不调用模型并记录一条失败运行，提示「官方 AI 额度已用完，请项目负责人开通专业版额度或改用自定义 API」。
+- 专业版演示订阅：`+300 subscribe`（`HESIO_AI_PRO_CREDITS`，`HESIO_AI_PRO_PRICE` 仅作展示）。
+- 流水表 `ai_credit_ledger` 只追加，不提供修改/删除接口。

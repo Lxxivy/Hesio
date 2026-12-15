@@ -5,8 +5,8 @@
 import { http } from './request'
 import { endpoints } from './endpoints'
 
-export function listDiscussions(query = {}) {
-  return http.get(endpoints.discussions.list(), query)
+export function listDiscussions(query = {}, options = {}) {
+  return http.get(endpoints.discussions.list(), query, options)
 }
 
 /** POST /api/discussions { projectId, title, body? }（t3 额外提供） */

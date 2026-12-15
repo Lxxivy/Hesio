@@ -273,3 +273,112 @@ CREATE TABLE IF NOT EXISTS agent_delegations (
   CONSTRAINT fk_agent_deleg_agent FOREIGN KEY (to_agent_id) REFERENCES users(id),
   INDEX idx_agent_delegations_project (project_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ---------------------------------------------------------------------------
+-- AI 讨论提取（付费增值功能）：项目级设置、建议、运行记录、讨论进度、额度钱包
+-- 说明：AI 运行记录/提案/额度流水为业务数据，删除项目只级联删除设置与提案；
+--       ai_runs 与 ai_credit_ledger 保留作审计凭据，故不对其建 ON DELETE 级联外键。
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS ai_settings (
+  project_id       VARCHAR(64) PRIMARY KEY,
+  provider         VARCHAR(16) NOT NULL DEFAULT 'official' CHECK (provider IN ('official', 'custom')),
+  auto_enabled     TINYINT NOT NULL DEFAULT 0 CHECK (auto_enabled IN (0, 1)),
+  interval_minutes INT NOT NULL DEFAULT 30 CHECK (interval_minutes BETWEEN 1 AND 1440),
+  base_url         VARCHAR(500),
+  model            VARCHAR(200),
+  api_key_enc      TEXT,
+  last_run_at      VARCHAR(32),
+  last_run_status  VARCHAR(16),
+  last_error       VARCHAR(1000),
+  updated_by       VARCHAR(64),
+  created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_ai_settings_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS ai_runs (
+  id                VARCHAR(64) PRIMARY KEY,
+  project_id        VARCHAR(64) NOT NULL,
+  discussion_id     VARCHAR(64),
+  trigger_type      VARCHAR(16) NOT NULL DEFAULT 'manual' CHECK (trigger_type IN ('manual', 'schedule')),
+  provider          VARCHAR(16) NOT NULL DEFAULT 'official' CHECK (provider IN ('official', 'custom')),
+  model             VARCHAR(200),
+  status            VARCHAR(16) NOT NULL CHECK (status IN ('success', 'empty', 'failed')),
+  proposal_count    INT NOT NULL DEFAULT 0,
+  message_count     INT NOT NULL DEFAULT 0,
+  prompt_tokens     INT NOT NULL DEFAULT 0,
+  completion_tokens INT NOT NULL DEFAULT 0,
+  credit_cost       INT NOT NULL DEFAULT 0,
+  latency_ms        INT NOT NULL DEFAULT 0,
+  error             VARCHAR(1000),
+  created_by        VARCHAR(64),
+  created_at        VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  INDEX idx_ai_runs_project (project_id, created_at),
+  INDEX idx_ai_runs_discussion (discussion_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS ai_proposals (
+  id                   VARCHAR(64) PRIMARY KEY,
+  project_id           VARCHAR(64) NOT NULL,
+  discussion_id        VARCHAR(64),
+  run_id               VARCHAR(64),
+  title                VARCHAR(300) NOT NULL,
+  description          TEXT,
+  type                 VARCHAR(16) NOT NULL DEFAULT 'task' CHECK (type IN ('task', 'milestone', 'decision')),
+  acceptance_json      TEXT,
+  suggested_owner_name VARCHAR(200),
+  suggested_owner_id   VARCHAR(64),
+  due_date             VARCHAR(32),
+  confidence           INT NOT NULL DEFAULT 60,
+  rationale            TEXT,
+  status               VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  created_item_id      VARCHAR(64),
+  decided_by           VARCHAR(64),
+  decided_at           VARCHAR(32),
+  decision_note        VARCHAR(500),
+  created_at           VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at           VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_ai_proposals_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_ai_proposals_discussion FOREIGN KEY (discussion_id) REFERENCES discussions(id) ON DELETE SET NULL,
+  CONSTRAINT fk_ai_proposals_owner FOREIGN KEY (suggested_owner_id) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_ai_proposals_item FOREIGN KEY (created_item_id) REFERENCES items(id) ON DELETE SET NULL,
+  INDEX idx_ai_proposals_project (project_id, status, created_at),
+  INDEX idx_ai_proposals_discussion (discussion_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS ai_discussion_state (
+  discussion_id     VARCHAR(64) PRIMARY KEY,
+  last_analyzed_seq INT NOT NULL DEFAULT 0,
+  last_analyzed_at  VARCHAR(32),
+  last_success_at   VARCHAR(32),
+  last_status       VARCHAR(16),
+  last_error        VARCHAR(1000),
+  last_run_id       VARCHAR(64),
+  CONSTRAINT fk_ai_state_discussion FOREIGN KEY (discussion_id) REFERENCES discussions(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS ai_wallets (
+  user_id      VARCHAR(64) PRIMARY KEY,
+  plan         VARCHAR(16) NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'pro')),
+  credits      INT NOT NULL DEFAULT 0,
+  period_start VARCHAR(32),
+  period_end   VARCHAR(32),
+  created_at   VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at   VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_ai_wallets_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS ai_credit_ledger (
+  id            VARCHAR(64) PRIMARY KEY,
+  user_id       VARCHAR(64) NOT NULL,
+  delta         INT NOT NULL,
+  balance_after INT NOT NULL,
+  reason        VARCHAR(24) NOT NULL,
+  project_id    VARCHAR(64),
+  run_id        VARCHAR(64),
+  note          VARCHAR(500),
+  created_at    VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_ai_ledger_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX idx_ai_ledger_user (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

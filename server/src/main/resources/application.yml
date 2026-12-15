@@ -34,6 +34,24 @@ hesio:
     # 默认不导入任何演示数据：空库只建表 + 触发器。
     # 仅端到端测试（scripts/verify-e2e.mjs）显式传 HESIO_SEED=true 时加载 db/seed-data.json。
     enabled: ${HESIO_SEED:false}
+  ai:
+    # 用于加密「自定义 API Key」的密钥（AES-256-GCM；生产环境请用环境变量覆盖）。
+    secret: ${HESIO_AI_SECRET:hesio-dev-ai-secret}
+    official:
+      # 官方 AI（平台托管，按额度计费）。默认指向 DeepSeek 的 OpenAI 兼容端点。
+      base-url: ${HESIO_AI_OFFICIAL_BASE_URL:https://api.deepseek.com/v1}
+      api-key: ${HESIO_AI_OFFICIAL_API_KEY:${DEEPSEEK_API:}}
+      model: ${HESIO_AI_OFFICIAL_MODEL:deepseek-chat}
+    billing:
+      free-credits: ${HESIO_AI_FREE_CREDITS:20}
+      pro-credits: ${HESIO_AI_PRO_CREDITS:300}
+      pro-price: ${HESIO_AI_PRO_PRICE:39}
+      # true 时「开通专业版 / 续费」为演示结算（直接到账），不接真实支付。
+      demo-checkout: ${HESIO_AI_DEMO_CHECKOUT:true}
+    scheduler:
+      enabled: ${HESIO_AI_SCHEDULER:true}
+      tick-ms: ${HESIO_AI_TICK_MS:60000}
+      initial-delay-ms: ${HESIO_AI_INITIAL_DELAY_MS:20000}
 
 logging:
   level:

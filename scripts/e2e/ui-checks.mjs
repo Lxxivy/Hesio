@@ -1,4 +1,4 @@
-// 前端 12 个 hash 路由的 headless Chrome 渲染检查（CDP，无第三方依赖）。
+// 前端 13 个 hash 路由的 headless Chrome 渲染检查（CDP，无第三方依赖）。
 // 断言：路由路径正确、页面有且可读到主标题（h1）、无未捕获异常 / console.error / 非预期失败请求 / 非预期 4xx-5xx。
 
 import path from 'node:path';
@@ -114,6 +114,20 @@ function routeList(targets) {
       path: '/audit',
       label: '审计',
       apiExpect: [/^\/api\/audit(\?|$)/],
+    },
+    {
+      id: 'UI-ROUTE-13',
+      // 页面加载后会把 URL 规范为带 project 与 tab=review；导航用完整 path，断言用不含查询串的 expectPath（与 probe.path 口径一致）
+      path: `/ai?project=${pid}&tab=review`,
+      expectPath: '/ai',
+      label: 'AI 任务提取',
+      apiExpect: [
+        /^\/api\/projects$/,
+        new RegExp(`^/api/projects/${pid}/ai/settings$`),
+        new RegExp(`^/api/projects/${pid}/ai/proposals$`),
+        new RegExp(`^/api/projects/${pid}/ai/runs\\?limit=`),
+        /^\/api\/ai\/wallet$/,
+      ],
     },
   ];
 }
@@ -308,7 +322,7 @@ export async function runUiChecks() {
       c.note(`hash=${probe?.hash}；h1=「${probe?.h1s?.[0] ?? ''}」；title=「${probe?.title ?? ''}」；bodyLength=${probe?.bodyLength}；API ${apiOk.length} 个 2xx 调用（${apiBrief.slice(0, 300)}）${apiExpectNote}；预期 401 守卫探针 ${collector.authProbe401 ?? 0} 次`);
     };
 
-    // --- 12 个路由：先以匿名态打开 /login 与 /register ---
+    // --- 13 个路由：先以匿名态打开 /login 与 /register ---
     const anonymousRoutes = routes.filter((route) => route.anonymous);
     const appRoutes = routes.filter((route) => !route.anonymous);
     let loginSucceeded = false;
@@ -316,8 +330,8 @@ export async function runUiChecks() {
 
     for (const route of anonymousRoutes) {
       await runCheck(G, route.id, `路由 ${route.path}（${route.label}）渲染`, async (c) => {
-        const result = await openAndAssert(route, route.path, { allowAuthProbe: true });
-        finishRouteCheck(c, route, route.path, result);
+        const result = await openAndAssert(route, route.expectPath ?? route.path, { allowAuthProbe: true });
+        finishRouteCheck(c, route, route.expectPath ?? route.path, result);
       });
     }
 
@@ -423,8 +437,8 @@ export async function runUiChecks() {
           c.fail(`前置页面登录未成功，无法验证已登录路由：${loginFailure}`);
           return;
         }
-        const result = await openAndAssert(route, route.path, { allowAuthProbe: false });
-        finishRouteCheck(c, route, route.path, result);
+        const result = await openAndAssert(route, route.expectPath ?? route.path, { allowAuthProbe: false });
+        finishRouteCheck(c, route, route.expectPath ?? route.path, result);
       });
     }
 

@@ -9,8 +9,8 @@ export function listProjects(query = {}, options = {}) {
   return http.get(endpoints.projects.list(), query, options)
 }
 
-export function getProject(projectId) {
-  return http.get(endpoints.projects.detail(projectId))
+export function getProject(projectId, options = {}) {
+  return http.get(endpoints.projects.detail(projectId), undefined, options)
 }
 
 export function createProject(payload) {
