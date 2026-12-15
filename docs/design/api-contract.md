@@ -735,3 +735,36 @@ interface AuditLogDto {
 
 - `scripts/e2e/ui-checks.mjs`：`UI-ROUTE-15` 验证 `/project/:projectId/list` 渲染与接口请求（项目详情 + 事项列表）；`UI-LIST` 在种子项目上验证四视图切换含「列表」并高亮、8 列表头、状态条与默认配置，并在真实浏览器点击「已完成」「全部」验证 `status=done` 写回 URL、行状态过滤与恢复。
 - 真实浏览器全流程回归另见 `.runtime/ui-list-check.mjs`（临时项目 5 条不同状态/类型/截止日/标签/验收/依赖事项：默认排序与各列渲染、类型/关键词/状态/负责人/仅我负责/清除筛选、分组与组内排序、密度切换与刷新后 localStorage 持久、视图切换透传 query、标题链接/Enter 进入详情与浏览器后退、看板「仅我负责」回归、空项目新建入口，截图 `.runtime/shots/list-*.png`）。
+
+## 12. 自由画布（FR-06，`/api/projects/:projectId/canvas`）
+
+实现：`server/src/main/java/com/hesio/api/canvas/CanvasController.java`、`CanvasService.java`；表 `canvas_nodes`（`schema.sql`）；前端 `web/src/views/CanvasView.vue`、`web/src/api/canvas.js`。
+
+### 12.1 角色与数据约定
+
+- 读取：项目任意成员（owner / member / viewer）；写入（新增、编辑、拖动、删除）：owner / member；viewer 写入 `403 forbidden`（由 `ProjectAccessService` 统一校验）；项目归档后所有写操作 `409 project_archived`，读取仍返回 200 且 `archived=true`。
+- 画布是展示层布局，与事项业务属性分离：`item` 节点仅引用 `items.id`，状态/负责人/截止日期/阻塞等由服务端实时 JOIN 事项返回；拖动只更新 `canvas_nodes.x/y`，不修改 `items` 的任何列（含 `updated_at`）。`note` 节点是独立资料卡，不参与看板/列表/依赖/阻塞/验收。
+- 节点 DTO（`CanvasNode`）：`{ id, projectId, kind: "item"|"note", itemId, title, body, linkUrl, color, x, y, z, createdBy, createdByName, createdAt, updatedAt, item }`。item 节点：`itemId` 非空、`title` 取自事项标题、`body/linkUrl/color` 为 null，`item = { id, code, title, status, type, dueDate, ownerId, ownerName, blocked }`；note 节点：`itemId=null`、`item=null`、`body/linkUrl` 为字符串（缺省 `""`）、`color` 缺省 `slate`。
+- 常量：坐标 `0 ≤ x,y ≤ 4000`；单次布局最多 500 个位置；资料卡 `title` ≤ 80（必填）、`body` ≤ 2000、`linkUrl` ≤ 500 且须以 `http://` 或 `https://` 开头（可为空）；`color ∈ {slate, amber, blue, green, rose, violet}`。
+- 错误码：`404 canvas_node_not_found`（节点不存在或不属于该项目）、`409 canvas_node_exists`（同一事项已在画布中，唯一键 `uk_canvas_item(project_id,item_id)`）、`400 canvas_item_readonly`（试图编辑事项节点）、`400 validation_error`（`details:[{path,message}]`；布局路径形如 `positions[2].x`，节点字段为 `kind/x/y/itemId/title/body/linkUrl/color/content`）、`409 project_archived`、`403 forbidden`。
+
+### 12.2 端点清单
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/projects/:projectId/canvas` | 返回 `{ projectId, role, archived, nodes: CanvasNode[] }`，按 `z_index, created_at, id` 排序；初始为空数组。 |
+| POST | `/api/projects/:projectId/canvas/nodes` | 201 创建节点。`{ kind:"item", itemId, x?, y? }` 放入事项（未给坐标自动分配，重复放入 409，跨项目/不存在事项 400 `itemId`）；`{ kind:"note", title, body?, linkUrl?, color?, x?, y? }` 新建资料卡。写 `create` 审计（事项节点说明「仅展示位置，不改变事项业务属性」）。 |
+| PATCH | `/api/projects/:projectId/canvas/layout` | 批量保存拖动位置。Body `{ positions: [{ id, x, y }] }` → `{ ok:true, updated, received }`。校验逐条进行（`positions[i].id/.x/.y`）；同一节点重复出现 400；id 为空/重复、x/y 非数字或越界均 400。仅坐标真正变化的节点计 `updated` 并各写一条 `update` 审计（含前后坐标 diff）；重复提交相同坐标 `updated=0` 且不写审计（幂等）。任一 id 不存在或属于其他项目 404 `canvas_node_not_found`。 |
+| PATCH | `/api/projects/:projectId/canvas/nodes/:nodeId` | 仅编辑资料卡：可改 `title/body/linkUrl/color` 的任意子集（至少一个，否则 400 `content`）；事项节点 400 `canvas_item_readonly`。成功返回更新后的 CanvasNode，写 `update` 审计（字段 diff）。 |
+| DELETE | `/api/projects/:projectId/canvas/nodes/:nodeId` | 移出事项节点或删除资料卡，返回 `{ ok:true, id }`。事项本体与依赖/验收记录保留；写 `update` 审计（说明「移出工作事项节点（仅移出展示…）」或「删除画布资料卡」）。 |
+
+### 12.3 持久化约束与审计
+
+- `canvas_nodes(id, project_id, kind, item_id, title, body, link_url, color, x, y, z_index, created_by, created_at, updated_at)`；外键 `fk_canvas_project→projects`（CASCADE）、`fk_canvas_item→items`（CASCADE）、`fk_canvas_creator→users`（SET NULL）；`CHECK chk_canvas_ref`：item 必带 `item_id`、note 不带；`CHECK` 约束 kind 仅 item/note 且坐标非负；唯一键 `uk_canvas_item(project_id, item_id)`；索引 `idx_canvas_project(project_id, z_index)`。
+- 审计 `target_type=canvas_node`：每个节点创建记一条 `create`；每次有实际变化的布局保存、每次资料卡编辑、每次移出/删除各记一条 `update`；归档动作另记 `project/archive`，归档后的写入尝试被拒绝且不产生任何画布审计或数据修改。
+
+### 12.4 自动化验证对照
+
+- `scripts/e2e/canvas-checks.mjs`：`CV-01` 权限/初始空画布/新增事项与资料卡/字段校验与错误路径；`CV-02` 批量保存（updated/received）、重复保存幂等、越权/跨项目/404/校验、事项业务字段与 `updated_at` 不变；`CV-03` 资料卡编辑/删除、事项节点只读、viewer 只读、移出后再次放入、归档后所有写入 409 且无部分修改；`CV-04` 表结构/外键/唯一键/CHECK 约束终态、`canvas_nodes` 持久化、审计计数与说明。
+- `scripts/e2e/ui-checks.mjs`：`UI-ROUTE-16` 验证 `/project/:projectId/canvas` 路由渲染与接口请求；`UI-CANVAS` 在全新种子库的空画布上验证五视图切换高亮、新建资料卡并刷新持久、从托盘放入事项、真实鼠标拖动并落库、刷新保留、移出恢复托盘、无运行时错误。
+- 真实浏览器全流程另见 `.runtime/ui-canvas-check.mjs`（临时项目 4 事项 + 资料卡：空态、放入全部、四类状态/类型/阻塞/里程碑标签、新建与校验、真实鼠标拖动事项与资料卡、120% 缩放与刷新保留、仅我负责/类型筛选、viewer 只读、member 协作、归档只读、390px 窄屏、删除资料卡/移出事项确认与取消、再次放入，截图 `.runtime/shots/canvas-*.png`）。

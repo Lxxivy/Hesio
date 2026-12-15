@@ -33,6 +33,7 @@ import { runApiChecks } from './e2e/api-checks.mjs';
 import { runAgentsChecks } from './e2e/agents-checks.mjs';
 import { runFlows } from './e2e/flows.mjs';
 import { runAiChecks } from './e2e/ai-checks.mjs';
+import { runCanvasChecks } from './e2e/canvas-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 
 const USAGE = [
@@ -368,6 +369,8 @@ async function main() {
     await runAgentsChecks();
     // --- AI 任务提取（自定义 API stub / 审批 / 官方额度） ---
     await runAiChecks();
+    // --- FR-06 自由画布（权限 / 节点 / 布局 / 归档 / 持久化与审计） ---
+    await runCanvasChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---

@@ -402,3 +402,29 @@ CREATE TABLE IF NOT EXISTS ai_credit_ledger (
   CONSTRAINT fk_ai_ledger_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_ai_ledger_user (user_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- FR-06 自由画布：展示布局与业务属性分离。item 节点引用工作事项（坐标仅组织视图，不构成依赖/优先级）；
+-- note 节点是自由资料卡（文档标题、说明、链接），只属于画布，不进入事项列表/依赖图。
+CREATE TABLE IF NOT EXISTS canvas_nodes (
+  id            VARCHAR(64) PRIMARY KEY,
+  project_id    VARCHAR(64) NOT NULL,
+  kind          VARCHAR(8) NOT NULL CHECK (kind IN ('item', 'note')),
+  item_id       VARCHAR(64),
+  title         VARCHAR(120),
+  body          TEXT,
+  link_url      VARCHAR(500),
+  color         VARCHAR(16),
+  x             DOUBLE NOT NULL DEFAULT 48,
+  y             DOUBLE NOT NULL DEFAULT 48,
+  z_index       INT NOT NULL DEFAULT 0,
+  created_by    VARCHAR(64),
+  created_at    VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at    VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_canvas_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_canvas_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE,
+  CONSTRAINT fk_canvas_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT chk_canvas_ref CHECK ((kind = 'item' AND item_id IS NOT NULL) OR (kind = 'note' AND item_id IS NULL)),
+  CONSTRAINT chk_canvas_coords CHECK (x >= 0 AND y >= 0),
+  UNIQUE KEY uk_canvas_item (project_id, item_id),
+  INDEX idx_canvas_project (project_id, z_index)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

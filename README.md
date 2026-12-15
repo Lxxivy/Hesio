@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → 15 条路由（含 /ai、/agents、/project/:id/list）+ 设置页/顶栏/列表视图交互 headless Chrome
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → 16 条路由（含 /ai、/agents、/project/:id/list、/project/:id/canvas）+ 设置页/顶栏/列表视图/自由画布交互 headless Chrome
 pnpm run e2e
 ```
 
@@ -77,18 +77,18 @@ pnpm run e2e
 ## 技术结构
 
 ```text
-web/                               Vue 3 + Vite 前端（16 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/project/:projectId/list 事项列表与 /settings 设置页；统一 API 客户端，5 套外观主题）
+web/                               Vue 3 + Vite 前端（17 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/project/:projectId/list 事项列表、/project/:projectId/canvas 自由画布与 /settings 设置页；统一 API 客户端，5 套外观主题）
 server/
   build.gradle / gradlew*          Gradle Wrapper（Spring Boot 3.5.5、Java 21）
   src/main/java/com/hesio/
     HesioApplication.java
-    api/auth|health|projects|items|discussions|changes|contributions|notifications|search|audit|agents|ai/
+    api/auth|health|projects|items|discussions|changes|contributions|notifications|search|audit|agents|ai|canvas/
                                     Controller + Service（REST，全部挂 /api）
     common/                         统一错误体、会话鉴权过滤器、审计、项目访问控制、JSON/ID 小工具
     config/DatabaseInitializer.java schema.sql 幂等执行 + 触发器安装 + 种子数据
   src/main/resources/
     application.yml                 端口/数据源/会话/Cookie 配置（可用环境变量覆盖）
-    db/schema.sql                   MySQL 8 表结构（23 张业务表含 6 张 ai_* 表、project_agents + schema_migrations）
+    db/schema.sql                   MySQL 8 表结构（24 张业务表含 6 张 ai_* 表、project_agents、canvas_nodes + schema_migrations）
     db/seed-data.json               演示种子数据
 scripts/
   dev.mjs                           本地三合一启动（MySQL → Spring Boot → Vite）
@@ -106,13 +106,23 @@ docs/design/                        API 契约、验证报告、设计资料与�
 
 ### 事项列表视图（项目第 4 个视图）
 
-项目页的视图切换器现有 **看板 / 时间轴 / 关系图 / 列表** 四项，列表对应 `/#/project/<projectId>/list`。它是面向"查、比、批量浏览"的表格视图，与其它视图共用同一套事项数据，点开仍是同一个事项详情：
+项目页的视图切换器现有 **看板 / 时间轴 / 关系图 / 列表 / 自由画布** 五项，列表对应 `/#/project/<projectId>/list`。它是面向"查、比、批量浏览"的表格视图，与其它视图共用同一套事项数据，点开仍是同一个事项详情：
 
 - **表格列**：事项（编号、类型徽标、标题、标签；标签超过 3 个显示 `+N`）、状态、负责人、阶段、截止日期（逾期红标 / 今天 / 未来日期 / 无截止日显示 `—`，已完成不再标逾期）、验收进度（`已完成/总数`、百分比与进度条，全部完成时进度条高亮）、依赖（前置依赖与后续依赖的编号胶囊，悬停可看标题）、验收人。
-- **筛选条件写入 URL**（可收藏、可刷新、切换视图时透传）：状态快捷条（全部 / 待开始 / 处理中 / 待验收 / 已完成 / 草稿，带数量）、负责人（含「仅我负责」开关）、类型（任务 / 决策 / 里程碑）、阶段、仅看阻塞、关键词搜索（标题、编号、标签、描述，输入防抖同步到 `q`）。看板、时间轴、关系图、列表之间切换会保留这些查询参数。
+- **筛选条件写入 URL**（可收藏、可刷新、切换视图时透传）：状态快捷条（全部 / 待开始 / 处理中 / 待验收 / 已完成 / 草稿，带数量）、负责人（含「仅我负责」开关）、类型（任务 / 决策 / 里程碑）、阶段、仅看阻塞、关键词搜索（标题、编号、标签、描述，输入防抖同步到 `q`）。看板、时间轴、关系图、列表、自由画布之间切换会保留这些查询参数。
 - **仅本机的展示配置**：分组（不分组 / 按阶段 / 按状态 / 按负责人）、排序（最近更新 / 截止日期近→远 / 截止日期远→近 / 状态流转 / 负责人）、行密度（舒适 / 紧凑）。三者只存 `localStorage`（键 `hesio:list-config:<projectId>`，按项目隔离、按用户浏览器保存），不写入 URL，也不影响其它视图；负数或非法值回落到默认「最近更新 / 不分组 / 舒适」。分组后组头显示数量与状态胶囊，组内仍遵守所选排序；无截止日的事项在日期排序中始终排最后。
 - **行交互**：点击标题或聚焦行后按 Enter 打开事项详情；浏览器后退回到列表时保留筛选与滚动前的原查询条件；加载中、加载失败（可重试）、筛选无结果（可「清除筛选」）、空项目（负责人可「新建第一个事项」，携带 `new=1` 跳到看板并自动打开新建事项弹窗）各有独立空态。只读成员（viewer）看不到「新建事项」入口。
 - 纯前端视图，未改动后端接口；顺带修复看板「仅我负责」开关此前读错查询参数、点第二次无法取消的问题。实现见 `web/src/views/ListView.vue`，视图切换器 `web/src/components/ProjectViewTabs.vue`；真实浏览器全链路回归见 `scripts/e2e/ui-checks.mjs` 的 `UI-ROUTE-15` 与 `UI-LIST`。
+
+### 自由画布视图（项目第 5 个视图，FR-06 空间化整理）
+
+项目页新增 **自由画布** 视图 `/#/project/<projectId>/canvas`：把工作事项和资料卡按自由位置摆在无限画布上，用于空间化地组织事项、文档与参考链接；坐标与资料卡内容按项目持久化，团队成员共享同一张画布。
+
+- **两类节点**：`item` 事项节点引用已有工作事项（一个事项在同一项目只能放入一次），卡片实时展示编号、标题、状态胶囊、负责人、类型、截止日期与阻塞标记，点标题进入同一个事项详情；`note` 资料卡是自由文档（标题、说明、链接、六种颜色：石墨/琥珀/雾蓝/松绿/玫瑰/紫藤），只存在于画布，不进入看板/列表/依赖图，不参与阻塞与验收计算。
+- **布局与业务严格分离**：拖动只 PATCH 坐标（`PATCH /api/projects/:projectId/canvas/layout`，仅提交位置变化的节点），不改变事项负责人、日期、状态、依赖等任何业务字段，也不更新事项的 `updated_at`；移出事项节点或删除资料卡都不删除事项本体，被移出的事项回到「未上画布」托盘可再次放入。
+- **后端接口**（`server/src/main/java/com/hesio/api/canvas/`，详见 `docs/design/api-contract.md` 第 12 节）：`GET /api/projects/:projectId/canvas`、`POST …/canvas/nodes`、`PATCH …/canvas/layout`、`PATCH …/canvas/nodes/:nodeId`（只可编辑资料卡，事项节点 400 `canvas_item_readonly`）、`DELETE …/canvas/nodes/:nodeId`。数据表 `canvas_nodes`：坐标 0–4000、`CHECK` 约束保证节点引用正确、唯一键防同一事项重复放入、外键级联；每次创建/移动/编辑/删除写只追加审计（`target_type=canvas_node`）。成员可读写，viewer 只读，归档项目全部写入返回 `409 project_archived`。
+- **页面交互**：顶部为视图切换器、项目级筛选条（负责人、类型、阶段、仅我负责、有阻塞、关键词，写入 URL `owner/type/stage/blocked/q` 并与其它视图透传）、缩放（− / + 步长 10%，范围 60%–140%，当前缩放按项目存 `localStorage` 键 `hesio:canvas-view:<projectId>`）。空画布提供「放入全部事项」「新建资料卡」；托盘展示未上画布的事项。新建/编辑资料卡在弹层中完成（标题 ≤80、说明 ≤2000、链接 ≤500、颜色）；删除资料卡与移出事项均有确认弹层并说明后果。窄屏下工具栏自适应无横向溢出。
+- **回归**：`scripts/e2e/canvas-checks.mjs` 的 `CV-01`～`CV-04`（真实 HTTP + MySQL 只读断言：权限与校验、批量拖动保存幂等、事项业务字段与 `updated_at` 不变、viewer 只读、归档只读、审计留痕、约束与外键）；headless 浏览器 `UI-ROUTE-16` 与 `UI-CANVAS`；真实浏览器全流程另见 `.runtime/ui-canvas-check.mjs`（资料卡新建/编辑/删除、真实鼠标拖动落库与刷新保留、缩放、筛选、viewer/member/归档/窄屏场景，截图 `.runtime/shots/canvas-*.png`）。
 
 ### AI 任务提取（付费能力）
 

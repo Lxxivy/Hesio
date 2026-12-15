@@ -154,6 +154,18 @@ function routeList(targets) {
         new RegExp(`^/api/items\\?project=${pid}(&|$)`),
       ],
     },
+    {
+      id: 'UI-ROUTE-16',
+      path: `/project/${pid}/canvas`,
+      expectPath: `/project/${pid}/canvas`,
+      label: '自由画布',
+      apiExpect: [
+        /^\/api\/projects$/,
+        new RegExp(`^/api/projects/${pid}$`),
+        new RegExp(`^/api/items\\?project=${pid}(&|$)`),
+        new RegExp(`^/api/projects/${pid}/canvas$`),
+      ],
+    },
   ];
 }
 
@@ -468,7 +480,7 @@ export async function runUiChecks() {
     }
 
     // --- 路由守卫：未登录访问受保护路由 → /login?redirect=…；重新登录后进入贡献页（规范路由为单数 /contribution） ---
-    await runCheck(G, 'UI-LIST', '列表视图：四视图切换含「列表」并高亮、8 列表头、状态快速筛选写回 URL 且仅显示已完成', async (c) => {
+    await runCheck(G, 'UI-LIST', '列表视图：五视图切换含「列表」并高亮、8 列表头、状态快速筛选写回 URL 且仅显示已完成', async (c) => {
       if (!loginSucceeded) {
         c.fail(`前置页面登录未成功，无法验证列表视图：${loginFailure}`);
         return;
@@ -504,7 +516,7 @@ export async function runUiChecks() {
             }))()`,
           )
         : null;
-      c.eq(JSON.stringify(view?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表']), '四视图切换项');
+      c.eq(JSON.stringify(view?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表', '自由画布']), '五视图切换项');
       c.eq(view?.active, '列表', '高亮的视图页签');
       c.eq(JSON.stringify(view?.cols), JSON.stringify(['事项', '状态', '负责人', '阶段', '截止日期', '验收进度', '依赖', '验收人']), '列表表头 8 列');
       c.ok((view?.chips?.length ?? 0) >= 6, `状态快速筛选条应有至少 6 项（全部/待开始/处理中/待验收/已完成/草稿），实际 ${JSON.stringify(view?.chips ?? [])}`);
@@ -542,6 +554,214 @@ export async function runUiChecks() {
       const failures = [...new Set([...collectorFailures(collector), ...(await readWindowErrors()).filter(Boolean).map((text) => `DOM 错误事件：${text}`)])];
       c.eq(failures.length, 0, `列表视图运行时错误：${failures.join(' | ')}`);
       c.note(`列表 URL /project/${targets.projectId}/list：页签 ${JSON.stringify(view?.tabs)}，表头 ${view?.cols?.length ?? 0} 列，状态条 ${JSON.stringify(view?.chips)}，默认 ${view?.rows ?? 0} 行；状态筛选已完成 → URL 带 status=done 仅显示已完成 → 全部恢复 ${view?.rows ?? 0} 行`);
+    });
+
+    // --- 自由画布：真实浏览器内新建资料卡、刷新持久化、删除；从未上画布放入事项、真实鼠标拖动、刷新持久化后移出 ---
+    await runCheck(G, 'UI-CANVAS', '自由画布：五视图高亮「自由画布」、新建资料卡并刷新持久化、放入事项后真实鼠标拖动坐标落库并刷新保留、移出/删除后恢复且无运行时错误', async (c) => {
+      if (!loginSucceeded) {
+        c.fail(`前置页面登录未成功，无法验证自由画布：${loginFailure}`);
+        return;
+      }
+      const collector = resetCollector('UI-CANVAS', { allowAuthProbe: false });
+      const canvasPath = `/project/${targets.projectId}/canvas`;
+      const pid = targets.projectId;
+      const noteTitle = 'E2E 画布资料卡';
+      const noteBody = '只用于自动化检查，验证后删除。';
+      const noteLink = 'https://example.com/hesio-canvas';
+      await freshNavigate(canvasPath);
+      const waitCanvas = async (expr, attempts = 100) => {
+        for (let i = 0; i < attempts; i++) {
+          const ok = await evalJs(cdp, expr).catch(() => false);
+          if (ok) return true;
+          await delay(150);
+        }
+        return false;
+      };
+      const readCanvas = () =>
+        evalJs(
+          cdp,
+          `(() => ({
+            h1: document.querySelector('h1.page-title')?.textContent.trim() || '',
+            tabs: [...document.querySelectorAll('.toolbar .segment .seg-btn')].map((x) => x.textContent.replace(/\\s+/g, ' ').trim()),
+            active: document.querySelector('.toolbar .segment .seg-btn.is-active')?.textContent.trim() || '',
+            zoom: document.querySelector('.cv-zoom-val')?.textContent.trim() || '',
+            save: document.querySelector('.cv-save')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+            addText: document.querySelector('.cv-add-note')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+            tray: document.querySelectorAll('.cv-tray-chip').length,
+            nodes: [...document.querySelectorAll('.cv-world .cv-node')].map((n) => ({ id: n.dataset.nodeId, kind: n.dataset.kind, x: Number(n.dataset.x), y: Number(n.dataset.y), cls: n.className })),
+            notes: [...document.querySelectorAll('.cv-world .cv-node--note')].map((n) => ({ id: n.dataset.nodeId, cls: n.className, color: n.dataset.color, title: n.querySelector('.cv-note-title')?.textContent.trim() || '', badge: n.querySelector('.cv-note-badge')?.textContent.trim() || '', text: n.textContent.replace(/\\s+/g, ' ').trim(), link: n.querySelector('a[href]')?.getAttribute('href') || '' })),
+          }))()`,
+        );
+      // 全新种子库的画布初始为空：允许渲染空态（.cv-empty），后续再从托盘放入事项节点
+      const ready = await waitCanvas(
+        `document.readyState === 'complete' && location.hash.split('?')[0] === ${JSON.stringify('#' + canvasPath)} && document.querySelector('h1.page-title')?.textContent.trim() === '自由画布' && (document.querySelectorAll('.cv-world .cv-node').length > 0 || Boolean(document.querySelector('.cv-empty')))`,
+      );
+      c.ok(ready, '自由画布未在 15 秒内渲染标题「自由画布」与画布内容（节点或空态）');
+      const before = ready ? await readCanvas() : null;
+      c.eq(JSON.stringify(before?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表', '自由画布']), '五视图切换项');
+      c.eq(before?.active, '自由画布', '高亮的视图页签');
+      c.eq(before?.zoom, '100%', '默认缩放比例');
+      c.eq(before?.save, '布局实时保存', '初始保存状态');
+      c.ok((before?.addText ?? '').includes('新建资料卡'), `可写成员应看到「新建资料卡」按钮，实际 ${JSON.stringify(before?.addText)}`);
+      c.ok((before?.tray ?? 0) > 0, `种子项目应有未在画布上的工作事项（托盘 chips），实际 ${before?.tray}`);
+      // 缩放按钮
+      await evalJs(cdp, "document.querySelector('.cv-zoom-in')?.click()");
+      const zoomIn = await waitCanvas("document.querySelector('.cv-zoom-val')?.textContent.trim() !== '100%'", 30);
+      const zoomed = zoomIn ? await evalJs(cdp, "document.querySelector('.cv-zoom-val')?.textContent.trim() || ''") : '';
+      c.eq(zoomed, '110%', '点击放大后的缩放比例（步长 10%）');
+      await evalJs(cdp, "document.querySelector('.cv-zoom-out')?.click()");
+      c.ok(await waitCanvas("document.querySelector('.cv-zoom-val')?.textContent.trim() === '100%'", 30), '点击缩小后未回到 100%');
+      // 新建资料卡
+      await evalJs(cdp, "document.querySelector('.cv-add-note')?.click()");
+      c.ok(await waitCanvas("Boolean(document.querySelector('.cv-note-modal'))", 30), '点击「新建资料卡」后未出现资料卡弹层');
+      const filled = await evalJs(
+        cdp,
+        `(() => {
+          const setVal = (sel, value) => {
+            const el = document.querySelector(sel);
+            if (!el) return false;
+            const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+            desc.set.call(el, value);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+          };
+          const okTitle = setVal('.cv-note-modal .cv-note-title-input', ${JSON.stringify(noteTitle)});
+          const okBody = setVal('.cv-note-modal .cv-note-body-input', ${JSON.stringify(noteBody)});
+          const okLink = setVal('.cv-note-modal .cv-note-link-input', ${JSON.stringify(noteLink)});
+          document.querySelector('.cv-note-modal .cv-swatch[data-color="amber"]')?.click();
+          return { okTitle, okBody, okLink };
+        })()`,
+      );
+      c.ok(filled?.okTitle && filled?.okBody && filled?.okLink, `资料卡表单未全部填入：${JSON.stringify(filled)}`);
+      await delay(120);
+      await evalJs(cdp, "document.querySelector('.cv-note-modal .cv-note-save')?.click()");
+      const created = await waitCanvas(
+        `!document.querySelector('.cv-note-modal') && document.querySelectorAll('.cv-world .cv-node--note').length === ${Number(before?.notes?.length ?? 0) + 1}`,
+      );
+      c.ok(created, '保存资料卡后弹层未关闭或画布上的资料卡数量未 +1');
+      const afterCreate = created ? await readCanvas() : null;
+      const createdNotes = (afterCreate?.notes ?? []).filter((n) => n.title === noteTitle);
+      c.eq(createdNotes.length, 1, '画布上出现新建的资料卡');
+      c.ok((createdNotes[0]?.cls ?? '').includes('cv-note-amber'), `资料卡应使用所选琥珀色，实际 class=${createdNotes[0]?.cls}`);
+      c.ok((createdNotes[0]?.badge ?? '').includes('资料卡'), `资料卡应显示「资料卡」徽标，实际 ${JSON.stringify(createdNotes[0]?.badge)}`);
+      c.ok((createdNotes[0]?.text ?? '').includes(noteBody), '资料卡应显示说明文字');
+      c.ok((createdNotes[0]?.link ?? '') === noteLink, `资料卡应展示资料链接，实际 ${JSON.stringify(createdNotes[0]?.link)}`);
+      c.ok(/^已保存 \d{2}:\d{2}:\d{2}$/.test(afterCreate?.save ?? ''), `创建资料卡后保存状态应为「已保存 HH:MM:SS」，实际 ${JSON.stringify(afterCreate?.save)}`);
+      const noteId = createdNotes[0]?.id;
+      c.ok(Boolean(noteId), '新建资料卡应有节点 id');
+      // 刷新后资料卡仍在（服务端持久化）
+      await freshNavigate(canvasPath);
+      c.ok(
+        await waitCanvas(
+          `Boolean(document.querySelector('.cv-world .cv-node[data-node-id=' + JSON.stringify(${JSON.stringify(noteId)}) + ']')) && document.querySelectorAll('.cv-world .cv-node--note').length === ${Number(before?.notes?.length ?? 0) + 1}`,
+        ),
+        '刷新页面后新建的资料卡未从服务端恢复',
+      );
+      // 删除资料卡（确认弹层）
+      await evalJs(
+        cdp,
+        `(() => { const n = document.querySelector('.cv-world .cv-node[data-node-id="' + ${JSON.stringify(noteId)} + '"]'); n?.querySelector('.cv-delete-note')?.click(); })()`,
+      );
+      c.ok(await waitCanvas("Boolean(document.querySelector('.cv-confirm-modal'))", 30), '删除资料卡未弹出确认框');
+      const noteConfirm = await evalJs(
+        cdp,
+        `(() => ({ title: document.querySelector('.cv-confirm-modal .cv-modal-title')?.textContent.trim() || '', text: document.querySelector('.cv-confirm-modal .cv-confirm-text')?.textContent.replace(/\\s+/g, ' ').trim() || '' }))()`,
+      );
+      c.eq(noteConfirm?.title, '删除这张资料卡？', '资料卡删除确认标题');
+      c.ok((noteConfirm?.text ?? '').includes(noteTitle) && (noteConfirm?.text ?? '').includes('不会影响任何工作事项'), `资料卡删除确认说明不完整：${noteConfirm?.text}`);
+      await evalJs(cdp, "document.querySelector('.cv-confirm-modal .cv-confirm-ok')?.click()");
+      c.ok(
+        await waitCanvas(
+          `!document.querySelector('.cv-confirm-modal') && !document.querySelector('.cv-world .cv-node[data-node-id="' + ${JSON.stringify(noteId)} + '"]') && document.querySelectorAll('.cv-world .cv-node--note').length === ${Number(before?.notes?.length ?? 0)}`,
+        ),
+        '确认后资料卡未从画布移除',
+      );
+      // 从未上画布托盘放入一个工作事项
+      const beforeIds = (before?.nodes ?? []).map((n) => n.id);
+      await evalJs(cdp, "document.querySelector('.cv-tray-chip')?.click()");
+      const placed = await waitCanvas(`document.querySelectorAll('.cv-world .cv-node').length === ${(before?.nodes?.length ?? 0) + 1} && document.querySelectorAll('.cv-world .cv-node--item').length === ${(before?.nodes ?? []).filter((n) => n.kind === 'item').length + 1}`);
+      c.ok(placed, '点击托盘中的工作事项后画布未新增事项节点');
+      const afterPlace = placed ? await readCanvas() : null;
+      const placedNode = (afterPlace?.nodes ?? []).find((n) => !beforeIds.includes(n.id));
+      c.ok(Boolean(placedNode?.id), '应能识别新放入的事项节点 id');
+      c.eq(afterPlace?.tray, Number(before?.tray ?? 0) - 1, '放入后未上画布托盘数量应 -1');
+      c.eq(afterPlace?.nodes?.filter((n) => n.kind === 'note').length, Number(before?.notes?.length ?? 0), '放入事项不应改变资料卡数量');
+      const placedItem = await evalJs(
+        cdp,
+        `(() => { const n = document.querySelector('.cv-world .cv-node[data-node-id="' + ${JSON.stringify(placedNode?.id ?? '')} + '"]'); return { text: n?.textContent.replace(/\\s+/g, ' ').trim() || '', hasStatus: Boolean(n?.querySelector('.pill')), hasOwner: Boolean(n?.querySelector('.cv-owner')), code: n?.querySelector('.cv-code')?.textContent.trim() || '' }; })()`,
+      );
+      c.ok(Boolean(placedItem?.code) && placedItem?.hasStatus && placedItem?.hasOwner, `放入的事项节点应实时展示编号/状态/负责人：${JSON.stringify(placedItem)}`);
+      // 真实鼠标拖动该事项节点
+      const dragRect = await evalJs(
+        cdp,
+        `(() => { const n = document.querySelector('.cv-world .cv-node[data-node-id="' + ${JSON.stringify(placedNode?.id ?? '')} + '"]'); if (!n) return null; n.scrollIntoView({ block: 'center', inline: 'center' }); const r = n.getBoundingClientRect(); return { x: r.left + Math.min(120, r.width / 2), y: r.top + 20, w: r.width, h: r.height, vw: innerWidth, vh: innerHeight }; })()`,
+      );
+      c.ok(Boolean(dragRect && dragRect.w > 100 && dragRect.y > 0 && dragRect.y < dragRect.vh), `放置的事项节点不在可视区域内，无法拖动：${JSON.stringify(dragRect)}`);
+      if (dragRect) {
+        const sx = Math.round(dragRect.x);
+        const sy = Math.round(dragRect.y);
+        const dx = 96;
+        const dy = 64;
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sx, y: sy, button: 'none', buttons: 0 });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: sx, y: sy, button: 'left', buttons: 1, clickCount: 1 });
+        for (let i = 1; i <= 8; i++) {
+          await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sx + Math.round((dx * i) / 8), y: sy + Math.round((dy * i) / 8), button: 'left', buttons: 1 });
+          await delay(30);
+        }
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: sx + dx, y: sy + dy, button: 'left', buttons: 0, clickCount: 1 });
+        const moved = await waitCanvas(
+          `(() => { const n = document.querySelector('.cv-world .cv-node[data-node-id="' + ${JSON.stringify(placedNode.id)} + '"]'); return Boolean(n) && (Number(n.dataset.x) !== ${Number(placedNode.x)} || Number(n.dataset.y) !== ${Number(placedNode.y)}); })()`,
+          50,
+        );
+        c.ok(moved, `真实鼠标拖动后节点 data-x/data-y 未变化（原 ${placedNode?.x},${placedNode?.y}）`);
+        const dragged = moved ? await readCanvas() : null;
+        const movedNode = (dragged?.nodes ?? []).find((n) => n.id === placedNode.id);
+        c.ok(Math.abs((movedNode?.x ?? 0) - (Number(placedNode.x) + dx)) <= 3 && Math.abs((movedNode?.y ?? 0) - (Number(placedNode.y) + dy)) <= 3, `拖动位移应约为 +${dx},+${dy}（缩放 100%）：原 ${placedNode.x},${placedNode.y} → ${movedNode?.x},${movedNode?.y}`);
+        // 等待服务端持久化坐标与 DOM 一致
+        let persisted = false;
+        for (let i = 0; i < 60; i++) {
+          persisted = await evalJs(
+            cdp,
+            `(async () => { const r = await fetch('/api/projects/${pid}/canvas', { credentials: 'include' }); if (!r.ok) return false; const j = await r.json(); const s = (j.nodes || []).find((n) => n.id === ${JSON.stringify(placedNode.id)}); return Boolean(s) && s.x === ${Number(movedNode?.x)} && s.y === ${Number(movedNode?.y)} && s.kind === 'item'; })()`,
+          ).catch(() => false);
+          if (persisted) break;
+          await delay(120);
+        }
+        c.ok(persisted, '拖动后服务端 /canvas 返回的节点坐标与页面不一致（未落库）');
+        await delay(200);
+        const savedUi = await evalJs(cdp, "({ save: document.querySelector('.cv-save')?.textContent.replace(/\\s+/g, ' ').trim() || '', toast: document.querySelector('.toast, .app-toast')?.textContent || '' })");
+        c.ok(/^已保存 \d{2}:\d{2}:\d{2}$/.test(savedUi?.save ?? '') && !(savedUi?.save ?? '').includes('失败'), `拖动保存后状态应为已保存，实际 ${JSON.stringify(savedUi?.save)}`);
+        // 刷新后拖动坐标与服务端一致
+        await freshNavigate(canvasPath);
+        const restored = await waitCanvas(`Boolean(document.querySelector('.cv-world .cv-node[data-node-id="' + ${JSON.stringify(placedNode.id)} + '"]')) && document.querySelectorAll('.cv-world .cv-node').length === ${(before?.nodes?.length ?? 0) + 1}`);
+        c.ok(restored, '刷新后放入的事项节点未从服务端恢复');
+        const afterReload = restored ? await readCanvas() : null;
+        const reloadedNode = (afterReload?.nodes ?? []).find((n) => n.id === placedNode.id);
+        c.eq(JSON.stringify(reloadedNode ? { x: reloadedNode.x, y: reloadedNode.y } : null), JSON.stringify(movedNode ? { x: movedNode.x, y: movedNode.y } : null), '刷新后保留拖动后的坐标');
+        c.eq(afterReload?.tray, Number(before?.tray ?? 0) - 1, '刷新后未上画布托盘数量保持 -1');
+        // 移出事项节点（仅移出展示，不删除事项）
+        await evalJs(cdp, `(() => { const n = document.querySelector('.cv-world .cv-node[data-node-id="' + ${JSON.stringify(placedNode.id)} + '"]'); n?.querySelector('.cv-remove-item')?.click(); })()`);
+        c.ok(await waitCanvas("Boolean(document.querySelector('.cv-confirm-modal'))", 30), '移出事项未弹出确认框');
+        const itemConfirm = await evalJs(
+          cdp,
+          `(() => ({ title: document.querySelector('.cv-confirm-modal .cv-modal-title')?.textContent.trim() || '', text: document.querySelector('.cv-confirm-modal .cv-confirm-text')?.textContent.replace(/\\s+/g, ' ').trim() || '' }))()`,
+        );
+        c.eq(itemConfirm?.title, '从画布移出这个事项？', '移出事项确认标题');
+        c.ok((itemConfirm?.text ?? '').includes('重新放入') && (itemConfirm?.text ?? '').includes('不会'), `移出确认说明应强调可重新放入且不删事项：${itemConfirm?.text}`);
+        await evalJs(cdp, "document.querySelector('.cv-confirm-modal .cv-confirm-ok')?.click()");
+        c.ok(
+          await waitCanvas(`!document.querySelector('.cv-confirm-modal') && !document.querySelector('.cv-world .cv-node[data-node-id="' + ${JSON.stringify(placedNode.id)} + '"]') && document.querySelectorAll('.cv-world .cv-node').length === ${before?.nodes?.length ?? 0} && document.querySelectorAll('.cv-tray-chip').length === ${Number(before?.tray ?? 0)}`),
+          '移出后画布节点数/托盘数量未恢复为初始值',
+        );
+        const itemStill = await evalJs(cdp, `(async () => { const r = await fetch('/api/items/${encodeURIComponent(placedItem?.code || '')}', { credentials: 'include' }); return r.status; })()`).catch(() => 0);
+        c.eq(itemStill, 200, '移出画布后工作事项本身仍应存在（/api/items/{code} = 200）');
+        const f = await readCanvas();
+        c.eq(f.nodes.length, before?.nodes?.length, '场景结束时画布节点数恢复初始值');
+        c.eq(f.notes.length, before?.notes?.length, '场景结束时资料卡数量恢复初始值');
+      }
+      const failures = [...new Set([...collectorFailures(collector), ...(await readWindowErrors()).filter(Boolean).map((text) => `DOM 错误事件：${text}`)])];
+      c.eq(failures.length, 0, `自由画布运行时错误：${failures.join(' | ')}`);
+      c.note(`画布 /project/${pid}/canvas：初始 ${before?.nodes?.length ?? 0} 节点 / 托盘 ${before?.tray ?? 0} 项；资料卡「${noteTitle}」新建（琥珀色+链接）→ 刷新保留 → 删除；放入事项节点 ${placedNode?.code ?? ''} (${placedNode?.id ?? '-'}) 坐标 ${placedNode?.x},${placedNode?.y} → 鼠标拖动并落库 → 刷新保留 → 移出并恢复托盘；缩放 100%→110%→100%`);
     });
 
     // --- 路由守卫：未登录访问受保护路由 → /login?redirect=…；重新登录后进入贡献页（规范路由为单数 /contribution） ---

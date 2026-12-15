@@ -34,6 +34,7 @@ const P = {
   timeline: '<path d="M4 7h9M4 12h13M4 17h7"/><circle cx="15" cy="7" r="1.6"/><circle cx="19" cy="12" r="1.6"/><circle cx="13" cy="17" r="1.6"/>',
   graph: '<circle cx="6" cy="6.5" r="2.6"/><circle cx="18" cy="8" r="2.6"/><circle cx="11" cy="18" r="2.6"/><path d="M8.3 7.6l7.3.4M16.6 10.3l-4.3 5.4M8.4 8.2l2 7.4"/>',
   list: '<path d="M8.5 6h11.5M8.5 12h11.5M8.5 18h11.5"/><circle cx="4.2" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4.2" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4.2" cy="18" r="1" fill="currentColor" stroke="none"/>',
+  canvas: '<rect x="3" y="4" width="18" height="16" rx="2.4"/><rect x="6.4" y="7.4" width="5.6" height="4.2" rx="1"/><rect x="13" y="12.4" width="4.6" height="4.2" rx="1"/><path d="M12.4 9.6l3 2.4"/>',
   users: '<circle cx="9" cy="8.5" r="3.4"/><path d="M3 20c0-3.2 2.7-5.2 6-5.2s6 2 6 5.2"/><path d="M16.4 5.6a3.4 3.4 0 0 1 0 6.6M17.6 14.9c2.1.5 3.6 2.2 3.6 4.6"/>',
   calendar: '<rect x="3.5" y="5.5" width="17" height="15" rx="2.2"/><path d="M3.5 10h17M8.2 3.2v4M15.8 3.2v4"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',

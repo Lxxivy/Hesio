@@ -105,4 +105,12 @@ export const endpoints = {
     complete: (delegationId) => `/agent-delegations/${seg(delegationId)}/complete`,
     return: (delegationId) => `/agent-delegations/${seg(delegationId)}/return`,
   },
+
+  // FR-06 自由画布：布局节点（工作事项 / 资料卡）与批量坐标保存
+  canvas: {
+    board: (projectId) => `/projects/${seg(projectId)}/canvas`,
+    nodes: (projectId) => `/projects/${seg(projectId)}/canvas/nodes`,
+    node: (projectId, nodeId) => `/projects/${seg(projectId)}/canvas/nodes/${seg(nodeId)}`,
+    layout: (projectId) => `/projects/${seg(projectId)}/canvas/layout`,
+  },
 }
