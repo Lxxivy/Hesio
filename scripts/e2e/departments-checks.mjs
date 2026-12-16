@@ -1,7 +1,8 @@
-// FR-13 / UC-09 部门承接与部门内指派契约检查（DP-01～DP-07）：真实 Spring Boot + MySQL。
+// FR-13 / UC-09 部门承接与部门内指派契约检查（DP-01～DP-08）：真实 Spring Boot + MySQL。
 // 覆盖：部门配置与校验/权限、owner 承接父事项并改派经理、部门子事项指派与越权拒绝审计、
 // 通知与负责人变更、任职调整后的历史快照与删除保护、归档只读及数据库不变量。
 // DP-06/07 额外覆盖 FR-12：部门四表随项目备份导出、跨库恢复与重复恢复（新主键）、不完整记录跳过报告。
+// DP-08 覆盖指派的受控撤回/再指派：负责人恢复或保留、追加式历史、撤回审计与通知、归档屏障及备份往返。
 import { createHash } from 'node:crypto'
 import { addResult, api, ctx, expectError, expectStatus, makeSession, runCheck } from './harness.mjs'
 import { mysqlQuery } from './db-mysql.mjs'
@@ -559,7 +560,7 @@ export async function runDepartmentsChecks() {
 
     // 不变量：有效指派严格执行者、承接父项由承接经理负责、每条指派都有审计、部门经理不在其成员表。
     const badOwners = q(
-      "SELECT a.id FROM department_assignments a JOIN items i ON i.id = a.child_item_id WHERE a.project_id = ? AND i.owner_id <> a.assignee_id",
+      "SELECT a.id FROM department_assignments a JOIN items i ON i.id = a.child_item_id WHERE a.project_id = ? AND a.revoked_at IS NULL AND i.owner_id <> a.assignee_id",
       [fx.pid],
     )
     c.eq(badOwners.length, 0, '不变量：每条指派子事项 owner=assignee')
@@ -905,5 +906,244 @@ export async function runDepartmentsChecks() {
     if (c.ok(Boolean(p3C4?.id), '部分恢复副本中可定位 C4'))
       c.eq(p3C4?.owner?.id ?? p3C4?.ownerId ?? null, fx.u.owner.id, '被跳过的 C4 异常指派没有改写负责人')
     c.note(`重复恢复得到 ${p2?.id}；部分不完整备份得到 ${p3?.id}，跳过 ${reasons(info?.skippedDepartments).length} 部门 / ${reasons(info?.skippedDepartmentMembers).length} 成员 / ${reasons(info?.skippedDepartmentUndertakings).length} 承接 / ${reasons(info?.skippedDepartmentAssignments).length} 指派并报告原因；父级已漂移的历史指派照常保留`)
+  })
+
+  // ───────────────────────── DP-08：受控撤回指派、重新指派与备份往返 ─────────────────────────
+  await runCheck(G, 'DP-08', '撤回部门指派：仅经理或项目写角色、保留追加历史，原负责人仍为成员时恢复，否则保留现负责人；可重新指派，归档后拒绝，备份恢复保留撤回快照', async (c) => {
+    const p8Res = await api(owner, 'POST', '/projects', {
+      name: `部门撤回回归 ${suffix}`, goal: '验证部门指派可以受控撤回、重新指派且不丢历史', key: `${fx.key}8`,
+    })
+    if (!expectStatus(c, p8Res, 201, '创建撤回回归项目')) return
+    const pid8 = p8Res.json?.id ?? ''
+    if (!pid8) return c.fail('新建项目缺少 id')
+    for (const [user, role] of [[fx.u.member, 'member'], [fx.u.viewer, 'viewer']]) {
+      if (!expectStatus(c, await api(owner, 'POST', `/projects/${pid8}/members`, { userId: user.id, role }), 201, `撤回回归项目加入 ${role}`)) return
+    }
+    const st8 = await api(owner, 'GET', `/projects/${pid8}/stages`)
+    if (!expectStatus(c, st8, 200, '读取撤回回归项目阶段')) return
+    const stage8 = st8.json?.items?.[0]?.id ?? ''
+    if (!stage8) return c.fail('撤回回归项目缺少默认阶段')
+    // 后续 helper（createAgent/makeItem/getDept/listUndertakings）关闭于 fx，让它们指向独立的新项目。
+    fx.pid = pid8
+    fx.stageId = stage8
+    const mgr8 = await createAgent(c, 'r16mgr', `撤回回归经理-${suffix}`, '交付经理')
+    const exec81 = await createAgent(c, 'r16e1', `撤回回归执行甲-${suffix}`, '交付工程师')
+    const exec82 = await createAgent(c, 'r16e2', `撤回回归执行乙-${suffix}`, '测试工程师')
+    if (!mgr8 || !exec81 || !exec82) return
+    const deptRes = await api(owner, 'POST', `/projects/${pid8}/departments`, {
+      name: `撤回研发部-${suffix}`, managerAgentId: mgr8.id, memberIds: [exec81.id, exec82.id],
+    })
+    if (!expectStatus(c, deptRes, 201, '为撤回回归建立部门')) return
+    const dept8 = deptRes.json
+    const p8 = await makeItem(c, 'R16P', `撤回回归父事项-${suffix}`)
+    if (!p8) return
+    const c1 = await makeItem(c, 'R16C1', `撤回回归子项-甲-${suffix}`, { parentId: p8.id, ownerId: fx.u.owner.id })
+    const c2 = await makeItem(c, 'R16C2', `撤回回归子项-乙-${suffix}`, { parentId: p8.id, ownerId: fx.u.owner.id })
+    if (!c1 || !c2) return
+    const uRes = await api(owner, 'POST', `/items/${p8.id}/department-undertaking`, { departmentId: dept8.id })
+    if (!expectStatus(c, uRes, 201, 'owner 将撤回回归父事项承接给部门')) return
+    const uid8 = uRes.json?.id
+    const assign = (session, childItemId, assigneeId) => api(session, 'POST', `/department-undertakings/${uid8}/assignments`, { childItemId, assigneeId })
+    const revoke = (session, id, body) => api(session, 'POST', `/department-assignments/${id}/revoke`, body)
+    const ownerOf = async (id) => {
+      const r = await api(owner, 'GET', `/items/${id}`)
+      return r.json?.owner?.id ?? r.json?.ownerId ?? null
+    }
+    const hist = async (session = owner) => {
+      const r = await api(session, 'GET', `/projects/${pid8}/department-undertakings`)
+      return r.status === 200 ? (r.json?.items ?? []).find((u) => u.id === uid8) : undefined
+    }
+    const audit8 = (action, targetId) => q(
+      "SELECT actor_id, actor_name, action, target_type, target_id, target_label, detail FROM audit_log WHERE project_id = ? AND target_type = 'department_assignment' AND target_id = ? AND action = ? ORDER BY created_at ASC, id ASC",
+      [pid8, targetId, action],
+    )
+    const rejectCount8 = () => n(q("SELECT COUNT(*) AS n FROM audit_log WHERE project_id = ? AND action = 'reject'", [pid8])[0]?.n)
+
+    // 第一次指派：记录原负责人，并把子事项负责人改成执行成员。
+    const a1Res = await assign(member, c1.id, exec81.id)
+    if (!expectStatus(c, a1Res, 201, 'member 代办首次指派甲给 exec81')) return
+    const a1 = a1Res.json
+    c.eq(a1?.status, 'active', '新指派 status=active')
+    c.eq(a1?.previousOwnerId, fx.u.owner.id, '新指派记录 previousOwnerId=原负责人 owner')
+    c.eq(a1?.previousOwner?.name, fx.u.owner.name, '新指派展开 previousOwner.name')
+    c.eq(a1?.revokedAt ?? null, null, '新指派 revokedAt=null')
+    c.eq(a1?.revokedBy ?? null, null, '新指派 revokedBy=null')
+    c.eq(a1?.revokeReason ?? null, null, '新指派 revokeReason=null')
+    c.eq(await ownerOf(c1.id), exec81.id, '指派后事项 C1 负责人为 exec81')
+    c.eq((await hist())?.activeAssignmentCount, 1, '承接 activeAssignmentCount=1')
+    c.eq((await hist())?.assignments?.length, 1, '承接内嵌 1 条指派历史')
+
+    // 权限/入参拒绝：外部人、只读成员无权；空原因/超长原因 400；均不改变指派与事项负责人。
+    const rejectsBefore = rejectCount8()
+    expectError(c, await revoke(outsider, a1.id, { reason: '外部人试图撤回' }), 403, 'forbidden', '非成员不能撤回指派')
+    expectError(c, await revoke(viewer, a1.id, { reason: '只读观察者试图撤回' }), 403, 'forbidden', '只读成员不能撤回指派')
+    c.eq(rejectCount8(), rejectsBefore + 2, '权限拒绝的撤回写入 reject 审计 2 条（不写业务数据）')
+    expectError(c, await revoke(owner, a1.id, {}), 400, 'validation_error', '撤回缺少原因被拒绝')
+    expectError(c, await revoke(owner, a1.id, { reason: '  ' }), 400, 'validation_error', '撤回原因全空白被拒绝')
+    expectError(c, await revoke(owner, a1.id, { reason: 'x'.repeat(501) }), 400, 'validation_error', '撤回原因超 500 字被拒绝')
+    expectError(c, await revoke(owner, `da_missing_${suffix}`, { reason: '不存在' }), 404, 'assignment_not_found', '撤回不存在指派 404')
+    c.eq(q('SELECT revoked_at FROM department_assignments WHERE id = ?', [a1.id])[0]?.revoked_at ?? null, null, '被拒绝的撤回未修改指派')
+    c.eq(await ownerOf(c1.id), exec81.id, '被拒绝的撤回不改变事项负责人')
+
+    // member 代办成功撤回：负责人仍是 exec81 且原负责人 owner 仍是项目成员 → 恢复 owner；历史记录保留。
+    const reason1 = '派驻调整，回归交付路线'
+    const r1Res = await revoke(member, a1.id, { reason: reason1 })
+    if (!expectStatus(c, r1Res, 200, 'member 代办撤回 C1 的指派')) return
+    const r1 = r1Res.json
+    c.eq(r1?.status, 'revoked', '撤回后 status=revoked')
+    c.eq(r1?.revokedBy?.id, fx.u.member.id, 'revokedBy=member')
+    c.eq(r1?.revokedBy?.name, fx.u.member.name, 'revokedBy.name=member')
+    c.eq(r1?.revokeReason, reason1, 'revokeReason 记录原文')
+    c.ok(typeof r1?.revokedAt === 'string' && r1.revokedAt.length > 10, 'revokedAt 已生成')
+    c.eq(r1?.ownerRestored, true, '原负责人仍是项目成员且现负责人未被改派 → ownerRestored=true')
+    c.eq(r1?.restoredOwnerId, fx.u.owner.id, 'restoredOwnerId=owner')
+    c.eq(await ownerOf(c1.id), fx.u.owner.id, '撤回后 C1 负责人恢复为 owner')
+    c.eq(n(q('SELECT COUNT(*) AS n FROM department_assignments WHERE id = ?', [a1.id])[0]?.n), 1, '撤回不删除历史行')
+    c.eq(q('SELECT revoked_by, revoke_reason FROM department_assignments WHERE id = ?', [a1.id])[0]?.revoked_by, fx.u.member.id, 'DB：revoked_by 持久化')
+    c.eq(q('SELECT revoke_reason FROM department_assignments WHERE id = ?', [a1.id])[0]?.revoke_reason, reason1, 'DB：revoke_reason 持久化')
+    const lapse8 = await hist(viewer)
+    c.eq(lapse8?.assignments?.length, 1, '撤回后只读视图仍可读取 1 条历史')
+    c.eq(lapse8?.assignments?.[0]?.status, 'revoked', '只读视图历史行 status=revoked')
+    c.eq(lapse8?.activeAssignmentCount, 0, '撤回后 activeAssignmentCount=0')
+    const up1 = audit8('update', a1.id)
+    c.eq(up1.length, 1, '撤回追加 1 条 department_assignment update 审计')
+    c.eq(up1[0]?.actor_id, fx.u.member.id, '撤回审计 actor=member')
+    c.ok(String(up1[0]?.target_label ?? '').includes('撤回部门指派'), '撤回审计标签明确写「撤回部门指派」')
+    c.eq(up1[0]?.detail.includes(`撤回原因=${reason1}`), true, '撤回审计 detail 含撤回原因')
+    c.eq(up1[0]?.detail.includes('原执行成员=') && up1[0].detail.includes(exec81.name), true, '撤回审计保留原执行成员姓名快照')
+    c.eq(audit8('create', a1.id).length, 1, '原 create 审计仍保留（追加式）')
+    const n1 = q("SELECT title, detail, link_to, kind, project_id FROM notifications WHERE user_id = ? AND project_id = ? AND title LIKE '部门撤回指派%' ORDER BY created_at, id", [exec81.id, pid8])
+    c.eq(n1.length, 1, '被撤回的执行成员收到 1 条撤回通知')
+    c.eq(n1[0]?.kind, 'change', '撤回通知 kind=change')
+    c.eq(n1[0]?.title, `部门撤回指派：${c1.code} ${c1.title}`, '撤回通知标题含子事项编号标题')
+    c.ok(String(n1[0]?.detail ?? '').includes(reason1) && String(n1[0]?.detail ?? '').includes('撤回研发部'), '撤回通知详情含部门与原因')
+    c.eq(n1[0]?.link_to, `/items/${c1.id}`, '撤回通知深链指向子事项')
+    expectError(c, await revoke(owner, a1.id, { reason: '重复撤回' }), 409, 'assignment_already_revoked', '已撤回指派不可重复撤回')
+
+    // 同一子事项可重新指派；新指派记录previousOwner=已恢复的 owner，数据库中同一子项可同时保留旧撤销行与新生效行。
+    const a2Res = await assign(owner, c1.id, exec82.id)
+    if (!expectStatus(c, a2Res, 201, '撤回后 owner 将同一子项重新指派给 exec82')) return
+    const a2 = a2Res.json
+    c.ok(a2?.id && a2.id !== a1.id, '重新指派生成新 id，不覆盖旧历史')
+    c.eq(a2?.status, 'active', '重新指派状态 active')
+    c.eq(a2?.previousOwnerId, fx.u.owner.id, '重新指派记录的 previousOwnerId 是当时已恢复的 owner')
+    c.eq(a2?.revokedAt ?? null, null, '重新指派 revokedAt=null')
+    c.eq(await ownerOf(c1.id), exec82.id, '重新指派后 C1 负责人为 exec82')
+    const h2 = await hist()
+    c.eq(h2?.assignments?.length, 2, 'C1 两条指派历史（犹撤 + 新生效）都保留')
+    c.eq(h2?.assignments?.map((a) => a.id).join(','), [a1.id, a2.id].join(','), '历史按创建顺序返回')
+    c.eq(h2?.assignments?.map((a) => a.status).join(','), 'revoked,active', '同一子项的旧→新状态为 revoked,active')
+    c.eq(h2?.activeAssignmentCount, 1, '重新指派后 activeAssignmentCount=1')
+    expectError(c, await assign(owner, c1.id, exec81.id), 409, 'child_already_assigned', '已有生效指派的子项不能重复指派')
+    c.eq(n(q('SELECT COUNT(*) AS n FROM department_assignments WHERE child_item_id = ?', [c1.id])[0]?.n), 2, 'DB：C1 仍恰好 2 行（1 revoked + 1 active）')
+    c.eq(n(q('SELECT COUNT(*) AS n FROM department_assignments WHERE child_item_id = ? AND revoked_at IS NULL', [c1.id])[0]?.n), 1, 'DB：C1 仅 1 条生效指派')
+
+    // 期间负责人被人工改派：撤回不覆盖当前负责人，只撤销本次指派并释放子事项。
+    const a3Res = await assign(owner, c2.id, exec81.id)
+    if (!expectStatus(c, a3Res, 201, '指派 C2 给 exec81（记录原负责人 owner）')) return
+    const a3 = a3Res.json
+    if (!expectStatus(c, await api(owner, 'PATCH', `/items/${c2.id}`, { ownerId: fx.u.member.id }), 200, '人工把 C2 负责人改派给 member')) return
+    const r3Res = await revoke(owner, a3.id, { reason: '人工已接管该事项' })
+    if (!expectStatus(c, r3Res, 200, 'owner 撤回 C2 已失效责任链上的指派')) return
+    c.eq(r3Res.json?.ownerRestored, false, '当前负责人不是指派执行成员 → ownerRestored=false')
+    c.eq(r3Res.json?.restoredOwnerId ?? null, null, 'restoredOwnerId=null')
+    c.eq(await ownerOf(c2.id), fx.u.member.id, '撤回保留当前负责人 member，不覆盖人工改派')
+    c.eq(audit8('update', a3.id)[0]?.detail.includes('负责人恢复=否'), true, '审计如实记录未恢复负责人')
+    c.eq(n(q('SELECT COUNT(*) AS n FROM department_assignments WHERE project_id = ? AND revoked_at IS NOT NULL', [pid8])[0]?.n), 2, 'DB：当前共 2 条已撤回记录（a1、a3）')
+    c.eq((await hist())?.activeAssignmentCount, 1, '当前唯一生效指派为 C1→exec82')
+
+    // 备份导出 / 跨项目恢复：撤回及责任人快照全量保留，恢复后可重新指派且不破坏生效唯一性。
+    const backupRes = await api(owner, 'GET', `/projects/${pid8}/backup`)
+    if (!expectStatus(c, backupRes, 200, '导出含撤回历史的完整备份')) return
+    const bk = backupRes.json
+    const bRows = bk?.data?.departmentAssignments ?? []
+    c.eq(bRows.length, 3, '备份包含 3 条指派历史（2 revoked + 1 active）')
+    const bA1 = bRows.find((a) => a.id === a1.id)
+    const bA3 = bRows.find((a) => a.id === a3.id)
+    if (c.ok(Boolean(bA1) && Boolean(bA3), '备份可定位被撤回的原指派记录')) {
+      c.eq(bA1.revoked_at, r1.revokedAt, '备份保留 a1.revoked_at')
+      c.eq(bA1.revoked_by, fx.u.member.id, '备份保留 a1.revoked_by')
+      c.eq(bA1.revoke_reason, reason1, '备份保留 a1.revoke_reason')
+      c.eq(bA1.previous_owner_id, fx.u.owner.id, '备份保留 a1.previous_owner_id')
+      c.eq(bA1.active_child_item_id ?? null, null, '备份中已撤回行的 active_child_item_id=null')
+      c.eq(bA3.previous_owner_id, fx.u.owner.id, '备份保留 a3.previous_owner_id')
+      c.eq(bA3.revoke_reason, '人工已接管该事项', '备份保留 a3.revoke_reason')
+    }
+    const bA2 = bRows.find((a) => a.id === a2.id)
+    if (bA2) c.eq(bA2.active_child_item_id, c1.id, '备份中生效指派的 active_child_item_id 指向原 C1')
+    const bUsers = Array.isArray(bk?.data?.users) ? bk.data.users.map((u) => u.id) : []
+    c.ok([fx.u.owner.id, fx.u.member.id, exec81.id, exec82.id, mgr8.id].every((id) => bUsers.includes(id)), '备份 referencedUsers 含原负责人/撤回人/执行成员等全部历史引用')
+    const restoredRes = await postRaw(outsider, '/projects/restore', backupRes.text)
+    if (!expectStatus(c, restoredRes, 201, '原样恢复含撤回/重指派历史的备份')) return
+    const newId8 = restoredRes.json?.project?.id
+    const info8 = restoredRes.json?.restore
+    if (!c.ok(Boolean(newId8), '恢复响应含新项目 id')) return
+    for (const key of ['skippedDepartments', 'skippedDepartmentMembers', 'skippedDepartmentUndertakings', 'skippedDepartmentAssignments']) {
+      c.eq(info8?.[key]?.length, 0, `恢复历史：${key} 为空`)
+    }
+    c.eq(info8?.restored?.departmentAssignments, 3, '恢复历史指派 3 条全部保留')
+    const restList = await api(outsider, 'GET', `/projects/${newId8}/department-undertakings`)
+    if (!expectStatus(c, restList, 200, '恢复员读取恢复后的承接历史')) return
+    const ru8 = restList.json?.items?.[0]
+    if (!c.ok(Boolean(ru8), '恢复后可定位承接')) return
+    c.eq(ru8.assignments?.length, 3, '恢复后承接内嵌 3 条指派历史')
+    c.eq(ru8.activeAssignmentCount, 1, '恢复后 activeAssignmentCount=1')
+    c.ok((ru8.assignments ?? []).every((a) => !bRows.some((b) => b.id === a.id)), '恢复后全部指派重新生成主键')
+    c.ok((ru8.assignments ?? []).every((a) => !bUsers || !bRows.some((b) => b.id === a.id)), '恢复后历史行不沿用来源 id')
+    const rA1 = (ru8.assignments ?? []).find((a) => a.childTitle === c1.title && a.status === 'revoked' && a.revokeReason === reason1)
+    const rA2 = (ru8.assignments ?? []).find((a) => a.childTitle === c1.title && a.status === 'active')
+    const rA3 = (ru8.assignments ?? []).find((a) => a.childTitle === c2.title)
+    if (c.ok(Boolean(rA1) && Boolean(rA2) && Boolean(rA3), '恢复后可按子项+状态定位 3 条历史')) {
+      c.eq(rA1.revokedAt, r1.revokedAt, '恢复保留 a1 撤回时间')
+      c.eq(rA1.revokedBy?.id, fx.u.member.id, '恢复保留 a1 撤回人')
+      c.eq(rA1.revokedBy?.name, fx.u.member.name, '恢复展开 a1 撤回人姓名')
+      c.eq(rA1.revokeReason, reason1, '恢复保留 a1 撤回原因')
+      c.eq(rA1.previousOwnerId, fx.u.owner.id, '恢复保留 a1 原负责人 id')
+      c.eq(rA1.previousOwner?.name, fx.u.owner.name, '恢复展开 a1 原负责人姓名')
+      c.eq(rA1.assignee?.name, exec81.name, '恢复保留 a1 执行成员姓名快照')
+      c.eq(rA2.assigneeId, exec82.id, '恢复后 C1 生效指派仍给 exec82')
+      c.eq(rA2.revokedAt ?? null, null, '恢复后 a2.revokedAt=null')
+      c.eq(rA2.previousOwnerId, fx.u.owner.id, '恢复保留 a2 previousOwnerId')
+      c.eq(rA3.status, 'revoked', '恢复后 a3 仍为 revoked')
+      c.eq(rA3.revokeReason, '人工已接管该事项', '恢复保留 a3 撤回原因')
+      c.eq(rA3.revokedBy?.id, fx.u.owner.id, '恢复保留 a3 撤回人 owner')
+      c.eq(rA3.assignee?.name, exec81.name, '恢复保留 a3 执行成员快照')
+    }
+    const restItemsRes = await api(outsider, 'GET', `/items?project=${newId8}&page=1&pageSize=100`)
+    if (!expectStatus(c, restItemsRes, 200, '恢复员读取恢复后事项')) return
+    const restC1 = (restItemsRes.json?.items ?? []).find((it) => it.title === c1.title)
+    const restC2 = (restItemsRes.json?.items ?? []).find((it) => it.title === c2.title)
+    c.eq(restC1?.owner?.id, exec82.id, '恢复后 C1 负责人仍为生效指派 exec82')
+    c.eq(restC2?.owner?.id, fx.u.member.id, '恢复后 C2 保留人工改派的当前负责人 member')
+    expectError(c, await api(outsider, 'POST', `/department-undertakings/${ru8.id}/assignments`, { childItemId: restC1.id, assigneeId: exec81.id }), 409, 'child_already_assigned', '恢复后生效指派唯一性仍受保护')
+    const reassignRest = await api(outsider, 'POST', `/department-undertakings/${ru8.id}/assignments`, { childItemId: restC2.id, assigneeId: exec81.id })
+    if (expectStatus(c, reassignRest, 201, '恢复后仍可对已撤回的子项重新指派')) {
+      c.eq(await ownerOf(restC2.id), exec81.id, '恢复副本重新指派生效：C2 负责人→exec81')
+      c.eq((await api(outsider, 'GET', `/projects/${newId8}/department-undertakings`)).json?.items?.[0]?.assignments?.length, 4, '恢复副本新增 1 条 active 历史，共 4 条')
+    }
+
+    // 归档只读：作用于原 p8；备份恢复不影响原项目。撤回请求必须 409 project_archived 且无任何副作用。
+    const arc8 = await api(owner, 'GET', `/projects/${pid8}/archive-check`)
+    if (!expectStatus(c, arc8, 200, '撤回回归项目归档前预检')) return
+    const blockers8 = Array.isArray(arc8.json?.blockers) ? arc8.json.blockers : []
+    const payload8 = { status: 'archived' }
+    if (blockers8.length) {
+      payload8.closeout = { resolutions: blockers8.map((b) => ({ kind: b.kind, id: b.id, disposition: 'waived', note: '撤回回归：归档冻结部门指派历史' })) }
+    }
+    const archived8 = await api(owner, 'PATCH', `/projects/${pid8}`, payload8)
+    if (!expectStatus(c, archived8, 200, '归档撤回回归项目')) return
+    const beforeAudit = q("SELECT COUNT(*) AS n FROM audit_log WHERE project_id = ? AND target_type = 'department_assignment'", [pid8])[0]?.n
+    const beforeNotif = q('SELECT COUNT(*) AS n FROM notifications WHERE project_id = ?', [pid8])[0]?.n
+    const beforeReject = rejectCount8()
+    expectError(c, await revoke(owner, a2.id, { reason: '归档后不应允许撤回' }), 409, 'project_archived', '归档后 owner 也不能撤回生效指派')
+    expectError(c, await revoke(member, a2.id, { reason: '归档后成员代办不应允许撤回' }), 409, 'project_archived', '归档后 member 不能代办撤回')
+    const a2After = q('SELECT revoked_at, revoked_by, revoke_reason FROM department_assignments WHERE id = ?', [a2.id])[0]
+    c.eq(a2After?.revoked_at ?? null, null, '归档后被拒撤回没有写入 revoked_at')
+    c.eq(await ownerOf(c1.id), exec82.id, '归档后被拒撤回没有改变 C1 负责人 exec82')
+    c.eq(n(q("SELECT COUNT(*) AS n FROM audit_log WHERE project_id = ? AND target_type = 'department_assignment'", [pid8])[0]?.n), n(beforeAudit), '归档被拒撤回不新增业务审计')
+    c.eq(rejectCount8(), beforeReject, '归档被拒撤回不误写 reject 审计')
+    c.eq(n(q('SELECT COUNT(*) AS n FROM notifications WHERE project_id = ?', [pid8])[0]?.n), n(beforeNotif), '归档被拒撤回不新增通知')
+    expectStatus(c, await api(viewer, 'GET', `/projects/${pid8}/department-undertakings`), 200, '归档后只读成员仍可读取撤回历史')
+    c.note(`p8=${pid8}：a1 撤销并恢复 owner，再指派 exec82；a3 撤销但保留人工负责人 member；备份恢复得到 ${newId8} 并再次指派成功；归档后撤回 409 且无副作用`)
   })
 }

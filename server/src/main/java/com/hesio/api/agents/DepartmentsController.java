@@ -20,7 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 /**
- * FR-13 / UC-09：部门配置、承接登记与部门内子事项指派。
+ * FR-13 / UC-09：部门配置、承接登记、部门内子事项指派及指派撤回。
  *
  * <p>部门读写供全部项目成员查阅（含只读）；部门配置与承接登记仅项目 owner。
  * 指派由部门经理（若其有可认证接入）或项目 owner/member 在系统内代办，服务层继续校验
@@ -105,5 +105,14 @@ public class DepartmentsController {
         AuthUser actor = AuthContext.require();
         Map<String, Object> input = body == null ? Map.of() : body;
         return ResponseEntity.status(201).body(departments.assign(actor, undertakingId, input, Web.ip(request)));
+    }
+
+    @PostMapping("/department-assignments/{assignmentId}/revoke")
+    public Map<String, Object> revoke(@PathVariable String assignmentId,
+                                      @RequestBody(required = false) Map<String, Object> body,
+                                      HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> input = body == null ? Map.of() : body;
+        return departments.revoke(actor, assignmentId, input, Web.ip(request));
     }
 }

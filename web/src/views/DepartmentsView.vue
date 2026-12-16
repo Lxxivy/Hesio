@@ -24,6 +24,7 @@ import {
   listDepartmentUndertakings,
   createDepartmentUndertaking,
   assignDepartmentChild,
+  revokeDepartmentAssignment,
 } from '@/api/departments'
 import { notifyError, notifySuccess } from '@/composables/useToast'
 
@@ -66,7 +67,7 @@ const departmentsById = computed(() => {
   return m
 })
 const memberSeats = computed(() => departments.value.reduce((n, d) => n + (d.memberIds?.length || 0), 0))
-const assignmentCount = computed(() => undertakings.value.reduce((n, u) => n + (u.assignments?.length || 0), 0))
+const assignmentCount = computed(() => undertakings.value.reduce((n, u) => n + activeAssignments(u).length, 0))
 const undertakenItemIds = computed(() => new Set(undertakings.value.map((u) => u.itemId)))
 const openParentOptions = computed(() =>
   items.value.filter((i) => !['done', 'cancelled'].includes(i.status) && !undertakenItemIds.value.has(i.id)),
@@ -82,6 +83,15 @@ function fmtDateTime(v) {
 }
 function statusLabel(status) {
   return STATUS[status] || status || '未知'
+}
+function isAssignmentActive(a) {
+  return !!a && !a.revokedAt && a.status !== 'revoked'
+}
+function activeAssignments(u) {
+  return (u?.assignments || []).filter(isAssignmentActive)
+}
+function revokedAssignments(u) {
+  return (u?.assignments || []).filter((a) => !isAssignmentActive(a))
 }
 function oneLine(text) {
   const s = String(text || '').replace(/\s+/g, ' ').trim()
@@ -155,6 +165,7 @@ function resetProjectData() {
   removeTarget.value = null
   uForm.open = false
   assignForm.open = false
+  revokeForm.open = false
 }
 
 watch(projectId, (id, old) => {
@@ -360,7 +371,7 @@ const assignMembers = computed(() => assignDepartment.value?.members || [])
 const assignChildOptions = computed(() => {
   const u = assignForm.undertaking
   if (!u) return []
-  const assigned = new Set((u.assignments || []).map((a) => a.childItemId))
+  const assigned = new Set(activeAssignments(u).map((a) => a.childItemId))
   return items.value.filter((i) => i.parentId === u.itemId && !['done', 'cancelled'].includes(i.status) && !assigned.has(i.id))
 })
 const directChildCount = computed(() => {
@@ -378,7 +389,7 @@ const assignBlockedHint = computed(() => {
 
 function openAssign(u) {
   if (!canAssign.value || !u) return
-  const children = items.value.filter((i) => i.parentId === u.itemId && !['done', 'cancelled'].includes(i.status) && !(u.assignments || []).some((a) => a.childItemId === i.id))
+  const children = items.value.filter((i) => i.parentId === u.itemId && !['done', 'cancelled'].includes(i.status) && !activeAssignments(u).some((a) => a.childItemId === i.id))
   const members = departmentsById.value[u.departmentId]?.members || []
   Object.assign(assignForm, {
     open: true, undertaking: u, childItemId: children[0]?.id || '', assigneeId: members[0]?.id || '',
@@ -414,6 +425,48 @@ async function submitAssign() {
     toastError(e, '指派子事项失败')
   } finally {
     assignForm.saving = false
+  }
+}
+
+// ------------------------------------------------------------------ 撤回指派
+
+const revokeForm = reactive({
+  open: false, undertaking: null, assignment: null, reason: '',
+  saving: false, error: '', fieldErrors: {},
+})
+function openRevoke(u, a) {
+  if (!canAssign.value || !u || !isAssignmentActive(a)) return
+  Object.assign(revokeForm, {
+    open: true, undertaking: u, assignment: a, reason: '',
+    saving: false, error: '', fieldErrors: {},
+  })
+}
+function closeRevoke() {
+  if (revokeForm.saving) return
+  revokeForm.open = false
+}
+async function submitRevoke() {
+  if (revokeForm.saving || !revokeForm.assignment) return
+  revokeForm.error = ''
+  revokeForm.fieldErrors = {}
+  const reason = revokeForm.reason.trim()
+  if (!reason) {
+    revokeForm.fieldErrors.reason = '请填写撤回原因'
+    return
+  }
+  revokeForm.saving = true
+  try {
+    const res = await revokeDepartmentAssignment(revokeForm.assignment.id, { reason })
+    const label = `${revokeForm.assignment.childCode || ''} ${revokeForm.assignment.childTitle || '子事项'}`.trim()
+    revokeForm.open = false
+    await reloadAfter('', res?.ownerRestored
+      ? `已撤回对「${label}」的指派，负责人已恢复为 ${res?.previousOwner?.name || '原负责人'}`
+      : `已撤回对「${label}」的指派；负责人已被改派，保留当前负责人`)
+  } catch (e) {
+    applyErrorToForm(revokeForm, e)
+    toastError(e, '撤回指派失败')
+  } finally {
+    revokeForm.saving = false
   }
 }
 
@@ -597,7 +650,7 @@ function onProjectSelect(event) {
 
                 <div class="dep-assign-head">
                   <div>
-                    <h4>子事项指派记录 <span class="dep-assign-count">{{ u.assignments?.length || 0 }}</span></h4>
+                    <h4>子事项指派记录 <span class="dep-assign-count" data-role="active-assignment-count">{{ activeAssignments(u).length }}</span></h4>
                     <p>只可把该父事项的直接子事项指派给「{{ u.departmentName }}」当前执行成员。</p>
                   </div>
                   <button v-if="canAssign" class="btn btn--ghost btn--sm" data-action="assign-child" @click="openAssign(u)">
@@ -606,16 +659,20 @@ function onProjectSelect(event) {
                 </div>
 
                 <div v-if="u.assignments?.length" class="dep-assign-list">
-                  <div v-for="a in u.assignments" :key="a.id" class="dep-assign-row">
+                  <div v-for="a in u.assignments" :key="a.id" class="dep-assign-row" :class="{ 'is-revoked': !isAssignmentActive(a) }" :data-assignment-id="a.id" :data-assignment-status="isAssignmentActive(a) ? 'active' : 'revoked'">
                     <div class="dep-assign-row__item">
                       <span class="dep-assign-arrow"><Icon name="arrowRight" :size="13" /></span>
                       <div>
                         <router-link :to="`/item/${a.childItemId}`" class="dep-item-link dep-item-link--small">
                           <span class="dep-code">{{ a.childCode }}</span>{{ a.childTitle }}
                         </router-link>
+                        <span v-if="!isAssignmentActive(a)" class="dep-revoked-badge">已撤回</span>
                         <div class="dep-assign-meta">
                           {{ statusLabel(a.childStatus) }} · {{ fmtDateTime(a.createdAt) }}
                           <template v-if="a.note"> · 说明：{{ a.note }}</template>
+                        </div>
+                        <div v-if="!isAssignmentActive(a)" class="dep-revoked-meta">
+                          撤回：{{ fmtDateTime(a.revokedAt) }} · 操作人 {{ a.revokedBy?.name || '—' }} · 原因：{{ a.revokeReason || '—' }}
                         </div>
                       </div>
                     </div>
@@ -625,6 +682,7 @@ function onProjectSelect(event) {
                         <b>{{ a.assignee?.name || a.assigneeId }}</b>
                         <small>执行成员 · {{ roleTitle(a.assignee) }}</small>
                         <small>指派登记人：{{ a.assignedBy?.name || '—' }}</small>
+                        <button v-if="canAssign && isAssignmentActive(a)" class="dep-revoke-btn" data-action="revoke-assignment" @click="openRevoke(u, a)">撤回指派</button>
                       </div>
                     </div>
                   </div>
@@ -811,6 +869,41 @@ function onProjectSelect(event) {
         </footer>
       </div>
     </div>
+
+    <!-- 撤回指派 -->
+    <div v-if="revokeForm.open" class="dep-modal-mask" @click.self="closeRevoke">
+      <div class="dep-modal dep-modal--sm" role="dialog" aria-modal="true" aria-label="撤回部门指派">
+        <header class="dep-modal__head">
+          <div>
+            <h3>撤回对「{{ revokeForm.assignment?.childCode }} {{ revokeForm.assignment?.childTitle }}」的指派？</h3>
+            <p v-if="revokeForm.undertaking">
+              部门「{{ revokeForm.undertaking.departmentName }}」 · 执行成员 {{ revokeForm.assignment?.assignee?.name }}
+            </p>
+          </div>
+          <button class="dep-modal__x" aria-label="关闭" :disabled="revokeForm.saving" @click="closeRevoke"><Icon name="x" :size="16" /></button>
+        </header>
+        <div class="dep-modal__body">
+          <div class="dep-boundary">
+            <Icon name="lock" :size="13" />
+            <span>
+              撤回后原记录保留为历史，同时释放该子事项，可重新指派。仅当负责人仍是这位执行成员时才恢复指派前的负责人（{{ revokeForm.assignment?.previousOwner?.name || '原负责人' }}）；若负责人已被改派，将保留当前负责人。
+            </span>
+          </div>
+          <label class="dep-field">
+            <span>撤回原因 <i>*</i><small>{{ revokeForm.reason.length }}/{{ MAX_NOTE }}</small></span>
+            <textarea v-model="revokeForm.reason" class="field dep-textarea" rows="3" :maxlength="MAX_NOTE" :class="{ 'is-invalid': revokeForm.fieldErrors.reason }" placeholder="说明为什么需要撤回本次指派，例如：任务方向调整、成员岗位变化" @input="revokeForm.fieldErrors.reason = ''"></textarea>
+            <em v-if="revokeForm.fieldErrors.reason">{{ revokeForm.fieldErrors.reason }}</em>
+          </label>
+          <div v-if="revokeForm.error" class="note note--warn">{{ revokeForm.error }}</div>
+        </div>
+        <footer class="dep-modal__foot">
+          <button class="btn btn--ghost" :disabled="revokeForm.saving" @click="closeRevoke">取消</button>
+          <button class="btn btn--primary dep-btn-danger" data-action="submit-revoke" :disabled="revokeForm.saving" @click="submitRevoke">
+            {{ revokeForm.saving ? '撤回中…' : '确认撤回指派' }}
+          </button>
+        </footer>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -936,6 +1029,11 @@ function onProjectSelect(event) {
 .dep-assign-count { display: inline-grid; min-width: 18px; height: 18px; padding: 0 5px; place-items: center; border-radius: 999px; background: var(--bg-card); border: 1px solid var(--line); font-size: 10.5px; color: var(--txt-2); font-weight: 500; }
 .dep-assign-list { display: flex; flex-direction: column; gap: 8px; }
 .dep-assign-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 11px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-card); }
+.dep-assign-row.is-revoked { border-style: dashed; background: var(--bg-sunken); }
+.dep-revoked-badge { display: inline-block; margin-left: 7px; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 550; color: var(--txt-2); background: var(--bg-card); border: 1px solid var(--line-2); vertical-align: 1px; }
+.dep-revoked-meta { margin-top: 4px; font-size: 11px; line-height: 1.65; color: var(--txt-2); overflow-wrap: anywhere; }
+.dep-revoke-btn { align-self: flex-start; margin-top: 5px; padding: 3px 9px; border: 1px solid var(--warn-line, #7a4441); border-radius: 7px; background: transparent; color: var(--warn-fg, #e2b1ae); font-size: 11px; line-height: 1.5; cursor: pointer; }
+.dep-revoke-btn:hover { background: var(--warn-bg, #3a1f20); }
 .dep-assign-row__item { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
 .dep-assign-arrow { flex: 0 0 auto; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); margin-top: 1px; }
 .dep-assign-meta { margin-top: 3px; font-size: 11px; line-height: 1.6; color: var(--txt-3); overflow-wrap: anywhere; }

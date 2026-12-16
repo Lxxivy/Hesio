@@ -398,15 +398,24 @@ CREATE TABLE IF NOT EXISTS department_assignments (
   assignee_id      VARCHAR(64) NOT NULL,
   manager_agent_id VARCHAR(64) NOT NULL,
   assigned_by      VARCHAR(64) NOT NULL,
+  previous_owner_id VARCHAR(64) NULL,
   note             VARCHAR(500),
   created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
-  UNIQUE KEY uq_department_assignment_child (child_item_id),
+  revoked_at       VARCHAR(32) NULL,
+  revoked_by       VARCHAR(64) NULL,
+  revoke_reason    VARCHAR(500) NULL,
+  active_child_item_id VARCHAR(64) GENERATED ALWAYS AS
+    (CASE WHEN revoked_at IS NULL THEN child_item_id ELSE NULL END) VIRTUAL,
+  UNIQUE KEY uq_department_assignment_active_child (active_child_item_id),
+  INDEX idx_department_assignment_child_history (child_item_id, created_at),
   CONSTRAINT fk_department_assignments_undertaking FOREIGN KEY (undertaking_id) REFERENCES department_undertakings(id) ON DELETE CASCADE,
   CONSTRAINT fk_department_assignments_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
   CONSTRAINT fk_department_assignments_child FOREIGN KEY (child_item_id) REFERENCES items(id) ON DELETE CASCADE,
   CONSTRAINT fk_department_assignments_assignee FOREIGN KEY (assignee_id) REFERENCES users(id),
   CONSTRAINT fk_department_assignments_manager FOREIGN KEY (manager_agent_id) REFERENCES users(id),
   CONSTRAINT fk_department_assignments_actor FOREIGN KEY (assigned_by) REFERENCES users(id),
+  CONSTRAINT fk_department_assignments_previous_owner FOREIGN KEY (previous_owner_id) REFERENCES users(id),
+  CONSTRAINT fk_department_assignments_revoker FOREIGN KEY (revoked_by) REFERENCES users(id),
   INDEX idx_department_assignments_undertaking (undertaking_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 

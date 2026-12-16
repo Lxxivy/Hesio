@@ -5,6 +5,7 @@
  * - 承接记录：GET /api/projects/:pid/department-undertakings
  *              POST /api/items/:itemId/department-undertaking { departmentId, note }
  * - 子事项指派：POST /api/department-undertakings/:id/assignments { childItemId, assigneeId, note }
+ * - 撤回指派：POST /api/department-assignments/:id/revoke { reason }
  * 部门读写对所有项目成员可见；配置与承接仅 owner，指派由 owner/member 代办。
  */
 import { http } from './request'
@@ -38,4 +39,8 @@ export function createDepartmentUndertaking(itemId, payload = {}) {
 
 export function assignDepartmentChild(undertakingId, payload = {}) {
   return http.post(d.assign(undertakingId), payload)
+}
+
+export function revokeDepartmentAssignment(assignmentId, payload = {}) {
+  return http.post(d.revoke(assignmentId), payload)
 }

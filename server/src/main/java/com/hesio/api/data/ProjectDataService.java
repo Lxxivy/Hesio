@@ -616,27 +616,42 @@ public class ProjectDataService {
             String newAssigneeId = mapUser(str(a.get("assignee_id")), snapshot, targetIdByUsername, targetUsernameById);
             String newManagerId = mapUser(str(a.get("manager_agent_id")), snapshot, targetIdByUsername, targetUsernameById);
             String newAssignedBy = mapUser(str(a.get("assigned_by")), snapshot, targetIdByUsername, targetUsernameById);
+            String revokedAt = str(a.get("revoked_at"));
+            if (revokedAt != null && revokedAt.isBlank()) revokedAt = null;
+            boolean revoked = revokedAt != null;
+            String rawRevokedBy = str(a.get("revoked_by"));
+            String newRevokedBy = revoked ? mapUser(rawRevokedBy, snapshot, targetIdByUsername, targetUsernameById) : null;
+            String rawPreviousOwner = str(a.get("previous_owner_id"));
+            String newPreviousOwner = rawPreviousOwner == null ? null
+                    : mapUser(rawPreviousOwner, snapshot, targetIdByUsername, targetUsernameById);
             String reason = null;
             if (newUndertakingId == null) reason = "undertaking_unavailable";
             else if (newChildId == null) reason = "child_unavailable";
             else if (newAssigneeId == null) reason = "assignee_unavailable";
             else if (newManagerId == null) reason = "manager_unavailable";
             else if (newAssignedBy == null) reason = "assigned_by_unavailable";
-            else if (usedAssignedChildren.contains(newChildId)) reason = "child_already_assigned";
+            else if (revoked && rawRevokedBy == null) reason = "revoked_by_unavailable";
+            else if (revoked && newRevokedBy == null) reason = "revoked_by_unavailable";
+            else if (rawPreviousOwner != null && newPreviousOwner == null) reason = "previous_owner_unavailable";
+            else if (!revoked && usedAssignedChildren.contains(newChildId)) reason = "child_already_assigned";
             // 指派表是追加式历史，不要求子事项当前仍挂在承接父项下：指派之后 owner 可以合法地
             // 移动子事项的上级（ItemsService 不冻结历史）。恢复必须保留这段历史，不能用“当前
-            // 是否仍为直接子项”这一新建指派时的业务前置条件来过滤备份。
+            // 是否仍为直接子项”这一新建指派时的业务前置条件来过滤备份。撤回的指派同样保留，
+            // 但“同一子事项仅一条生效指派”的唯一约束只对未撤回记录生效。
             if (reason != null) {
                 skippedDepartmentAssignments.add(skippedRow("id", sourceId, "childItemId", sourceChildId, "reason", reason));
                 continue;
             }
-            usedAssignedChildren.add(newChildId);
+            if (!revoked) usedAssignedChildren.add(newChildId);
             String note = str(a.get("note"));
             if (note != null) note = slice(note, 500);
+            String revokeReason = revoked ? slice(str(a.get("revoke_reason")), 500) : null;
             jdbc.update("INSERT INTO department_assignments (id, undertaking_id, project_id, child_item_id, assignee_id, "
-                            + "manager_agent_id, assigned_by, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            + "manager_agent_id, assigned_by, previous_owner_id, note, created_at, revoked_at, revoked_by, "
+                            + "revoke_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     Ids.newId("da"), newUndertakingId, newId, newChildId, newAssigneeId, newManagerId, newAssignedBy,
-                    note, nowOr(a.get("created_at"), now));
+                    newPreviousOwner, note, nowOr(a.get("created_at"), now), revoked ? slice(revokedAt, 32) : null,
+                    newRevokedBy, revokeReason);
         }
 
         Map<String, Object> restoredCounts = new LinkedHashMap<>();
@@ -758,7 +773,8 @@ public class ProjectDataService {
         addIds(ids, data, "departments", "manager_agent_id", "created_by");
         addIds(ids, data, "departmentMembers", "agent_id");
         addIds(ids, data, "departmentUndertakings", "manager_agent_id", "requested_by");
-        addIds(ids, data, "departmentAssignments", "assignee_id", "manager_agent_id", "assigned_by");
+        addIds(ids, data, "departmentAssignments", "assignee_id", "manager_agent_id", "assigned_by",
+                "previous_owner_id", "revoked_by");
         List<Map<String, Object>> out = new ArrayList<>();
         for (String id : ids) {
             out.addAll(jdbc.queryForList(

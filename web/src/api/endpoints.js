@@ -129,6 +129,7 @@ export const endpoints = {
     undertakings: (projectId) => `/projects/${seg(projectId)}/department-undertakings`,
     undertake: (itemId) => `/items/${seg(itemId)}/department-undertaking`,
     assign: (undertakingId) => `/department-undertakings/${seg(undertakingId)}/assignments`,
+    revoke: (assignmentId) => `/department-assignments/${seg(assignmentId)}/revoke`,
   },
 
   // FR-06 自由画布：布局节点（工作事项 / 资料卡）与批量坐标保存

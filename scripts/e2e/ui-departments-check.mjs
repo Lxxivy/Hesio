@@ -198,6 +198,8 @@ try {
   const undertNote = `请完成本季度部门协作规范落地（${STAMP}）`
   const assignNote1 = `先梳理部门交付清单并同步负责人（${STAMP}）`
   const assignNote2 = `逐条核对岗位执行记录并回填结论（${STAMP}）`
+  const revokeReason = `界面验收：交付安排调整（${STAMP}）`
+  const reassignNote = `根据调整后的安排重新指派并继续交付（${STAMP}）`
 
   // ============================== owner：空态、校验、配置 ==============================
   await login('owner', ownerUsername)
@@ -412,6 +414,7 @@ try {
   has('第 2 条记录展示 B 的岗位', row2, '执行成员 · 交互设计师')
   has('第 2 条记录包含指派说明', row2, assignNote2)
   has('第 2 条记录指派登记人为 member', row2, `指派登记人：${users.member.name}`)
+  eq('member 对两条生效指派均有撤回入口', await count('.dep-undertake [data-action="revoke-assignment"]'), 2)
   const child2After = must(await req('GET', `/items/${child2.id}`), '读取指派后的 C2')
   eq('member 代办指派后 C2 负责人变为 B', child2After.owner?.id || child2After.ownerId, agentB.id)
   await checkNoHorizontalOverflow('member 指派完成后 1440px')
@@ -436,9 +439,66 @@ try {
   await checkNoHorizontalOverflow('viewer 只读 1440px')
   fields.shots.push(await shot('viewer-readonly'))
 
-  // ============================== owner：归档后全页只读但历史仍可读 ==============================
+  // ============================== owner：撤回指派 → 本地校验 → 负责人恢复 → 历史与再指派 ==============================
   await login('owner', ownerUsername)
-  check('owner 可重新登录', true)
+  check('owner 为撤回与再指派验收重新登录', true)
+  check('owner 重新进入部门承接页', await openTarget())
+  eq('两条生效指派均向 owner 展示撤回入口', await count('.dep-undertake [data-action="revoke-assignment"]'), 2)
+  await click('.dep-undertake [data-action="revoke-assignment"]')
+  check('点击「撤回指派」打开撤回确认弹层', await waitFor(`!!document.querySelector('.dep-modal[aria-label="撤回部门指派"]')`))
+  has('撤回弹层说明保留历史及负责人恢复边界', await text('.dep-modal[aria-label="撤回部门指派"] .dep-boundary'), '仅当负责人仍是这位执行成员时才恢复指派前的负责人')
+  has('撤回弹层展示原负责人姓名', await text('.dep-modal[aria-label="撤回部门指派"] .dep-boundary'), users.owner.name)
+  await click('[data-action="submit-revoke"]')
+  check('撤回原因为空时弹层本地校验提示', await waitFor(`(document.querySelector('.dep-modal[aria-label="撤回部门指派"] .dep-field em')?.innerText || '').includes('请填写撤回原因')`))
+  eq('本地校验失败后撤回弹层保持打开', await exists('.dep-modal[aria-label="撤回部门指派"]'), true)
+  eq('本地校验未产生额外指派历史', await count('.dep-assign-row'), 2)
+  await setInput('.dep-modal[aria-label="撤回部门指派"] textarea.field', revokeReason)
+  check('输入撤回原因后本地校验提示自动消失', await waitFor(`!document.querySelector('.dep-modal[aria-label="撤回部门指派"] .dep-field em')`))
+  fields.shots.push(await shot('owner-revoke-modal'))
+  await click('[data-action="submit-revoke"]')
+  check('填写原因提交后撤回弹层关闭', await waitFor(`!document.querySelector('.dep-modal[aria-label="撤回部门指派"]')`))
+  check('撤回后历史保留 1 条已撤回 + 1 条生效记录', await waitFor(`document.querySelectorAll('.dep-assign-row[data-assignment-status="revoked"]').length === 1 && document.querySelectorAll('.dep-assign-row[data-assignment-status="active"]').length === 1 && document.querySelectorAll('.dep-assign-row').length === 2`), await count('.dep-assign-row'))
+  const revokedRowText = await text('.dep-assign-row[data-assignment-status="revoked"]')
+  has('已撤回记录带「已撤回」标记', revokedRowText, '已撤回')
+  has('已撤回记录展示撤回原因', revokedRowText, revokeReason)
+  has('已撤回记录展示操作人 owner', revokedRowText, `操作人 ${users.owner.name}`)
+  eq('撤回后生效指派计数徽标更新为 1', await text('.dep-assign-count'), '1')
+  eq('撤回后统计子事项指派为 1', (await stats())[3], '1')
+  const child1AfterRevoke = must(await req('GET', `/items/${child1.id}`), '读取撤回后的 C1')
+  eq('撤回后 C1 负责人恢复为项目负责人', child1AfterRevoke.owner?.id || child1AfterRevoke.ownerId, users.owner.id)
+  const afterRevokeList = must(await req('GET', `/projects/${pid}/department-undertakings`), '读取撤回后的承接列表')
+  check('API 返回两条历史，C1 撤回记录 revokedBy=owner 且原因/原负责人快照完整',
+    afterRevokeList.items?.[0]?.assignments?.length === 2 && afterRevokeList.items[0].assignments[0].status === 'revoked' && afterRevokeList.items[0].assignments[0].revokedBy?.id === users.owner.id && afterRevokeList.items[0].assignments[0].revokeReason === revokeReason && afterRevokeList.items[0].assignments[0].previousOwnerId === users.owner.id && afterRevokeList.items[0].assignments[0].assigneeId === agentA.id, JSON.stringify(afterRevokeList.items?.[0]?.assignments))
+  await js(`document.querySelector('.dep-assign-row[data-assignment-status="revoked"]')?.scrollIntoView({ block: 'center' })`)
+  await delay(160)
+  fields.shots.push(await shot('owner-revoked'))
+  await click('.dep-undertake [data-action="assign-child"]')
+  check('撤回后可重新打开指派弹层', await waitFor(`!!document.querySelector('.dep-modal[aria-label="指派子事项给部门成员"]')`))
+  const childOptsAfterRevoke = await modalOptions(0)
+  check('已撤回子项 C1 回到可指派列表，仍生效的 C2 被排除', childOptsAfterRevoke.length === 1 && childOptsAfterRevoke[0].value === child1.id, childOptsAfterRevoke)
+  await pickOption(0, child1.id)
+  await pickOption(1, agentA.id)
+  await setInput('.dep-modal textarea.field', reassignNote)
+  fields.shots.push(await shot('owner-reassign-modal'))
+  await click('[data-action="submit-assignment"]')
+  check('重新指派提交后弹层关闭', await waitFor(`!document.querySelector('.dep-modal[aria-label="指派子事项给部门成员"]')`))
+  check('重新指派后共 1 条已撤回 + 2 条生效历史', await waitFor(`document.querySelectorAll('.dep-assign-row').length === 3 && document.querySelectorAll('.dep-assign-row[data-assignment-status="revoked"]').length === 1 && document.querySelectorAll('.dep-assign-row[data-assignment-status="active"]').length === 2`), await count('.dep-assign-row'))
+  eq('重新指派后生效计数徽标为 2', await text('.dep-assign-count'), '2')
+  eq('重新指派后统计子事项指派为 2', (await stats())[3], '2')
+  const historyRows = await textAll('.dep-assign-row')
+  check('原已撤回记录保留原因与操作人，新记录带新说明', historyRows.some((r) => r.includes('已撤回') && r.includes(revokeReason)) && historyRows.some((r) => r.includes(reassignNote) && r.includes(aName)), historyRows)
+  const child1AfterReassign = must(await req('GET', `/items/${child1.id}`), '读取重新指派后的 C1')
+  eq('重新指派后 C1 负责人为 A', child1AfterReassign.owner?.id || child1AfterReassign.ownerId, agentA.id)
+  const afterReassignList = must(await req('GET', `/projects/${pid}/department-undertakings`), '读取重新指派后的承接列表')
+  check('API 历史为 3 条，新增 active 指派是独立新 id 且状态顺序正确',
+    afterReassignList.items?.[0]?.assignments?.length === 3 && afterReassignList.items[0].assignments[0].status === 'revoked' && afterReassignList.items[0].assignments[1].status === 'active' && afterReassignList.items[0].assignments[2].status === 'active' && afterReassignList.items[0].assignments[1].id !== afterReassignList.items[0].assignments[2].id, JSON.stringify(afterReassignList.items?.[0]?.assignments))
+  await checkNoHorizontalOverflow('owner 撤回并重新指派后 1440px')
+  await js(`document.querySelector('.dep-assign-row[data-assignment-status="active"]:last-of-type')?.scrollIntoView({ block: 'center' })`)
+  await delay(160)
+  fields.shots.push(await shot('owner-reassigned'))
+
+  // ============================== owner：归档后全页只读但历史仍可读 ==============================
+  check('owner 归档前保持已登录', true)
   const archiveCheck = must(await req('GET', `/projects/${pid}/archive-check`), '归档预检')
   const blockers = Array.isArray(archiveCheck.blockers) ? archiveCheck.blockers : []
   const archiveRes = await req('PATCH', `/projects/${pid}`, {
@@ -455,7 +515,7 @@ try {
   eq('归档后角色仍为项目负责人', await text('.dep-role'), '项目负责人')
   has('归档后页面提示部门/承接/指派只读', await text('.dep-callout p'), '项目已归档，部门、承接与指派信息只读')
   eq('归档后所有写操作入口消失', await count('.dep-page [data-action]'), 0)
-  check('归档后仍展示 1 个部门、1 条承接、2 条指派与真实统计', (await count('.dep-card')) === 1 && (await count('.dep-undertake')) === 1 && (await count('.dep-assign-row')) === 2 && JSON.stringify(await stats()) === JSON.stringify(['1', '3', '1', '2']))
+  check('归档后仍展示 1 个部门、1 条承接、3 条历史指派与真实统计', (await count('.dep-card')) === 1 && (await count('.dep-undertake')) === 1 && (await count('.dep-assign-row')) === 3 && (await count('.dep-assign-row[data-assignment-status="revoked"]')) === 1 && JSON.stringify(await stats()) === JSON.stringify(['1', '3', '1', '2']))
   check('归档后页面仍展示承接经理/成员与指派成员姓名', (await text('.dep-card')).includes(cName) && (await text('.dep-undertake')).includes(aName) && (await text('.dep-undertake')).includes(bName))
   fields.shots.push(await shot('archived-readonly'))
 

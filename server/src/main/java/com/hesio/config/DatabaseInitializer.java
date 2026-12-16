@@ -54,6 +54,7 @@ public class DatabaseInitializer {
         migrateContributionColumns();
         migrateAgentDelegationChecks();
         migrateAuditActionCheck();
+        migrateDepartmentAssignmentColumns();
         createTriggers();
         if (seedEnabled) seedIfEmpty();
     }
@@ -335,6 +336,76 @@ public class DatabaseInitializer {
         }
         if (!lifecycleOk || !toDrop.isEmpty()) {
             log.info("migrated audit_log.action CHECK (lifecycle ok={}, delete={}, dropped={})", lifecycleOk, deleteOk, toDrop);
+        }
+    }
+
+    /**
+     * FR-13 指派撤回：旧库 department_assignments 没有撤回/前负责人字段，且 child_item_id 全局唯一。
+     * 新库 schema.sql 已含这些列；旧库幂等补列，并把唯一约束收窄为仅“生效中的指派”
+     * （生成列在撤回后为 NULL，可保留多条历史并重新指派）。最后补齐新增用户外键。
+     */
+    private void migrateDepartmentAssignmentColumns() {
+        Map<String, String> columns = new LinkedHashMap<>();
+        columns.put("previous_owner_id", "VARCHAR(64) NULL");
+        columns.put("revoked_at", "VARCHAR(32) NULL");
+        columns.put("revoked_by", "VARCHAR(64) NULL");
+        columns.put("revoke_reason", "VARCHAR(500) NULL");
+        columns.put("active_child_item_id", "VARCHAR(64) GENERATED ALWAYS AS "
+                // VIRTUAL 可在旧表上原地增加并建立唯一索引；同结构若用 STORED 会触发表重建，
+                // 与既有子事项外键冲突（MySQL 1215 Cannot add foreign key constraint）。
+                + "(CASE WHEN revoked_at IS NULL THEN child_item_id ELSE NULL END) VIRTUAL");
+        for (Map.Entry<String, String> col : columns.entrySet()) {
+            Integer exists = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                            + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'department_assignments' AND COLUMN_NAME = ?",
+                    Integer.class, col.getKey());
+            if (exists == null || exists == 0) {
+                jdbc.execute("ALTER TABLE department_assignments ADD COLUMN " + col.getKey() + " " + col.getValue());
+                log.info("migrated department_assignments: added {} column", col.getKey());
+            }
+        }
+        // 旧唯一索引可能正被 child_item_id 外键借用来维护索引；先补一条普通历史索引，
+        // 再移除旧唯一索引，否则 MySQL 会拒绝删除外键所需的索引。
+        Integer historyIndex = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'department_assignments'"
+                        + " AND INDEX_NAME = 'idx_department_assignment_child_history'",
+                Integer.class);
+        if (historyIndex == null || historyIndex == 0) {
+            jdbc.execute("ALTER TABLE department_assignments ADD INDEX idx_department_assignment_child_history (child_item_id, created_at)");
+            log.info("migrated department_assignments: added child history index");
+        }
+        Integer legacyUnique = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'department_assignments'"
+                        + " AND INDEX_NAME = 'uq_department_assignment_child'",
+                Integer.class);
+        if (legacyUnique != null && legacyUnique > 0) {
+            jdbc.execute("ALTER TABLE department_assignments DROP INDEX uq_department_assignment_child");
+            log.info("migrated department_assignments: dropped legacy unique child index");
+        }
+        Integer activeUnique = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'department_assignments'"
+                        + " AND INDEX_NAME = 'uq_department_assignment_active_child'",
+                Integer.class);
+        if (activeUnique == null || activeUnique == 0) {
+            jdbc.execute("ALTER TABLE department_assignments ADD UNIQUE INDEX uq_department_assignment_active_child (active_child_item_id)");
+            log.info("migrated department_assignments: added active-child unique index");
+        }
+        ensureDepartmentAssignmentForeignKey("fk_department_assignments_previous_owner", "previous_owner_id");
+        ensureDepartmentAssignmentForeignKey("fk_department_assignments_revoker", "revoked_by");
+    }
+
+    private void ensureDepartmentAssignmentForeignKey(String name, String column) {
+        Integer exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS"
+                        + " WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'department_assignments' AND CONSTRAINT_NAME = ?",
+                Integer.class, name);
+        if (exists == null || exists == 0) {
+            jdbc.execute("ALTER TABLE department_assignments ADD CONSTRAINT " + name
+                    + " FOREIGN KEY (" + column + ") REFERENCES users(id)");
+            log.info("migrated department_assignments: added foreign key {}", name);
         }
     }
 
