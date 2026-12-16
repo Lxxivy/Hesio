@@ -1,4 +1,4 @@
-// 前端 20 个 hash 路由中的 18 个页面（含设置页数据面板 ?section=data、项目成员 /members）的 headless Chrome 渲染检查（CDP，无第三方依赖）；新增的项目资料库、资料详情两路由由专属真实浏览器脚本覆盖完整交互。
+// 前端 21 个 hash 路由中的 19 个页面（含设置页数据面板 ?section=data、项目成员 /members、部门承接 /departments）的 headless Chrome 渲染检查（CDP，无第三方依赖）；项目资料库、资料详情两路由由专属真实浏览器脚本覆盖完整交互。
 // 断言：路由路径正确、页面有且可读到主标题（h1）、无未捕获异常 / console.error / 非预期失败请求 / 非预期 4xx-5xx。
 
 import path from 'node:path';
@@ -183,6 +183,19 @@ function routeList(targets) {
       expectPath: '/members',
       label: '项目成员',
       apiExpect: [/^\/api\/projects$/, new RegExp(`^/api/projects/${pid}$`)],
+    },
+    {
+      id: 'UI-ROUTE-19',
+      path: `/departments?project=${pid}`,
+      expectPath: '/departments',
+      label: '部门承接与子事项指派',
+      apiExpect: [
+        /^\/api\/projects$/,
+        new RegExp(`^/api/projects/${pid}$`),
+        new RegExp(`^/api/projects/${pid}/agents$`),
+        new RegExp(`^/api/projects/${pid}/departments$`),
+        new RegExp(`^/api/projects/${pid}/department-undertakings$`),
+      ],
     },
   ];
 }

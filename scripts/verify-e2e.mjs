@@ -46,6 +46,7 @@ import { runArchiveCloseoutChecks } from './e2e/archive-closeout-checks.mjs';
 import { runHierarchyChecks } from './e2e/hierarchy-checks.mjs';
 import { runLifecycleChecks } from './e2e/lifecycle-checks.mjs';
 import { runPlanVersionChecks } from './e2e/plan-version-checks.mjs';
+import { runDepartmentsChecks } from './e2e/departments-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 
@@ -407,6 +408,8 @@ async function main() {
     await runPlanVersionChecks();
     // --- FR-03 事项层级与分解（父子读模型 / 环与权限校验 / 子树移动 / 导出备份恢复重映射） ---
     await runHierarchyChecks();
+    // --- FR-13 部门承接与指派（部门配置 / owner 承接 / 子项改派 / 历史快照 / 拒绝审计 / 归档只读） ---
+    await runDepartmentsChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---

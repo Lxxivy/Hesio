@@ -119,6 +119,18 @@ export const endpoints = {
     return: (delegationId) => `/agent-delegations/${seg(delegationId)}/return`,
   },
 
+  // FR-13 / UC-09 智能体部门承接与委派：部门配置、承接登记、部门内子事项指派
+  departments: {
+    list: (projectId) => `/projects/${seg(projectId)}/departments`,
+    create: (projectId) => `/projects/${seg(projectId)}/departments`,
+    detail: (projectId, departmentId) => `/projects/${seg(projectId)}/departments/${seg(departmentId)}`,
+    update: (projectId, departmentId) => `/projects/${seg(projectId)}/departments/${seg(departmentId)}`,
+    remove: (projectId, departmentId) => `/projects/${seg(projectId)}/departments/${seg(departmentId)}`,
+    undertakings: (projectId) => `/projects/${seg(projectId)}/department-undertakings`,
+    undertake: (itemId) => `/items/${seg(itemId)}/department-undertaking`,
+    assign: (undertakingId) => `/department-undertakings/${seg(undertakingId)}/assignments`,
+  },
+
   // FR-06 自由画布：布局节点（工作事项 / 资料卡）与批量坐标保存
   canvas: {
     board: (projectId) => `/projects/${seg(projectId)}/canvas`,

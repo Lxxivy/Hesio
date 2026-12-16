@@ -92,6 +92,12 @@ const routes = [
     meta: { title: 'AI 协作成员', nav: 'agents', crumb: 'AI 协作成员' },
   },
   {
+    path: '/departments',
+    name: 'departments',
+    component: () => import('@/views/DepartmentsView.vue'),
+    meta: { title: '部门承接与指派', nav: 'departments', crumb: '部门承接与指派' },
+  },
+  {
     path: '/members',
     name: 'members',
     component: () => import('@/views/MembersView.vue'),

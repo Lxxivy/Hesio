@@ -68,7 +68,7 @@ pnpm run build
 # 对运行中的服务端做 3 请求冒烟（health → login → projects）
 node scripts/smoke.mjs --url http://127.0.0.1:3001/api
 
-# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-01 成员管理 → FR-03 事项层级（HI-01～HI-03）→ FR-10 贡献证据 → FR-11 通知/订阅/已读/阻塞事件与旧深链 → FR-05 项目资料库与引用 → FR-07 影响视野与等待传导 → FR-08 取消与重开（LC-01～LC-06）→ FR-09 计划版本与基线重核（PV-01～PV-05）→ FR-12 数据导出/备份/恢复 → FR-12 归档只读屏障（AR-01～AR-04）与归档前结项处置（AC-01～AC-04）→ 26 项 headless Chrome 页面/渲染检查（覆盖 22 条路由定义，含 /ai、/agents、/members、/contribution、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板/项目成员页/贡献确认页交互；资料库/资料详情、影响视野、取消重开、通知与订阅、归档只读与结项处置、计划版本与变更重核、事项层级另有专属真实浏览器脚本（如 `scripts/e2e/ui-lifecycle-checks.mjs`、`scripts/e2e/ui-closeout-checks.mjs`、`scripts/e2e/ui-archive-checks.mjs`、`scripts/e2e/ui-plan-version-checks.mjs`、`.runtime/ui-hierarchy-check.mjs`）
+# 端到端验证：重建 hesio_test 库 → 启动真实 jar（随机端口）→ 静态托管/反代 → API 契约 → FR-13 数据约束 → 四条主流程 → AI 任务提取 → FR-01 成员管理 → FR-03 事项层级（HI-01～HI-03）→ FR-13 部门承接与子项指派（DP-01～DP-05）→ FR-10 贡献证据 → FR-11 通知/订阅/已读/阻塞事件与旧深链 → FR-05 项目资料库与引用 → FR-07 影响视野与等待传导 → FR-08 取消与重开（LC-01～LC-06）→ FR-09 计划版本与基线重核（PV-01～PV-05）→ FR-12 数据导出/备份/恢复 → FR-12 归档只读屏障（AR-01～AR-04）与归档前结项处置（AC-01～AC-04）→ 27 项 headless Chrome 页面/渲染检查（覆盖 23 条路由定义，含 /ai、/agents、/members、/departments、/contribution、/project/:id/list、/project/:id/canvas、/settings?section=data）+ 设置页/顶栏/列表视图/自由画布/数据面板/项目成员页/贡献确认页交互；资料库/资料详情、影响视野、取消重开、通知与订阅、归档只读与结项处置、计划版本与变更重核、事项层级、部门承接另有专属真实浏览器脚本（如 `scripts/e2e/ui-lifecycle-checks.mjs`、`scripts/e2e/ui-closeout-checks.mjs`、`scripts/e2e/ui-archive-checks.mjs`、`scripts/e2e/ui-plan-version-checks.mjs`、`scripts/e2e/ui-departments-check.mjs`、`.runtime/ui-hierarchy-check.mjs`）
 pnpm run e2e
 ```
 
@@ -77,7 +77,7 @@ pnpm run e2e
 ## 技术结构
 
 ```text
-web/                               Vue 3 + Vite 前端（20 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/members 项目成员、/project/:projectId/list 事项列表、/project/:projectId/resources 项目资料库、/resources/:resourceId 资料详情、/project/:projectId/canvas 自由画布与 /settings 设置页；统一 API 客户端，5 套外观主题）
+web/                               Vue 3 + Vite 前端（21 个路由页面，含 /ai AI 任务提取、/agents AI 协作成员、/departments 部门承接与子事项指派、/members 项目成员、/project/:projectId/list 事项列表、/project/:projectId/resources 项目资料库、/resources/:resourceId 资料详情、/project/:projectId/canvas 自由画布与 /settings 设置页；统一 API 客户端，5 套外观主题）
 server/
   build.gradle / gradlew*          Gradle Wrapper（Spring Boot 3.5.5、Java 21）
   src/main/java/com/hesio/
@@ -211,7 +211,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **引用与双向关联**：在资料详情「引用与关联」中可把资料引用到本项目事项（一个事项可被多份资料引用，并记录使用上下文）或关联到本项目另一份资料（资料之间是一条无向边，任意一端详情都展示对端及上下文）。同一目标重复关联返回 `409 link_exists`；不能关联自身、跨项目对象或不存在的对象；解除引用只删除这条关联，保留资料与事项本体。事项详情也提供该事项的引用资料列表。关联/解除当前记在资料的 `update` 审计差异中。
 - **归档与兼容**：项目归档后资料、引用和详情继续可读，界面显示「归档只读」，所有写入返回 `409 project_archived`；解除归档后恢复可写。FR-12 项目导出/完整备份已包含资料与引用，恢复为新项目时重建关联并重映射创建者、负责人，不产生跨项目悬空引用；全局搜索纳入有权限查看的资料；`GET /api/notifications` 等既有行为不受影响。
 - **接口**（`docs/design/api-contract.md` 第 17 节）：`GET/POST /api/projects/:projectId/resources`、`GET/PATCH/DELETE /api/resources/:resourceId`、`POST /api/resources/:resourceId/links`、`DELETE /api/resource-links/:linkId`、`GET /api/items/:itemId/resources`。数据来自既有的 `resources` 与 `resource_links` 表，无需新增迁移。
-- **自动化验证**：`scripts/e2e/resources-checks.mjs` 的 `RS-01`～`RS-05` 覆盖资料 CRUD/校验与审计、只读与非成员隔离及归档、事项/资料双向关联与级联、全局搜索和 FR-12 备份恢复；全量 `verify-e2e` 共 133 项全部通过。真实 Chrome 专项脚本（`.runtime/ui-res-check.mjs`，89 项断言）覆盖空库→新建→筛选/搜索→编辑→双向引用/解除→删除→归档/解档→只读观察者与浏览器控制台零异常；证据见 `docs/design/verification.md`。
+- **自动化验证**：`scripts/e2e/resources-checks.mjs` 的 `RS-01`～`RS-05` 覆盖资料 CRUD/校验与审计、只读与非成员隔离及归档、事项/资料双向关联与级联、全局搜索和 FR-12 备份恢复；全量 `verify-e2e` 共 140 项全部通过。真实 Chrome 专项脚本（`.runtime/ui-res-check.mjs`，89 项断言）覆盖空库→新建→筛选/搜索→编辑→双向引用/解除→删除→归档/解档→只读观察者与浏览器控制台零异常；证据见 `docs/design/verification.md`。
 
 ### 影响视野与等待传导（FR-07 事项位置与影响分析）
 
@@ -222,7 +222,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **传递与热点的严谨语义**：「等待前置」仅指直接前置中未完成项；「等待下游」仅指未完成直接下游且受当前事项未完成影响。下游热点只在 `downstream` 闭包内识别：已登记阻塞、至少两个受焦点影响的直接前置汇合、或直接下游数不少于 2 的多路分支；每个热点给出 `kinds/evidence` 及受影响前置数、直接下游数、可达下游数，不把无关上游纳入影响范围。
 - **排期传导只作证据提示**：仅比较已登记日期与依赖方向，状态为 `conflict`（下游计划早于未完成焦点，给出提前天数列表）、`undetermined`（焦点无日期或存在未排期未完成下游）、`ordered`（下游均有日期且不早于焦点）、`clear`（下游均已无未完成项）或 `done`；同日不算冲突；逾期未完成会在摘要中提示，但 `ordered` 也明确注明未估算工期与资源产能，不承诺交付可行。
 - **界面**：关系图工具栏可按焦点事项筛选、一键「聚焦我的任务」（在本人负责的非里程碑事项中依次按已登记阻塞、未完成优先，再按编号选取；当前焦点属于本人时高亮），保留两层/一层与上下游图。侧栏依次展示影响分析（阶段、前置、直接/可达下游、最长下游跳数、里程碑风险、关键路径）、当前阻塞（原因与等待对象）、阻塞与等待传导（可点击进入事项）、排期传导（冲突/未排期列表与摘要）、瓶颈与风险热点；支持加载占位、失败提示与重试。事项详情阻塞表单增加可选等待对象并回显。
-- **接口与自动化**：契约见 `docs/design/api-contract.md` 第 18 节。`scripts/e2e/impact-checks.mjs` 的 `IM-01`～`IM-05` 覆盖权限、闭包/最长路径/等待传导、三类热点、全部排期状态边界、`waitingOn` 持久化/审计/校验；全量 `verify-e2e` 共 133 项全部通过。真实无头 Chrome 专项（`.runtime/ui-impact-check.mjs`，23 项断言与 3 张截图）覆盖焦点下拉与 URL 保持、聚焦我的任务、只读/窄屏布局、阻塞与等待对象回显、传导与排期/热点面板、热点深链进入详情以及浏览器零控制台异常。
+- **接口与自动化**：契约见 `docs/design/api-contract.md` 第 18 节。`scripts/e2e/impact-checks.mjs` 的 `IM-01`～`IM-05` 覆盖权限、闭包/最长路径/等待传导、三类热点、全部排期状态边界、`waitingOn` 持久化/审计/校验；全量 `verify-e2e` 共 140 项全部通过。真实无头 Chrome 专项（`.runtime/ui-impact-check.mjs`，23 项断言与 3 张截图）覆盖焦点下拉与 URL 保持、聚焦我的任务、只读/窄屏布局、阻塞与等待对象回显、传导与排期/热点面板、热点深链进入详情以及浏览器零控制台异常。
 
 ### 事项取消、重开与只读生命周期（FR-08）
 
@@ -233,7 +233,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **权限、参数与归档边界**：请求体缺省、`reason` 为 null/数字/空白或超 500 字、`downstreamAction` 非法枚举均返回 `400 validation_error`，`details[].path` 指向 `reason` 或 `downstreamAction`，且不改变事项状态或写审计。归档项目上取消/重开统一返回 `409 project_archived`，不写状态或审计；解除归档后按原权限恢复。
 - **审计、通知与下游读取**：取消/重开分别追加 `action=cancel` / `reopen`、`targetType=item` 的审计，含前后快照（`status/blocked/waitingOn` 等）与 `extra.reason`、处置/重算结果和受影响下游；失败不产生审计。成功取消/重开以 `change` 语义通知事项负责人、验收人及受影响直接下游的负责人（去重并排除操作者本人），标题为「事项已取消：<编号>」/「事项已重开：<编号>」，详情说明原因与影响、链接 `/items/<id>`；不向被退订或非成员分发。已取消事项仍可通过事项列表 `status=cancelled` 筛选和搜索找到；FR-12 JSON 导出保留 `cancel_reason/cancelled_at/cancelled_by/reopened_at` 与审计历史，CSV 输出 `cancelled` 且「是否阻塞」为否；重开并再次完成后搜索返回最新状态。
 - **界面**：事项详情在具备项目写权限且非归档时，按状态显示「取消事项」（待开始/进行中）或「重开事项」（已完成），`cancelled` 隐藏一律写操作并展示「已取消 · 只读」、验收只读、取消原因/操作者/时间横幅，阻塞登记、验收勾选、交付物、变更、委派等入口随之关闭；只读成员、非成员和归档视图不显示取消/重开按钮。取消确认弹层（`role=dialog`）必填原因、单选用 `detach`（默认）或 `retain`，空原因内联拦截、失败保留输入；重开弹层必填原因，空值同样拦截。重开/保留依赖后的未满足前置在详情显示警示，不自动进入处理中；看板设置只读「已取消」列，列表/时间轴/关系图/画布/工作台同步展示取消状态且不提供越级操作。归档、导出、成员邀请等既有规则继续生效。
-- **契约与自动化**：接口、字段、错误和迁移见 `docs/design/api-contract.md` 第 21 节，界面细节见 `docs/design/Hesio-UI原型设计说明.md` 第 9.12 节。`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06` 覆盖 doing/todo 取消与阻塞清理、detach/retain、下游新依赖拒绝与旧边移除、权限/参数/非法流转、归档保护、取消/重开审计与通知、reopen 依赖重算与重复执行、`blocked` 订阅的抑制/恢复、搜索/导出/CSV；已接入 `verify-e2e`，全量 133 项全部通过。真实无头 Chrome 专项 `scripts/e2e/ui-lifecycle-checks.mjs` 在隔离临时账号/项目上以真实表单登录和 DOM 交互验证 28 项断言（取消/重开弹层空值拦截、默认 detach、retain、只读验收不可点、warning 横幅、viewer 无写按钮、运行时零异常）并输出 7 张截图到 `.runtime/shots/lifecycle-*.png`；脚本不并入 `verify-e2e` 自动计数。
+- **契约与自动化**：接口、字段、错误和迁移见 `docs/design/api-contract.md` 第 21 节，界面细节见 `docs/design/Hesio-UI原型设计说明.md` 第 9.12 节。`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06` 覆盖 doing/todo 取消与阻塞清理、detach/retain、下游新依赖拒绝与旧边移除、权限/参数/非法流转、归档保护、取消/重开审计与通知、reopen 依赖重算与重复执行、`blocked` 订阅的抑制/恢复、搜索/导出/CSV；已接入 `verify-e2e`，全量 140 项全部通过。真实无头 Chrome 专项 `scripts/e2e/ui-lifecycle-checks.mjs` 在隔离临时账号/项目上以真实表单登录和 DOM 交互验证 28 项断言（取消/重开弹层空值拦截、默认 detach、retain、只读验收不可点、warning 横幅、viewer 无写按钮、运行时零异常）并输出 7 张截图到 `.runtime/shots/lifecycle-*.png`；脚本不并入 `verify-e2e` 自动计数。
 
 ### 计划变更申请、审批、基线重核与计划版本（FR-09）
 
@@ -257,7 +257,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **服务端冻结范围**：`ProjectAccessService` 增加归档检查，`ProjectsService`、`ItemsService`、`AgentsController`、`AiController`、`AiExtractionService`、`ChangesController`、`ContributionsController`、`DiscussionsController` 等写路径统一执行。归档期间事项增删改/验收/成果/依赖/阻塞、资料与资料引用、画布节点、讨论与转化、计划变更申请与审批、贡献提交/更正/生成/确认/异议处理、成员邀请/角色/移除/转让、AI 成员与委派、AI 设置/额度/提取及后台自动提取调度均被冻结（自动调度直接跳过归档项目，不调用模型、不消耗额度、不生成提案或通知）。
 - **不冻结的账户级操作**：个人通知已读/退回未读/全部已读、通知订阅开关与账户级钱包查询仍可用；它们不属于项目内容修改。所有读取、搜索、审计查询、导出及完整备份仍按原有角色与权限工作。归档保护不接受客户端伪造的角色或 `archived` 状态绕过。
 - **界面**：审计与归档页为负责人提供归档结项弹层：进入时预检并显示「N 项需在归档前处置」、已处置进度与逐项说明，按事项/交付物着色标注原状态，选择后续跟进才显示跟进人选择，填写必填说明后计入已处置；全部有效处置前「确认归档」保持禁用，预检失败可重试。已归档项目卡片提供「结项处置记录」查看器，展示归档人/时间、阻断项/后续跟进/不再推进数量、整体说明及逐项原状态、跟进人和说明；「解除归档」仍走二次确认。项目各工作视图统一展示归档只读提示条，并按全局状态隐藏或禁用新建、编辑、验收、阻塞、交付、依赖、委派、成员管理、资料写入口等；解除归档并刷新后恢复可写控件，服务端仍是最终校验方。
-- **契约与验证**：接口、校验路径与数据模型见 `docs/design/api-contract.md` 第 19、20 节。`scripts/e2e/archive-checks.mjs`（`AR-01`～`AR-04`）覆盖归档/解档权限与审计、全业务域冻结与数据不变、账户级操作可用、被拒写请求无通知/审计副作用及解档恢复；新增 `scripts/e2e/archive-closeout-checks.mjs`（`AC-01`～`AC-04`）覆盖预检范围与角色、全部非法清单零落库零审计、含 AI 跟进人的混合合法处置与记录快照、解档保留与再次归档追加。全量 `verify-e2e` 共 133 项全部通过（含 4 项 AC）。真实无头 Chrome 独立回归：`scripts/e2e/ui-closeout-checks.mjs` 49 项断言覆盖逐项处置、禁用与进度、归档确认、toast、只读与记录弹窗；`scripts/e2e/ui-archive-checks.mjs` 更新后 62 项断言覆盖含交付物阻断项的归档处置、只读横幅/写入口隐藏、成员无归档权限、解档恢复，均零控制台异常。
+- **契约与验证**：接口、校验路径与数据模型见 `docs/design/api-contract.md` 第 19、20 节。`scripts/e2e/archive-checks.mjs`（`AR-01`～`AR-04`）覆盖归档/解档权限与审计、全业务域冻结与数据不变、账户级操作可用、被拒写请求无通知/审计副作用及解档恢复；新增 `scripts/e2e/archive-closeout-checks.mjs`（`AC-01`～`AC-04`）覆盖预检范围与角色、全部非法清单零落库零审计、含 AI 跟进人的混合合法处置与记录快照、解档保留与再次归档追加。全量 `verify-e2e` 共 140 项全部通过（含 4 项 AC）。真实无头 Chrome 独立回归：`scripts/e2e/ui-closeout-checks.mjs` 49 项断言覆盖逐项处置、禁用与进度、归档确认、toast、只读与记录弹窗；`scripts/e2e/ui-archive-checks.mjs` 更新后 62 项断言覆盖含交付物阻断项的归档处置、只读横幅/写入口隐藏、成员无归档权限、解档恢复，均零控制台异常。
 - **范围说明**：结项处置是归档时点的说明与交接留痕，不是任务验收或自动转派；不自动创建后续事项、不催办、不提供处置审批或归档记录导出接口。没有阻断项时仍可直接归档；归档后若需继续协作，由负责人先解除归档。完整设计细节与界面说明分别见 API 契约第 20 节和 UI 设计说明第 9.11 节。
 
 ### 事项层级与分解（FR-03 事项分解与归属关系）
@@ -268,7 +268,20 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **创建、移动与约束**：`POST /api/items` 可选 `parentId`，`PATCH /api/items/:itemId` 可传 `parentId` 改挂或传 `null` 解除上级（省略该字段保持原值，空串非法）。上级必须存在、属于同一项目、非空且不超过 64 字符，空串/不存在/跨项目返回 `400 validation_error`（`details.path=parentId`）；把事项自己、直接或跨层后代设为上级返回 `409 hierarchy_cycle`。所有合法写角色（owner/member）可为已有事项/新建/移动子树，只读 viewer 与非成员 `403`；移动只改当前事项的直接上级，子树中的下级继续跟随。被拒绝的环或跨项目挂接无落库、无审计副作用。归档项目沿用统一的 `409 project_archived` 写屏障。
 - **删除、审计与数据可携带**：数据库 `fk_items_parent` 为 `ON DELETE SET NULL`，删除上级时直接下级自动回到顶层而不被级联删除；新库 `schema.sql` 自带列/外键/索引，旧库由 `DatabaseInitializer` 幂等补列并补外键。事项 `create` 审计的 after 快照记录 `parentId`；换上级或解除上级通过既有 `update` 审计在前后快照中留下 `parentId` 变化（不额外伪造新动作类型）。CSV 导出末尾追加「上级事项」列并填上级编号（顶层为空）；JSON 导出与完整备份的原生 `items` 行保留 `parent_id`；恢复时按新事项主键重映射父级引用，未知/自引用边丢弃，检测到环则拒绝整份备份，不把旧项目 ID 带入新项目。
 - **界面与验证**：事项详情右栏「事项层级」面板显示当前上级（编号/标题）或「顶层事项」、直接子事项列表与 `已完成子事项数/子事项总数`，写权限且未归档时提供「新建子事项」；从详情进入新建子事项会打开看板新建弹层并预选当前事项为上级。事项详情「编辑事项」增加上级选择器（候选为同项目事项并排除自身及全部后代，当前无效上级保留为空以防误清空），保存走真实 PATCH。看板新建事项弹层也提供可选上级下拉与「将创建为所选事项的子事项」提示，完成后回事项详情/看板即可看到关系。只读/归档态隐藏或禁用写入口；服务端仍是最终校验方。
-- **契约与自动化**：完整字段、错误与迁移见 `docs/design/api-contract.md` 第 23 节；界面细节见 `docs/design/Hesio-UI原型设计说明.md` 第 9.15 节。`scripts/e2e/hierarchy-checks.mjs` 的 `HI-01`～`HI-03` 已接入 `verify-e2e`，覆盖父子/祖孙读模型不扁平化、成员/只读/非成员权限、自环/后代环/跨项目/不存在/空串/超长校验与无副作用、成员创建子事项、子树移动与解除上级审计、父字段实时同步、CSV 上级列、JSON/完整备份 `parent_id`、恢复主键重映射与环防御、旧库迁移约束。全量 `verify-e2e --local` 133 项全部通过；真实无头 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 0 失败，覆盖显隐与计数、跳转与新建预选、父级候选排除后代、跨层更新实时可见、编辑改挂/解除上级、只读隐藏与零控制台异常，并输出 3 张截图到 `.runtime/shots/hierarchy-*.png`；该 UI 专项不并入 `verify-e2e` 自动计数。
+- **契约与自动化**：完整字段、错误与迁移见 `docs/design/api-contract.md` 第 23 节；界面细节见 `docs/design/Hesio-UI原型设计说明.md` 第 9.15 节。`scripts/e2e/hierarchy-checks.mjs` 的 `HI-01`～`HI-03` 已接入 `verify-e2e`，覆盖父子/祖孙读模型不扁平化、成员/只读/非成员权限、自环/后代环/跨项目/不存在/空串/超长校验与无副作用、成员创建子事项、子树移动与解除上级审计、父字段实时同步、CSV 上级列、JSON/完整备份 `parent_id`、恢复主键重映射与环防御、旧库迁移约束。全量 `verify-e2e --local` 140 项全部通过；真实无头 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 0 失败，覆盖显隐与计数、跳转与新建预选、父级候选排除后代、跨层更新实时可见、编辑改挂/解除上级、只读隐藏与零控制台异常，并输出 3 张截图到 `.runtime/shots/hierarchy-*.png`；该 UI 专项不并入 `verify-e2e` 自动计数。
+
+### 部门承接与子事项指派（FR-13 / UC-09）
+
+在 AI 协作成员之上，项目负责人可以把多个 AI 成员组织成「部门」，把一个父事项交给部门承接，再由部门经理把该父事项的直接子事项指派给部门内的执行成员。部门、承接与指派记录都是真实持久化数据，人员任职变化不会抹掉历史责任链。
+
+- **部门与岗位**：`GET /api/projects/:projectId/departments`、`POST`、`PATCH …/:departmentId`、`DELETE …/:departmentId`。仅项目负责人可增改删，所有可读角色（含只读成员）可查看，非成员 `403`。每个部门有一个部门经理和最多 50 位执行成员，两者都必须是本项目 `accessScope=project` 的 AI 成员（人类账号或只读 AI 返回 `400/403`）；同一项目内部门名唯一（`80` 字以内），说明最长 500 字。经理与执行成员不重叠：把经理改派给原执行成员时自动从执行成员移除。已经产生承接记录的部门不可删除（`409 department_in_use`）；更新部门会即时影响之后的承接/指派授权，但不会改写历史记录中保存的经理、执行成员与姓名快照。
+- **承接父事项**：`POST /api/items/:itemId/department-undertaking` 仅项目负责人可登记，`GET /api/projects/:projectId/department-undertakings` 为可读角色共享的列表。只能承接待开始/进行中/待验收等开放事项（已完成或已取消 `409 item_not_open`），每个事项至多由一个部门承接（`409 undertaking_exists`）。成功后父事项负责人改为该部门经理（事项层级、状态与验收流程不变），给经理写入 `assign` 通知（标题「部门收到承接事项：编号 标题」、直达父事项详情）并写 `create` 审计；承接记录冻结当时的部门经理与部门名称。承接说明可选，最长 500 字。
+- **部门内指派**：`POST /api/department-undertakings/:undertakingId/assignments`，请求体 `{ childItemId, assigneeId, note? }`。承接记录中的部门经理本人，或当前项目 `owner`/`member` 可在系统内代办；只读成员和项目外用户 `403`。子事项必须仍在同一项目、是该承接父事项的**直接子事项**（否则 `403 child_outside_undertaking`）、状态开放（否则 `409 child_not_open`），且此前没有被部门指派过（`409 child_already_assigned`，不提供改派）；执行成员必须是本项目 AI 成员、`accessScope=project` 且当前仍在该部门的执行名单中（`403 assignee_not_in_department` / `agent_scope_denied`）。成功后子事项负责人改为该执行成员并通知该 AI 成员（`assign`，直达子事项详情），写 `create` 审计；已经完成的子事项和指派记录不被后续任职调整改写。
+- **越权拒绝留痕**：无指派权限者、企图给承接范围外的子事项指派、指派本部门外或无项目协作权限的执行成员会被拒绝；这些授权拒绝用独立事务写入 `audit_log`（`action=reject`，目标 `department_undertaking`，`target_label` 说明被拒动作，`detail` 以「授权拒绝：」开头给出原因），不会生成通知或改动业务数据。请求字段缺失/超长等普通 `400 validation_error` 不写拒绝审计。
+- **归档与数据库不变量**：四张新表 `project_departments`、`department_members`、`department_undertakings`（同一父事项唯一）、`department_assignments`（同一子事项唯一）由 `schema.sql` 幂等创建并带外键/唯一约束。已归档项目上部门增改删、承接登记与指派均被统一 `409 project_archived` 拦截，不写业务审计或通知；读取、历史快照与审计保持可查，解档后恢复。
+- **页面与 API 客户端**：`web/src/views/DepartmentsView.vue`（`/#/departments?project=…`，侧栏入口「部门承接」）提供项目切换、四格概览（项目部门 / 可承接 AI 成员 / 部门承接事项 / 子事项指派）、部门卡片（经理、执行成员、承接计数）、新增/编辑/删除部门弹层、登记承接弹层（仅列开放事项）与指派子事项弹层（仅列该父事项的直接子事项和本部门执行成员）。负责人可管理全部；普通成员可看并代办指派；只读成员有明确只读提示且无任何写按钮；归档横幅只读；无部门、无承接时展示引导空态与具体空态。API 封装在 `web/src/api/departments.js`，路由与侧栏导航同步注册。
+- **自动化与验收**：`scripts/e2e/departments-checks.mjs`（`DP-01`～`DP-05`，含夹具 `DP-A0`）覆盖部门 CRUD、人类/只读 AI 拒绝、重名、经理调岗不重叠、权限与归档、承接/指派成功副作用、全部关键非法输入、拒绝审计独立提交、接续任职调整后的历史快照与数据库约束，并接入 `verify-e2e`。真实无头 Chrome 回归 `scripts/e2e/ui-departments-check.mjs` 独立运行，137 条断言全部通过，覆盖 5 个零控制台异常的场景（owner 创建部门→登记承接→指派、经理变更/成员调整、member 代办、viewer 只读、归档只读），并输出 12 张 1440×1080/820×1000 截图到 `.runtime/shots/departments-<STAMP>-*.png`。证据、字段与错误码见 `docs/design/api-contract.md` 第 24 节，界面和脚本说明见 `docs/design/Hesio-UI原型设计说明.md` 第 9.16 节。
+- **当前范围限制**：项目 JSON/CSV 导出、完整备份与恢复尚未纳入 `project_departments`、`department_members`、`department_undertakings`、`department_assignments` 四张表；恢复为新项目不会携带部门配置、承接或指派历史，详见 `docs/design/api-contract.md` §24.5。
 
 ## 文档
 
@@ -281,7 +294,7 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 
 ## 范围与非目标
 
-- 已实现需求 v0.7 的主要业务闭环；FR-07 在关系图页提供只读上下游影响视野、阻塞等待对象、传导/瓶颈热点与日期顺序提示，明确不作工期、产能或交付可行性承诺。FR-01 成员与角色提供项目成员页（负责人检索邀请、角色调整、转让负责人、移除，成员只读可见，AI 成员由 AI 协作页单独管理）。FR-10 贡献确认提供手工提交、基于客观事实的确定性草稿生成、版本化补充/更正、异议与处理、CSV 复盘导出与通知审计闭环（不调用 AI 为成员自动撰写贡献文案）。FR-11 提供按关键词与项目权限检索、六类业务事件通知（指派/验收与审核/@ 提及/计划变更/系统协作/阻塞提醒）、通知已读与退回未读、按项目×类型订阅及旧变更/讨论深链规范化，读取与分发由服务端按成员身份与归属校验；通知为进入页面/手动刷新加载，不含实时推送。FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕（AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。FR-09 计划变更支持多事项字段/依赖申请、申请基线记录、批准前陈旧拦截、申请人或 owner 重新核对、退回/驳回与批准后不可变计划版本快照（不提供自动回滚、历史版本恢复或对旧项目补造版本）。FR-12 支持项目 JSON/CSV 导出、带 SHA-256 校验和的完整备份与同库恢复为新项目，归档后全业务写入冻结、保留历史只读查阅，归档前必须为未完成事项与待处理交付物逐项留下结项处置说明与跟进人决定，解除归档保留历史记录、再次归档追加新记录；恢复按用户名映射人类成员，不恢复通知、AI 提取建议、AI 设置/密钥与钱包流水（跨实例迁移还需按部署手册另行迁移库或文件介质）。结项处置仅作归档前说明与交接留痕，不自动改写状态、派工或催办，详见上文范围说明。
+- 已实现需求 v0.7 的主要业务闭环；FR-07 在关系图页提供只读上下游影响视野、阻塞等待对象、传导/瓶颈热点与日期顺序提示，明确不作工期、产能或交付可行性承诺。FR-01 成员与角色提供项目成员页（负责人检索邀请、角色调整、转让负责人、移除，成员只读可见，AI 成员由 AI 协作页单独管理）。FR-10 贡献确认提供手工提交、基于客观事实的确定性草稿生成、版本化补充/更正、异议与处理、CSV 复盘导出与通知审计闭环（不调用 AI 为成员自动撰写贡献文案）。FR-11 提供按关键词与项目权限检索、六类业务事件通知（指派/验收与审核/@ 提及/计划变更/系统协作/阻塞提醒）、通知已读与退回未读、按项目×类型订阅及旧变更/讨论深链规范化，读取与分发由服务端按成员身份与归属校验；通知为进入页面/手动刷新加载，不含实时推送。FR-13 的 AI 协作成员支持项目负责人配置 AI 成员、事项委派、接受/完成/退回与通知/审计留痕；部门承接支持负责人配置项目内 AI 成员部门、登记父事项承接、经理或将项目写角色代办将直接子事项指派给本部门执行成员，并含授权拒绝审计与归档只读（分管经理是承接记录中的快照，只支持同一子事项一次指派；不提供部门撤销承接、解除指派或按技能自动路由；AI 成员本身的智能体运行时不在本系统范围内，由外部自动化通过同一套 HTTP 接口或人工代为操作）。AI 任务提取为付费能力：支持 OpenAI 兼容的自定义 API 与官方 DeepSeek 服务；额度/订阅/支付为演示模拟，不接真实计费与支付渠道，调度为单实例进程内定时任务。FR-09 计划变更支持多事项字段/依赖申请、申请基线记录、批准前陈旧拦截、申请人或 owner 重新核对、退回/驳回与批准后不可变计划版本快照（不提供自动回滚、历史版本恢复或对旧项目补造版本）。FR-12 支持项目 JSON/CSV 导出、带 SHA-256 校验和的完整备份与同库恢复为新项目，归档后全业务写入冻结、保留历史只读查阅，归档前必须为未完成事项与待处理交付物逐项留下结项处置说明与跟进人决定，解除归档保留历史记录、再次归档追加新记录；恢复按用户名映射人类成员，不恢复通知、AI 提取建议、AI 设置/密钥与钱包流水（跨实例迁移还需按部署手册另行迁移库或文件介质）。结项处置仅作归档前说明与交接留痕，不自动改写状态、派工或催办，详见上文范围说明。
 - 不引入状态管理库、UI 组件库、WebSocket/实时推送、SSO、多租户。
 - 单实例 Spring Boot + 单机 MySQL 8 部署，不面向多实例/高并发横向扩展。
 

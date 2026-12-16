@@ -1374,3 +1374,64 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - `web/src/views/ItemDetailView.vue`：右栏新增 `.hier-panel` 展示上级（`.hier-parent`）或顶层空态、直接子事项（`.hier-child`）与已完成子事项计数；只有写权限且非归档时显示 `.hier-add`「新建子事项」，点击跳看板 `?new=1&parent=<id>`；「编辑事项」弹层增加 `#edit-item-parent`，候选取完整项目事项（分页取全，排除当前事项及其全部后代），允许「无上级（顶层事项）」，保存发送 `parentId:null` 或目标 ID；加载候选失败仍保留当前上级显示，不静默清空。修复详情 `ownerId/reviewerId` 从嵌套 `owner/reviewer` 对象回填，否则编辑会丢负责人。事项详情「在事项板查看」和「新建子事项」使用命名路由 `board` with projectId + query，不再跳到旧 `/board` 路径。
 - `web/src/views/BoardView.vue`：`?new=1` 打开新建弹层，`&parent=<id>` 预选上级并显示提示；新建弹层新增 `#np-parent`（「无上级（顶层事项）」+项目事项，取全量项目事项而非当前筛选结果）；提交创建带 `parentId`；从子事项详情跳看板不会跳错路由。
 - **自动化**：`scripts/e2e/hierarchy-checks.mjs` 以组「FR-03 事项层级」注册并接入 `verify-e2e.mjs`：`HI-01`（父子/祖孙 DTO、创建审计 parentId、只读/非成员读取、父引用实时更新）、`HI-02`（自环/后代环 409、跨项目/不存在/空串/超长 400、只读 403、成员建子事项、子树移动、null 解绑、省略字段保持、审计）、`HI-03`（CSV 上级列、JSON/备份 parent_id、恢复重映射与不引用旧 ID、DB 约束/迁移可重复）。全量 `verify-e2e --local` 133/133 PASS；真实 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 PASS（覆盖层级展示/计数、详情→看板新建预选、编辑改挂/解绑、候选排除后代、只读视图与零控制台异常），不并入自动计数。
+
+## 24. 部门承接与子事项指派（FR-13 / UC-09，`DepartmentsService`）
+
+部门是把项目内 AI 协作成员组织为「经理岗位 + 执行成员」的组织单元；承接登记将父事项的责任临时交给部门经理，部门内指派再把该父事项的直接子事项交给执行成员。它是叠加在既有事项、权限与通知之上的责任分配，不新建任务层级、不改事项状态或验收流程。实现位于 `server/src/main/java/com/hesio/api/agents/DepartmentsService.java`、`DepartmentsController.java`、`DepartmentDenialAuditor.java`，前端为 `web/src/views/DepartmentsView.vue` 与 `web/src/api/departments.js`。
+
+### 24.1 数据模型与历史快照
+
+- `project_departments`：`id`、`project_id`、`name`（≤80）、`description`（≤500，非空默认空串）、`manager_agent_id`、`created_by`、`created_at`、`updated_at`；`UNIQUE(project_id, name)`（表排序规则 `utf8mb4_0900_ai_ci`，同项目同名冲突），项目删除时级联；同一项目内部门不能重名。
+- `department_members`：`(department_id, agent_id)` 联合主键 + `created_at`，部门删除级联；仅存执行成员，经理通过 `manager_agent_id` 单独表达，二者不重叠。
+- `department_undertakings`：`id`、`project_id`、`item_id`、`department_id`（删除受保护）、`manager_agent_id`、`requested_by`、`status`（当前仅 `active`）、`note`、`created_at`、`updated_at`；`UNIQUE(item_id)` 保证一个事项至多由一个部门牵头。记录保存承接时点的经理 ID 与部门 ID。
+- `department_assignments`：`id`、`undertaking_id`、`project_id`、`child_item_id`（`UNIQUE`）、`assignee_id`、`manager_agent_id`、`assigned_by`、`note`、`created_at`；这是追加式历史记录，保存当时经理/执行成员以及指派人的快照，后续修改部门经理或移除执行成员不重写既有记录。
+- 四表均在 `server/src/main/resources/db/schema.sql` 以 `CREATE TABLE IF NOT EXISTS` 定义并由 `DatabaseInitializer` 在启动时幂等执行，新库与旧库都可补建；外键保证父事项、子事项、项目、承接记录与用户的引用完整性。读取 DTO 的成员姓名/职务通过 `users` 实时连接取得，因此账号改名会显示最新姓名；承接时的责任归属仍以快照 ID 字段为准。
+
+### 24.2 部门配置端点
+
+| 方法与路径 | 权限 | 成功响应 | 说明 |
+| --- | --- | --- | --- |
+| `GET /api/projects/:projectId/departments` | 项目可读角色（owner/member/viewer） | `200 {items: DepartmentDTO[]}` | 按 `created_at,id` 升序；非成员或未登录按既有规则 `403/401` |
+| `POST /api/projects/:projectId/departments` | 仅 owner、且非归档 | `201 DepartmentDTO` | 请求体 `{name, description?, managerAgentId, memberIds?}` |
+| `PATCH /api/projects/:projectId/departments/:departmentId` | 仅 owner、且非归档 | `200 DepartmentDTO` | 局部更新；省略字段保持，`memberIds` 省略保持原执行成员，传 `[]` 清空 |
+| `DELETE /api/projects/:projectId/departments/:departmentId` | 仅 owner、且非归档 | `200 {ok:true, id}` | 有承接记录时 `409 department_in_use`，无承接时级联删除执行成员配置 |
+
+- `DepartmentDTO` 字段：`id, projectId, name, description, managerAgentId, manager{id,name,shortName,roleTitle}, members[{id,name,shortName,roleTitle}], memberIds[], memberCount, undertakingCount, createdAt, updatedAt`。`undertakingCount` 为该部门全部历史承接记录数。
+- 校验：`name` 必填、去除首尾空白后 1～80 字符；`description` 可选、≤500；`managerAgentId` 必填且≤64 字符。`memberIds` 必须为字符串数组（去空白后去重，最多 50 位），显式传入经理 ID 会被忽略（经理席位独立）。缺字段、类型错误、超长统一 `400 validation_error`，`details[].path` 指出 `name/description/managerAgentId/memberIds` 等路径。
+- 经理或执行成员不是本项目可协作 AI 成员时：人类账号、不存在的账号或不属于该项目时 `400 invalid_department_manager` / `invalid_department_member`；是项目 AI 成员但 `access_scope` 不是 `project`（如只读 AI）时 `403 agent_scope_denied`。项目内重名 `409 department_name_exists`，部门不存在 `404 department_not_found`。
+- 经理调岗与执行成员不重叠：PATCH 只改 `managerAgentId` 而不传 `memberIds` 时，新经理若原本是执行成员会被自动移出执行名单；同时传 `memberIds` 时也按经理优先并忽略名单中的经理。不提供经理“空缺”状态。
+- 审计：新增/更新/删除分别写 `audit_log.action=create/update/delete`、`target_type=department`、`target_id=部门 ID`，标题「新增部门：…」「更新部门：…」「删除部门：…」，`detail` 记录经理姓名与执行成员姓名（无成员记「无」）。失败的写请求不写部门审计。
+
+### 24.3 承接登记端点
+
+| 方法与路径 | 权限 | 成功响应 | 说明 |
+| --- | --- | --- | --- |
+| `POST /api/items/:itemId/department-undertaking` | 仅 owner、且非归档 | `201 UndertakingDTO` | 请求体 `{departmentId, note?}` |
+| `GET /api/projects/:projectId/department-undertakings` | 项目可读角色 | `200 {items: UndertakingDTO[]}` | 按承接创建时间倒序；含每条承接的 `assignments[]` |
+
+- 校验：`departmentId` 必填；`note` 跳过首尾空白后≤500（缺失/null 存为 `null`）。字段问题返回 `400 validation_error`；事项不存在 `404 item_not_found`；部门不属于项目或不存在 `404 department_not_found`；事项 `status` 为 `done` 或 `cancelled` 时 `409 item_not_open`。
+- 幂等/唯一：一个事项至多有一条承接；重复 `POST` 返回 `409 undertaking_exists`，不重复发通知或写审计；当前承接部门经理已不是本项目 `accessScope=project` 的 AI 成员时，`400 department_manager_unavailable`（账号不存在/非项目 AI）或 `403 agent_scope_denied`；不自动换经理。
+- 成功副作用在同一事务内：若父事项负责人尚不是部门经理，通过 `ItemsService.updateItem` 把 `ownerId` 改为经理（沿用事项更新的既有审计/时间戳逻辑）；写入 `department_undertakings`（冻结承接时点的 `manager_agent_id`、`department_id`、说明与操作人）；写 `create` 审计（`target_type=department_undertaking`、`target_label="部门承接：<编号> <标题> → <部门名>"`、`detail` 含部门、经理姓名与说明）；向经理调用通知 `notify(user=managerAgentId, kind=assign, title="部门收到承接事项：<编号> <标题>", detail="「<部门名>」经理岗位收到项目负责人的承接委托…", linkTo="/items/<itemId>", projectId=<pid>, dedupeWindowMs=0)`。
+- `UndertakingDTO`：`id, projectId, departmentId, departmentName, itemId, itemCode, itemTitle, itemStatus, itemParentId, managerAgentId, manager{id,name,shortName,roleTitle}, requestedBy{id,name,shortName,roleTitle}, status, note, createdAt, updatedAt, assignments[AssignmentDTO]`；`assignments` 按 `created_at,id` 升序。
+
+### 24.4 部门内子事项指派端点
+
+`POST /api/department-undertakings/:undertakingId/assignments`，请求 `{childItemId, assigneeId, note?}`；成功 `201 AssignmentDTO`。它只改子事项负责人并追加指派记录，不自动修改子事项状态、阶段或父事项，也不允许二次指派。
+
+1. **鉴权与归档顺序**：先读取承接记录（不存在 `404 undertaking_not_found`）。操作人必须是承接记录快照 `manager_agent_id` 对应账号本身，或当前项目 `owner`/`member`；否则写拒绝审计并 `403 forbidden`。随后检查项目可写，归档项目上一律 `409 project_archived`（不产生业务写入/通知/业务审计，拒绝审计规则见 24.5）。`viewer`、非成员不能指派。
+2. **子事项范围与状态**：`childItemId`、`assigneeId` 必填且≤64，`note` 可选≤500；缺失/类型/超长 → `400 validation_error` 且无业务副作用。子事项不存在或属于其他项目 → `404 item_not_found`；不是该承接父事项的**直接子事项**（包括无关根本事项、其他父项下的子事项）→ 先写拒绝审计再 `403 child_outside_undertaking`；子事项状态 `done`/`cancelled` → `409 child_not_open`。
+3. **执行成员资格**：目标必须仍在项目成员与 `project_agents` 交集中（AI 成员），否则拒绝审计并 `403 assignee_not_in_department`；存在但不是 `access_scope=project` → 拒绝审计并 `403 agent_scope_denied`；不是该承接部门当前 `department_members` 执行成员（包括已被移出/清空名单、其他部门成员、经理本人不占执行席位）→ 拒绝审计并 `403 assignee_not_in_department`。子事项已有指派记录（无论是否换人）→ `409 child_already_assigned`；不存在改派端点。
+4. **成功事务副作用**：若子事项负责人不是该执行成员，通过 `ItemsService.updateItem(actor, child, {ownerId: assigneeId}, ip)` 改派并沿用事项更新审计；写入 `department_assignments`（冻结承接的 `manager_agent_id`、实际 `assigned_by`、执行成员、说明）；写 `create` 审计（`target_type=department_assignment`、`target_label="部门指派：<子事项编号> <标题> → <执行成员名>"`、`detail` 含承接部门、经理、执行成员与说明）；向执行成员发 `notify(user=assigneeId, kind=assign, title="部门指派新任务：<编号> <标题>", detail="来自「<部门名>」经理的指派…", linkTo="/items/<childItemId>", projectId=<pid>, dedupeWindowMs=0)`。失败路径不发通知、不改负责人、不插入指派。
+5. **`AssignmentDTO`**：`id, undertakingId, projectId, childItemId, childCode, childTitle, childStatus, assigneeId, assignee{id,name,shortName,roleTitle}, managerAgentId, manager{id,name,shortName,roleTitle}, assignedBy{id,name,shortName,roleTitle}, note, createdAt`。
+
+### 24.5 拒绝审计与归档只读
+
+- `DepartmentDenialAuditor.record` 使用 `Propagation.REQUIRES_NEW`，因此即使被拒请求随后抛 `ApiException` 回滚，也在独立事务中落一条 `audit_log`：`actor_id/actor_name` 为被拒用户、`action=reject`、`target_type=department_undertaking`、`target_id` 为承接 ID、`project_id` 为项目、`ip` 为请求来源；`target_label` 说明动作（如「拒绝部门指派：非部门经理或项目写角色」「拒绝部门指派：事项不在本部门承接范围内」「拒绝部门指派：执行成员不在本部门」「拒绝部门指派：执行成员缺少项目协作权限」），`detail` 以「授权拒绝：」开头并给出具体原因。触发条件覆盖：无项目写角色且非承接经理、越界子事项、目标非项目 AI、目标权限不足、目标不在当前部门执行名单。普通 `400` 校验失败、`404`、`409` 状态冲突不写拒绝审计。
+- 所有写端点沿用 `ProjectAccessService.requireWritableProjectAccess`/`assertProjectWritable`，归档后部门增改删、承接登记、部门内指派全部 `409 project_archived` 且不改负责人、不写承接/指派、不写业务审计或通知；所有 `GET` 列表/详情与数据库历史快照仍可读。授权不足的请求保持既有 `403` 规则（例如只读成员调用指派不因归档变为成功），不变更既有权限边界。
+- 不新增独立“撤销承接”“完成承接”或“删除指派”接口，`status` 当前只允许 `active`。**已知范围限制**：`ProjectDataService` 当前的项目导出、完整备份与恢复尚未纳入这四张部门表；恢复为新项目时既有事项负责人等字段照常恢复，但不会恢复部门配置、承接或指派历史，后续迭代再补齐数据可携带范围。
+
+### 24.6 前端接入与验证
+
+- 前端 `web/src/views/DepartmentsView.vue`（路由 `/departments?project=…`，侧栏「部门承接」）：四格统计、部门卡片、负责人可用的新增/编辑/删除弹层、开放事项的承接登记弹层、承接卡上的子事项指派弹层；负责人可管理岗位与登记承接，负责人和普通成员可代办指派，只读成员与已归档项目有只读提示且不提供写入口。`web/src/api/endpoints.js` 注册 `departments/{list,create,detail,update,remove,undertakings,assign}`，`web/src/api/departments.js` 封装 `listDepartments/createDepartment/updateDepartment/deleteDepartment/listDepartmentUndertakings/createDepartmentUndertaking/assignDepartmentChild`。
+- 后端契约测试：`scripts/e2e/departments-checks.mjs` 的组「FR-13 部门承接与指派」含 `DP-A0`（事项夹具）与 `DP-01`～`DP-05`，覆盖部门 CRUD/人类或只读 AI 拒绝/重名/审计、仅 owner 承接及经理改派通知/审计、成员代办与范围/授权拒绝审计、任职调整后历史快照与删除保护、归档只读不变量；已接入 `scripts/verify-e2e.mjs`。全量 `node scripts/verify-e2e.mjs --local` 共 140/140 PASS（含新增主路由检查 `UI-ROUTE-19`），明细见 `docs/design/verification.md`。
+- 真实浏览器：`scripts/e2e/ui-departments-check.mjs`（无头 Chrome/CDP，独立夹具与随机端口，输出 12 张截图到 `.runtime/shots/departments-<STAMP>-*.png`）137 条断言全通过，覆盖 owner 创建/编辑部门、承接及指派流程、成员变更快照、member 代办、viewer 只读与归档只读，浏览器零控制台异常；该脚本不并入 `verify-e2e` 的 140 项计数，独立执行 `node scripts/e2e/ui-departments-check.mjs`。

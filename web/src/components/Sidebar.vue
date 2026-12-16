@@ -56,6 +56,7 @@ const navs = computed(() => [
   { key: 'discussions', label: '讨论', icon: 'chat', to: '/discussions' },
   { key: 'ai', label: 'AI 提取', icon: 'sparkle', to: '/ai' },
   { key: 'agents', label: 'AI 协作', icon: 'users', to: '/agents' },
+  { key: 'departments', label: '部门承接', icon: 'layers', to: '/departments' },
   { key: 'members', label: '项目成员', icon: 'user', to: '/members' },
   { key: 'notifications', label: '通知', icon: 'bell', to: '/search' },
 ])

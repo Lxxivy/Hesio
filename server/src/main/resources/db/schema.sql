@@ -340,6 +340,77 @@ CREATE TABLE IF NOT EXISTS project_agents (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- ---------------------------------------------------------------------------
+-- FR-13 / UC-09 部门承接与指派：AI 成员可担任部门经理或执行成员。
+-- 一个事项至多由一个部门承接；每个子事项至多形成一条部门指派记录。
+-- 承接/指派记录保留部门、经理、执行成员及上下文，不因成员配置变化而丢失。
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS project_departments (
+  id               VARCHAR(64) PRIMARY KEY,
+  project_id       VARCHAR(64) NOT NULL,
+  name             VARCHAR(80) NOT NULL,
+  description      VARCHAR(500) NOT NULL DEFAULT '',
+  manager_agent_id VARCHAR(64) NOT NULL,
+  created_by       VARCHAR(64),
+  created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  UNIQUE KEY uq_project_departments_name (project_id, name),
+  CONSTRAINT fk_project_departments_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_project_departments_manager FOREIGN KEY (manager_agent_id) REFERENCES users(id),
+  INDEX idx_project_departments_manager (manager_agent_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS department_members (
+  department_id VARCHAR(64) NOT NULL,
+  agent_id      VARCHAR(64) NOT NULL,
+  created_at    VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  PRIMARY KEY (department_id, agent_id),
+  CONSTRAINT fk_department_members_department FOREIGN KEY (department_id) REFERENCES project_departments(id) ON DELETE CASCADE,
+  CONSTRAINT fk_department_members_agent FOREIGN KEY (agent_id) REFERENCES users(id),
+  INDEX idx_department_members_agent (agent_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS department_undertakings (
+  id               VARCHAR(64) PRIMARY KEY,
+  project_id       VARCHAR(64) NOT NULL,
+  item_id          VARCHAR(64) NOT NULL,
+  department_id    VARCHAR(64) NOT NULL,
+  manager_agent_id VARCHAR(64) NOT NULL,
+  requested_by     VARCHAR(64) NOT NULL,
+  status           VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active')),
+  note             VARCHAR(500),
+  created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  UNIQUE KEY uq_department_undertaking_item (item_id),
+  CONSTRAINT fk_department_undertakings_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_department_undertakings_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE,
+  CONSTRAINT fk_department_undertakings_department FOREIGN KEY (department_id) REFERENCES project_departments(id),
+  CONSTRAINT fk_department_undertakings_manager FOREIGN KEY (manager_agent_id) REFERENCES users(id),
+  CONSTRAINT fk_department_undertakings_requester FOREIGN KEY (requested_by) REFERENCES users(id),
+  INDEX idx_department_undertakings_project (project_id, created_at),
+  INDEX idx_department_undertakings_department (department_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS department_assignments (
+  id               VARCHAR(64) PRIMARY KEY,
+  undertaking_id   VARCHAR(64) NOT NULL,
+  project_id       VARCHAR(64) NOT NULL,
+  child_item_id    VARCHAR(64) NOT NULL,
+  assignee_id      VARCHAR(64) NOT NULL,
+  manager_agent_id VARCHAR(64) NOT NULL,
+  assigned_by      VARCHAR(64) NOT NULL,
+  note             VARCHAR(500),
+  created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  UNIQUE KEY uq_department_assignment_child (child_item_id),
+  CONSTRAINT fk_department_assignments_undertaking FOREIGN KEY (undertaking_id) REFERENCES department_undertakings(id) ON DELETE CASCADE,
+  CONSTRAINT fk_department_assignments_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_department_assignments_child FOREIGN KEY (child_item_id) REFERENCES items(id) ON DELETE CASCADE,
+  CONSTRAINT fk_department_assignments_assignee FOREIGN KEY (assignee_id) REFERENCES users(id),
+  CONSTRAINT fk_department_assignments_manager FOREIGN KEY (manager_agent_id) REFERENCES users(id),
+  CONSTRAINT fk_department_assignments_actor FOREIGN KEY (assigned_by) REFERENCES users(id),
+  INDEX idx_department_assignments_undertaking (undertaking_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ---------------------------------------------------------------------------
 -- AI 讨论提取（付费增值功能）：项目级设置、建议、运行记录、讨论进度、额度钱包
 -- 说明：AI 运行记录/提案/额度流水为业务数据，删除项目只级联删除设置与提案；
 --       ai_runs 与 ai_credit_ledger 保留作审计凭据，故不对其建 ON DELETE 级联外键。
