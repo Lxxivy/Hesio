@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS items (
   due_date         VARCHAR(32),
   blocked          TINYINT NOT NULL DEFAULT 0 CHECK (blocked IN (0, 1)),
   block_reason     TEXT,
+  -- FR-07：登记阻塞时可选填写正在等待的对象（人、交付物或外部条件），解除阻塞时一并清空。
+  waiting_on       VARCHAR(200),
   collaborator_ids TEXT NOT NULL DEFAULT ('[]'),
   tags             TEXT NOT NULL DEFAULT ('[]'),
   position         INT NOT NULL DEFAULT 0,

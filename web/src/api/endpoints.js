@@ -47,6 +47,7 @@ export const endpoints = {
     deliverables: (itemId) => `/items/${seg(itemId)}/deliverables`,
     dependencies: (itemId) => `/items/${seg(itemId)}/dependencies`,
     downstream: (itemId) => `/items/${seg(itemId)}/downstream`,
+    impact: (itemId) => `/items/${seg(itemId)}/impact`,
     delegate: (itemId) => `/items/${seg(itemId)}/delegate`,
   },
 

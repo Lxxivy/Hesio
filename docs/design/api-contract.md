@@ -1050,3 +1050,79 @@ interface AuditLogDto {
 - 全局搜索（FR-11）对有权查看项目中的资料标题/摘要/正文/来源等字段返回命中；FR-12 JSON 导出、完整备份/校验与同库恢复包含资料及引用，恢复为新项目时重建 `resources/resource_links` 并映射创建者/负责人，不产生跨项目或悬空关联。资料与引用属于本地业务数据，不需要新增后台任务或迁移；`server/src/main/resources/db/schema.sql` 中两张表及 `fk_resources_*`/`fk_resource_links_*` 约束是最终来源。
 - 实现：`server/src/main/java/com/hesio/api/resources/{ResourcesController,ResourcesService}.java`；`web/src/api/resources.js`、`web/src/views/{ResourcesView,ResourceDetailView}.vue`、`ItemDetailView.vue` 资料引用区、`ProjectViewTabs.vue` 第 6 页签与路由（`/project/:projectId/resources`、`/resources/:resourceId`）。
 - 自动化：`scripts/e2e/resources-checks.mjs` 的 `RS-01` CRUD/校验/列表计数/删除/审计；`RS-02` 非成员/只读/跨项目写入拒绝与归档只读；`RS-03` 事项与资料引用、反向可见、去重、解除、级联与审计；`RS-04` 全局搜索命中、通配符转义与权限过滤；`RS-05` 备份恢复资料与引用。真实 Chrome 专项 `.runtime/ui-res-check.mjs` 覆盖界面全链路；界面细节见 `docs/design/Hesio-UI原型设计说明.md` 第 9.9 节。
+
+## 18. 事项影响视野与等待对象（FR-07，`ImpactService`）
+
+### 18.1 只读分析端点与访问控制
+
+`GET /api/items/:itemId/impact` 返回以该事项为焦点的上下游、等待传导、下游热点与排期提示。要求已登录（匿名 `401`）且为事项所属项目的成员（owner/member/viewer 均可读；非成员 `403 forbidden`；事项不存在 `404 not_found`「事项不存在」）。分析只读取当前库内事项与 `item_dependencies`，**无写入、无审计动作、无通知**；权限与实时数据每次重新查询，不信任旧快照。只装载同一项目的事项，只采用两端都在该项目的依赖边，忽略自环或跨项目脏边；图由数据库触发器保证无环，算法仍做访问集合防护。`generatedAt` 为 `Asia/Shanghai` 当前时间截断到秒的 ISO 偏移时间戳，`schedule.asOf` 为同一时区的评估日期 `YYYY-MM-DD`。
+
+### 18.2 响应结构
+
+```jsonc
+{
+  "projectId": "p-…",
+  "generatedAt": "2026-12-16T08:30:00+08:00",
+  "focus": { /* NodeSummary：焦点事项 */ },
+  "upstream":   { "directCount": 1, "reachableCount": 3, "items": [ /* NodeSummary[]，按编号升序 */ ] },
+  "downstream": { "directCount": 2, "reachableCount": 6, "items": [ /* NodeSummary[]，按编号升序 */ ] },
+  "longestPath": { "hops": 3, "items": [ /* 从焦点到最深下游，含首尾；无下游时 hops=0, items=[] */ ] },
+  "waitingFor": [ /* 未完成的直接前置 NodeSummary，按编号升序 */ ],
+  "waitingBy":  [ /* 当前事项未完成时，未完成的直接下游 NodeSummary，按编号升序 */ ],
+  "bottlenecks": [
+    {
+      "item": { /* 下游热点 NodeSummary */ },
+      "kinds": ["blocked", "convergence", "branching"],
+      "evidence": ["已登记阻塞：…；等待：…", "有 2 个直接前置受 <焦点编号> 影响，多路交付在此汇聚"],
+      "affectedPrereqCount": 2,
+      "directDownstreamCount": 2,
+      "reachableDownstreamCount": 4
+    }
+  ],
+  "schedule": {
+    "asOf": "2026-12-16",
+    "status": "conflict", // conflict | undetermined | ordered | clear | done
+    "summary": "…",
+    "focusDueDate": "2026-01-29", // 无有效日期时 null
+    "focusOverdue": false,
+    "pendingDownstreamCount": 3,
+    "datedDownstreamCount": 2,
+    "conflicts": [
+      { "item": { /* NodeSummary */ }, "focusDueDate": "2026-01-29", "downstreamDueDate": "2026-01-20", "daysEarly": 9 }
+    ],
+    "unscheduled": [ /* 未完成且无有效计划日期的直接/传递下游 NodeSummary */ ]
+  }
+}
+```
+
+- **`NodeSummary`**：`id, code, title, type, status, owner, stage, dueDate, blocked, blockReason, waitingOn`。`owner` 为 `{id, name, shortName} | null`，`stage` 为 `{id, name} | null`；`dueDate` 为登记的日期字符串（缺失/非法为 `null`）；仅 `blocked=true` 时返回 `blockReason`、`waitingOn`，否则二者为 `null`。
+- **可达集合**：`upstream.reachableCount/items` 是沿 `item → depends_on` 方向可到达的全部祖先（不含焦点），`downstream` 沿被依赖方向得到全部后代（不含焦点）；`directCount` 只算直接相邻项。`items` 为完整 `NodeSummary`，不是图对象整包。
+- **`longestPath`**：以边数（跳数）最大为准，从焦点出发；多条同长路径按事项编号字典序更小者选定；`hops = items.length - 1`，无下游时 `0`。它是图上的最长依赖链，不代表工期或关键路径法计算结果。
+- **`waitingFor`**：直接前置中 `status != done` 的项（状态、阻塞均不改变筛选条件）；已完成前置不算等待。**`waitingBy`**：焦点 `status != done` 时，直接下游中未完成的项；焦点已完成时为空数组。两者都只列直接相邻项，可达下游的数量由 `downstream` / `bottlenecks` 给出。
+- **阻塞/等待下钻**：`impact` 自身不写库。登记/解除阻塞后再次 GET 即反映最新 `blocked/blockReason/waitingOn`；历史数据、上下游状态与日期一律以数据库现值为准。
+
+### 18.3 热点与排期判定
+
+- **热点范围**：仅遍历 `downstream` 可达后代（不含焦点、更不含上游或已完成上报的无关项）。每项按以下条件独立识别，可同时命中多类并保持 `blocked → convergence → branching` 顺序：
+  - `blocked`：该下游 `blocked=true`。证据带阻塞原因（原因空时为「原因未填写」）及等待对象（有 `waitingOn` 时追加「；等待：…」）。
+  - `convergence`：该下游的直接前置中，属于「焦点或焦点可达下游」的数量 `affectedPrereqCount >= 2`，即多条受焦点影响的路径在这里汇合。
+  - `branching`：该下游在图中的直接下游数 `directDownstreamCount >= 2`，即推进它之后还有多路下游要等它；`reachableDownstreamCount` 为它自己的可达后代数（不含自身）。
+  - 三类都不满足的下游不进入 `bottlenecks`；数组按事项编号稳定遍历。`kinds` 为上述英文枚举，展示中文由前端映射（阻塞 / 依赖汇合 / 多路分支）。
+- **日期解析**：仅 `YYYY-MM-DD` 且能由 `LocalDate` 解析的 `due_date` 视为有效日期；空、非法格式或不存在日期按未排期处理。比较只针对有效日期，**同日不冲突**（只有严格早于焦点日期才记提前）。
+- **统计口径**：`pending` = 可达后代的未完成项（`status != done`），`pendingDownstreamCount = |pending|`；`datedDownstreamCount` = pending 中具有有效日期的数量（无论是否冲突）；`unscheduled` = 焦点未完成时 pending 中无有效日期的项；`focusOverdue = 焦点未完成 && 焦点有有效日期 && 焦点日期 < asOf`。已完成后代不进入 pending、冲突或未排期列表。
+- **状态机（按顺序判定）**：
+  1. 焦点已完成 → `done`，清空 `conflicts` 与 `unscheduled`，摘要说明不再阻塞下游；
+  2. 否则 pending 为空 → `clear`（若逾期则在摘要中提示，但不再有未完成下游冲突）；
+  3. 否则焦点无有效日期 → `undetermined`，摘要说明无法比较 pending 数量项的时间窗口；
+  4. 否则（双方日期齐全）：存在 `conflict`（pending 下游日期早于焦点日期，逐项给出 `daysEarly = 焦点日期 − 下游日期` 的天数正数）→ `conflict`，摘要可同时提示仍有 `unscheduled` 数量项无法判断；
+  5. 否则存在未排期 pending 下游 → `undetermined`；
+  6. 否则全部未完成下游均有日期且不早于焦点 → `ordered`，摘要仍明确「未估算工期与资源产能，交付可行性尚不能确认」。
+- **定位**：排期传导是「已登记计划日期与依赖方向的顺序提示」，不是甘特图排程、关键路径法或交付承诺；前端不得把 `ordered` 渲染为「无风险/可按时交付」。
+
+### 18.4 阻塞等待对象 `waitingOn`（FR-07 增量）
+
+- **存储**：`items.waiting_on VARCHAR(200) NULL`（位于 `block_reason` 之后，由 `schema.sql` 定义）；旧库由 `DatabaseInitializer.migrateItemColumns()` 检查 `information_schema.COLUMNS` 后幂等 `ALTER TABLE` 补列，历史数据为 `NULL`。
+- **请求**：`POST /api/items/:itemId/block` 的 JSON 体新增可选字符串 `waitingOn`。`reason` 仍必填（1～2000）；`waitingOn` 先做字符串类型检查与 trim，≤200 字符、允许空串（落库为空则存 `NULL`）；超长或非字符串返回 `400 validation_error`，`details[].path = "waitingOn"`，校验在写入之前完成（即使事项已阻塞，也先校验输入）。`POST` 仅 owner/member，viewer `403`；重复阻塞仍 `409`。
+- **生命周期**：登记时同时写 `blocked=1, block_reason, waiting_on`；解除 `DELETE /api/items/:itemId/block` 时置 `blocked=0, block_reason=NULL, waiting_on=NULL`（重复解除 `409`）；解除后再次登记可写入新的等待对象。`GET /api/items/:itemId`、列表/看板/图等事项 DTO 增加 `waitingOn`（未阻塞时为 `null`），并进入影响分析的焦点、上下游摘要、等待列表与热点证据。既有阻塞/解除通知文案与去重不变。
+- **审计**：沿用 `action=block` / `action=unblock`（目标 `item`），前后快照新增 `waitingOn` 字段；解除记录 before 中保留旧等待对象、after 为 `null`，重新登记记录新的 after 值。
+- **实现与回归**：`ItemsService.blockItem/unblockItem/toItemDto`、`ItemsController.blockItem` 校验；`graph` 页前端调用 `getImpact(itemId)`（`web/src/api/items.js`、`endpoints.items.impact`）。`scripts/e2e/impact-checks.mjs` 的 `IM-01` 验证角色/匿名/不存在/跨项目闭包过滤；`IM-02` 下游闭包、最长路径、等待前置/下游与等待对象摘要；`IM-03` 三类热点及其证据、非热点排除；`IM-04` 冲突/无序/缺排期/同日/逾期/已完成/下游均完成；`IM-05` `waitingOn` 落库、裁剪、直接驱动影响分析、解除/重阻塞清空与更新、超长/缺原因/viewer 拒绝、审计前后值。真实浏览器脚本 `.runtime/ui-impact-check.mjs` 验证 GraphView 与阻塞表单交互（第 9.10 节）。

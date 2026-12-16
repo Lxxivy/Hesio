@@ -39,10 +39,12 @@ public class ItemsController {
     private static final Pattern DATE = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
 
     private final ItemsService items;
+    private final ImpactService impactService;
     private final NotificationsService notifications;
 
-    public ItemsController(ItemsService items, NotificationsService notifications) {
+    public ItemsController(ItemsService items, ImpactService impactService, NotificationsService notifications) {
         this.items = items;
+        this.impactService = impactService;
         this.notifications = notifications;
     }
 
@@ -652,6 +654,13 @@ public class ItemsController {
         LinkedHashMap<String, Object> out = new LinkedHashMap<>();
         out.put("items", items.listDownstream(itemId));
         return out;
+    }
+
+    /** FR-07：事项位置与影响分析（上下游、等待对象、关键卡口、时间提示）。 */
+    @GetMapping("/items/{itemId}/impact")
+    public Object itemImpact(@PathVariable String itemId) {
+        AuthUser actor = AuthContext.require();
+        return impactService.impact(actor, itemId);
     }
 
     @PostMapping("/items/{itemId}/dependencies")

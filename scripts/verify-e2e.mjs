@@ -39,6 +39,7 @@ import { runMembersChecks } from './e2e/members-checks.mjs';
 import { runContribChecks } from './e2e/contrib-checks.mjs';
 import { runNotifChecks } from './e2e/notif-checks.mjs';
 import { runResourcesChecks } from './e2e/resources-checks.mjs';
+import { runImpactChecks } from './e2e/impact-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 
@@ -387,6 +388,8 @@ async function main() {
     await runNotifChecks();
     // --- FR-05 项目资料库（CRUD / 权限与归档 / 引用关联 / 搜索 / 导出备份恢复）
     await runResourcesChecks();
+    // --- FR-07 影响视野（只读闭包 / 最长路径 / 等待传导 / 瓶颈证据 / 排期状态 / waitingOn 持久化）
+    await runImpactChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---

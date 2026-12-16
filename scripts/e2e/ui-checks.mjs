@@ -76,7 +76,11 @@ function routeList(targets) {
       id: 'UI-ROUTE-06',
       path: `/project/${pid}/graph`,
       label: '关系图',
-      apiExpect: [new RegExp(`^/api/items\\?.*project=${pid}`), /^\/api\/items\/[^/]+\/downstream$/],
+      apiExpect: [
+        new RegExp(`^/api/items\\?.*project=${pid}`),
+        /^\/api\/items\/[^/]+\/downstream$/,
+        /^\/api\/items\/[^/]+\/impact$/,
+      ],
     },
     {
       id: 'UI-ROUTE-07',

@@ -6,6 +6,7 @@ import StatusPill from '@/components/StatusPill.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
 import { itemsApi, projectsApi } from '@/api'
+import { useAuth } from '@/composables/useAuth'
 
 /**
  * 事项关系图（live）：节点与依赖来自 /api/items（ItemDto.dependsOn / downstream），
@@ -20,6 +21,8 @@ const PAD = 16
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuth()
+const me = computed(() => auth.user.value)
 
 const projectId = computed(() => String(route.params.projectId || 'hesio'))
 const state = reactive({
@@ -31,6 +34,23 @@ const state = reactive({
 const directDownstream = ref([])
 const directDownstreamId = ref('')
 const downstreamError = ref('')
+const impact = ref(null)
+const impactLoading = ref(false)
+const impactError = ref('')
+let impactSeq = 0
+
+const RISK_KIND_LABEL = {
+  blocked: '阻塞',
+  convergence: '依赖汇合',
+  branching: '多路分支',
+}
+const SCHEDULE_LABEL = {
+  done: '焦点已完成',
+  clear: '下游均已完成',
+  conflict: '排期冲突',
+  undetermined: '排期待确认',
+  ordered: '日期顺序正常',
+}
 
 const queryFocus = computed(() =>
   typeof route.query.focus === 'string' ? route.query.focus : '',
@@ -67,6 +87,10 @@ async function fetchAllItems(query) {
 async function load() {
   state.loading = true
   state.error = ''
+  impactSeq += 1
+  impact.value = null
+  impactError.value = ''
+  impactLoading.value = false
   try {
     const [project, items] = await Promise.all([
       projectsApi.getProject(projectId.value),
@@ -104,6 +128,27 @@ async function loadDownstream() {
   }
 }
 
+async function loadImpact(targetId = focusId.value) {
+  const seq = ++impactSeq
+  impact.value = null
+  impactError.value = ''
+  if (!targetId) {
+    impactLoading.value = false
+    return
+  }
+  impactLoading.value = true
+  try {
+    const data = await itemsApi.getImpact(targetId)
+    if (seq !== impactSeq) return
+    impact.value = data
+  } catch (error) {
+    if (seq !== impactSeq) return
+    impactError.value = error?.message || '影响分析数据暂不可用'
+  } finally {
+    if (seq === impactSeq) impactLoading.value = false
+  }
+}
+
 watch(projectId, () => load(), { immediate: true })
 
 const itemsById = computed(() => new Map(state.items.map((item) => [item.id, item])))
@@ -120,12 +165,35 @@ const focusId = computed(() => {
 })
 
 watch(focusId, () => {
-  if (state.items.length) loadDownstream()
+  if (state.items.length) {
+    loadDownstream()
+    loadImpact()
+  }
 })
 
 const focusItem = computed(() => itemsById.value.get(focusId.value) || null)
 const projectEmpty = computed(() => !state.loading && !state.error && !state.items.length)
 const canWrite = computed(() => state.project && state.project.role !== 'viewer')
+const isMyFocus = computed(() => !!me.value && focusItem.value?.owner?.id === me.value.id)
+
+const myFocusTarget = computed(() => {
+  const userId = me.value?.id
+  if (!userId) return null
+  const mine = state.items
+    .filter((item) => item.type !== 'milestone' && item.owner?.id === userId)
+    .sort((a, b) => {
+      const blocked = Number(!!b.blocked) - Number(!!a.blocked)
+      if (blocked) return blocked
+      const done = Number(a.status === 'done') - Number(b.status === 'done')
+      if (done) return done
+      return byCode(a.code, b.code)
+    })
+  return mine[0] || null
+})
+
+function focusMyTasks() {
+  if (myFocusTarget.value) setQuery({ focus: myFocusTarget.value.id })
+}
 
 const depMap = computed(() => {
   const map = new Map()
@@ -397,6 +465,23 @@ function fmtDate(value) {
         </select>
       </div>
 
+      <button
+        v-if="me"
+        type="button"
+        class="btn btn--sm my-focus"
+        :class="{ 'is-active': isMyFocus }"
+        :disabled="!myFocusTarget"
+        :title="
+          myFocusTarget
+            ? `聚焦到本人负责的 ${myFocusTarget.code}`
+            : '当前没有本人负责的工作事项'
+        "
+        @click="focusMyTasks"
+      >
+        <Icon name="target" :size="13" />
+        聚焦我的任务
+      </button>
+
       <div class="segment">
         <button :class="{ 'is-active': depth === 2 }" @click="setQuery({ depth: null })">
           两层
@@ -529,6 +614,16 @@ function fmtDate(value) {
 
       <aside class="side">
         <div class="side-scroll">
+          <div v-if="impactLoading" class="imp-status card" role="status">
+            <span class="sk" style="width: 16px; height: 16px; border-radius: 50%" />
+            <span>正在分析依赖传导与排期…</span>
+          </div>
+          <div v-else-if="impactError" class="note note--warn imp-status" role="alert">
+            <Icon name="alert" :size="14" />
+            <span>{{ impactError }}</span>
+            <button class="btn btn--sm impact-retry" @click="loadImpact()">重试</button>
+          </div>
+
           <section v-if="focusItem" class="panel">
             <header class="panel-head">
               <h3 class="panel-title">影响分析</h3>
@@ -598,12 +693,145 @@ function fmtDate(value) {
                 {{ focusItem.blockReason || '已登记阻塞，原因未填写' }}
               </p>
               <p v-else class="block-txt muted">当前没有登记阻塞。</p>
+              <p v-if="focusItem.waitingOn" class="waiting-note">
+                <span class="waiting-label">等待</span>{{ focusItem.waitingOn }}
+              </p>
               <div class="block-meta">
                 <span>负责人：{{ focusItem.owner?.name || '未指派' }}</span>
                 <span>下游影响：{{ reachableDownCount }} 项</span>
               </div>
             </div>
           </section>
+
+          <template v-if="focusItem && impact">
+            <section class="panel impact-panel">
+              <header class="panel-head">
+                <h3 class="panel-title">阻塞与等待传导</h3>
+                <span class="panel-note">
+                  {{
+                    impact.waitingFor.length + impact.waitingBy.length
+                      ? `${impact.waitingFor.length + impact.waitingBy.length} 项待完成`
+                      : '无待完成传导'
+                  }}
+                </span>
+              </header>
+              <div class="panel-body">
+                <h4 class="imp-sub">
+                  <Icon name="clock" :size="13" />
+                  等待前置完成
+                  <span class="imp-count num">{{ impact.waitingFor.length }}</span>
+                </h4>
+                <p v-if="!impact.waitingFor.length" class="imp-empty">
+                  直接前置均已完成，当前事项没有未完成的前置等待。
+                </p>
+                <ul v-else class="imp-list">
+                  <li v-for="node in impact.waitingFor" :key="node.id" class="imp-row">
+                    <router-link :to="`/item/${node.id}`" class="imp-link">
+                      <span class="num">{{ node.code }}</span>
+                      <span class="imp-name">{{ node.title }}</span>
+                    </router-link>
+                    <StatusPill :status="node.blocked ? 'block' : node.status" />
+                  </li>
+                </ul>
+
+                <h4 class="imp-sub imp-sub--gap">
+                  <Icon name="arrowRight" :size="13" />
+                  等待当前事项完成的下游
+                  <span class="imp-count num">{{ impact.waitingBy.length }}</span>
+                </h4>
+                <p v-if="focusItem.status === 'done'" class="imp-empty">
+                  当前事项已完成，不再阻塞下游推进。
+                </p>
+                <p v-else-if="!impact.waitingBy.length" class="imp-empty">
+                  没有尚未完成的直接下游。
+                </p>
+                <ul v-else class="imp-list">
+                  <li v-for="node in impact.waitingBy" :key="node.id" class="imp-row">
+                    <router-link :to="`/item/${node.id}`" class="imp-link">
+                      <span class="num">{{ node.code }}</span>
+                      <span class="imp-name">{{ node.title }}</span>
+                    </router-link>
+                    <StatusPill :status="node.blocked ? 'block' : node.status" />
+                  </li>
+                </ul>
+              </div>
+            </section>
+
+            <section class="panel impact-panel">
+              <header class="panel-head">
+                <h3 class="panel-title">排期传导</h3>
+                <span class="sch-pill" :class="`sch-pill--${impact.schedule.status}`">
+                  {{ SCHEDULE_LABEL[impact.schedule.status] || impact.schedule.status }}
+                </span>
+              </header>
+              <div class="panel-body">
+                <p class="sch-summary">{{ impact.schedule.summary }}</p>
+                <ul v-if="impact.schedule.conflicts.length" class="conflict-list">
+                  <li
+                    v-for="conflict in impact.schedule.conflicts"
+                    :key="conflict.item.id"
+                    class="conflict-row"
+                  >
+                    <div class="conflict-line">
+                      <span class="conflict-role">焦点</span>
+                      <span class="num">{{ focusItem.code }}</span>
+                      <span class="conflict-date num">{{ fmtDate(conflict.focusDueDate) }}</span>
+                      <Icon name="arrowRight" :size="12" />
+                      <span class="num">{{ conflict.item.code }}</span>
+                      <span class="conflict-date num">{{ fmtDate(conflict.downstreamDueDate) }}</span>
+                    </div>
+                    <span class="conflict-delta">下游计划早 {{ conflict.daysEarly }} 天</span>
+                  </li>
+                </ul>
+                <p v-if="impact.schedule.unscheduled.length" class="sch-unscheduled">
+                  未排期下游：
+                  <template v-for="node in impact.schedule.unscheduled" :key="node.id">
+                    <router-link :to="`/item/${node.id}`" class="num sch-link">
+                      {{ node.code }}
+                    </router-link>
+                  </template>
+                  <span class="sch-note">（完成日期无法确认，可能需要补充计划日期）</span>
+                </p>
+                <p class="sch-disclaimer">
+                  仅比较计划日期与依赖关系；未估算工期、产能或实际开始日期。
+                </p>
+              </div>
+            </section>
+
+            <section class="panel impact-panel">
+              <header class="panel-head">
+                <h3 class="panel-title">瓶颈与风险热点</h3>
+                <span class="panel-note">{{ impact.bottlenecks.length }} 处</span>
+              </header>
+              <div class="panel-body">
+                <p v-if="!impact.bottlenecks.length" class="imp-empty">
+                  下游没有登记阻塞、多前置汇合或多下游分支。
+                </p>
+                <div v-for="spot in impact.bottlenecks" :key="spot.item.id" class="risk-row">
+                  <div class="risk-head">
+                    <router-link :to="`/item/${spot.item.id}`" class="risk-link num">
+                      {{ spot.item.code }}
+                    </router-link>
+                    <span class="risk-name">{{ spot.item.title }}</span>
+                  </div>
+                  <div class="risk-tags">
+                    <span
+                      v-for="kind in spot.kinds"
+                      :key="kind"
+                      class="risk-tag"
+                      :class="`risk-tag--${kind}`"
+                    >
+                      {{ RISK_KIND_LABEL[kind] || kind }}
+                    </span>
+                    <span class="risk-count">直接影响 {{ spot.directDownstreamCount }} 项</span>
+                  </div>
+                  <ul v-if="spot.evidence?.length" class="risk-evidence">
+                    <li v-for="(line, index) in spot.evidence" :key="index">{{ line }}</li>
+                  </ul>
+                </div>
+              </div>
+            </section>
+          </template>
         </div>
 
         <section v-if="focusItem" class="panel">
@@ -1031,6 +1259,322 @@ function fmtDate(value) {
 .actions .btn {
   flex: 1 1 0;
   justify-content: center;
+}
+
+.my-focus {
+  white-space: nowrap;
+}
+
+.my-focus.is-active {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--bg-card-2);
+}
+
+.imp-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 13px;
+  font-size: 11.5px;
+  color: var(--txt-2);
+}
+
+.impact-retry {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.waiting-note {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  background: var(--bg-card-2);
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--txt-2);
+}
+
+.waiting-label {
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--st-block-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.imp-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--txt-2);
+}
+
+.imp-sub--gap {
+  margin-top: 13px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.imp-count {
+  margin-left: auto;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-card-2);
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--txt-2);
+}
+
+.imp-empty {
+  margin: 7px 0 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--txt-3);
+}
+
+.imp-list {
+  list-style: none;
+  margin: 7px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.imp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg-card-2);
+}
+
+.imp-link {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  color: var(--txt);
+  text-decoration: none;
+}
+
+.imp-link:hover {
+  color: var(--brand);
+}
+
+.imp-link .num {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--txt-3);
+}
+
+.imp-name {
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imp-row :deep(.pill) {
+  flex: 0 0 auto;
+}
+
+.sch-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: var(--bg-card-2);
+  color: var(--txt-2);
+}
+
+.sch-pill--conflict {
+  color: var(--st-block-fg);
+}
+
+.sch-pill--ordered,
+.sch-pill--clear,
+.sch-pill--done {
+  color: var(--txt-2);
+}
+
+.sch-pill--undetermined {
+  color: var(--txt-2);
+  border: 1px dashed var(--line-2);
+}
+
+.sch-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--txt-2);
+}
+
+.conflict-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.conflict-row {
+  padding: 8px 9px;
+  border-left: 2px solid var(--st-block-fg);
+  border-radius: var(--r-sm);
+  background: var(--bg-card-2);
+}
+
+.conflict-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--txt-2);
+}
+
+.conflict-line .conflict-role {
+  color: var(--txt-3);
+}
+
+.conflict-line .conflict-date {
+  color: var(--txt);
+}
+
+.conflict-delta {
+  display: inline-block;
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: var(--st-block-fg);
+}
+
+.sch-unscheduled {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  line-height: 1.75;
+  color: var(--txt-2);
+}
+
+.sch-link {
+  text-decoration: none;
+  color: var(--txt);
+}
+
+.sch-link:hover {
+  color: var(--brand);
+}
+
+.sch-link + .sch-link::before {
+  content: '、';
+  color: var(--txt-3);
+}
+
+.sch-note {
+  font-size: 11px;
+  color: var(--txt-3);
+}
+
+.sch-disclaimer {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.65;
+  color: var(--txt-3);
+}
+
+.risk-row {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.risk-row:first-child {
+  padding-top: 0;
+}
+
+.risk-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.risk-head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.risk-link {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--txt-3);
+  text-decoration: none;
+}
+
+.risk-link:hover {
+  color: var(--brand);
+}
+
+.risk-name {
+  font-size: 12px;
+  color: var(--txt);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.risk-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.risk-tag {
+  display: inline-flex;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  font-size: 10px;
+  color: var(--txt-2);
+  background: var(--bg-card-2);
+  border: 1px solid var(--line);
+}
+
+.risk-tag--blocked {
+  color: var(--st-block-fg);
+}
+
+.risk-count {
+  font-size: 10.5px;
+  color: var(--txt-3);
+}
+
+.risk-evidence {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--txt-3);
+}
+
+.risk-evidence li::before {
+  content: '· ';
 }
 
 .sk {

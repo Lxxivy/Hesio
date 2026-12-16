@@ -45,6 +45,7 @@ public class DatabaseInitializer {
     public void init() throws Exception {
         runSchema();
         migrateNotificationColumns();
+        migrateItemColumns();
         migrateNotificationKindChecks();
         migrateContributionColumns();
         migrateAgentDelegationChecks();
@@ -65,6 +66,21 @@ public class DatabaseInitializer {
         if (exists == null || exists == 0) {
             jdbc.execute("ALTER TABLE notifications ADD COLUMN project_id VARCHAR(64) NULL");
             log.info("migrated notifications: added project_id column");
+        }
+    }
+
+    /**
+     * FR-07 影响分析：旧库 items 没有 waiting_on（登记阻塞时正在等待的对象）。
+     * 新库 schema.sql 已包含；这里仅对旧库幂等补列，历史阻塞数据保持 NULL。
+     */
+    private void migrateItemColumns() {
+        Integer exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'items' AND COLUMN_NAME = 'waiting_on'",
+                Integer.class);
+        if (exists == null || exists == 0) {
+            jdbc.execute("ALTER TABLE items ADD COLUMN waiting_on VARCHAR(200) NULL");
+            log.info("migrated items: added waiting_on column");
         }
     }
 

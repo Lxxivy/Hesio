@@ -1371,6 +1371,9 @@ watch(() => route.params.itemId, loadItem)
                 当前阻塞
               </div>
               <p>{{ item.blockReason || '未填写阻塞原因' }}</p>
+              <p v-if="item.waitingOn" class="bc-waiting">
+                <span>等待</span>{{ item.waitingOn }}
+              </p>
               <button class="btn btn--sm" :disabled="blockSaving" @click="openBlock">解除阻塞</button>
             </div>
           </div>
@@ -2304,6 +2307,22 @@ watch(() => route.params.itemId, loadItem)
   font-size: 11.5px;
   line-height: 1.7;
   color: var(--warn-fg);
+}
+
+.block-card .bc-waiting {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--bg-card);
+  color: var(--txt-2);
+}
+
+.bc-waiting span {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--txt-3);
 }
 
 .mini-contrib {

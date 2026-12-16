@@ -61,6 +61,14 @@ export function listDownstream(itemId) {
   return http.get(endpoints.items.downstream(itemId))
 }
 
+/**
+ * GET /api/items/:id/impact → 全量影响分析（FR-07）
+ * 返回阻塞传导（waitingFor / waitingBy）、风险热点、关键路径与排期冲突，只读。
+ */
+export function getImpact(itemId) {
+  return http.get(endpoints.items.impact(itemId))
+}
+
 /** POST /api/items/:id/delegate { agentId, note? }（FR-13） */
 export function delegateItem(itemId, payload) {
   return http.post(endpoints.items.delegate(itemId), payload)
