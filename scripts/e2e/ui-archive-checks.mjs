@@ -51,6 +51,21 @@ function makeClient() {
   return { req }
 }
 
+// 旧归档回归的纯 API 夹具：先读取阻断项并按结项规则逐项处置，再归档。
+async function archiveViaApi(client, projectId) {
+  const chk = await client.req('GET', `/projects/${projectId}/archive-check`)
+  if (chk.status !== 200) return chk
+  const blockers = Array.isArray(chk.json?.blockers) ? chk.json.blockers : []
+  const payload = { status: 'archived' }
+  if (blockers.length) {
+    payload.closeout = {
+      note: 'UI 归档回归夹具：结项处置后再次归档',
+      resolutions: blockers.map((b) => ({ kind: b.kind, id: b.id, disposition: 'waived', note: '成员界面只读回归，不再推进' })),
+    }
+  }
+  return client.req('PATCH', `/projects/${projectId}`, payload)
+}
+
 let chrome = null
 let cdp = null
 const PROFILE = path.join(ROOT, '.runtime', `chrome-archive-check-${process.pid}`)
@@ -236,9 +251,11 @@ try {
   let click = await clickAria(`归档项目 ${PNAME}`)
   check('点击归档按钮打开确认弹窗', click === 'ok', click)
   const dialogArchiveOpen = await waitFor(`document.querySelector('[role="dialog"][aria-label="确认归档项目"]') !== null`, 6000, 'archive dialog')
-  let dialogSnap = await js(`(() => { const d = document.querySelector('[role="dialog"][aria-label="确认归档项目"]'); return d ? { title: d.querySelector('.mo-title')?.textContent.trim(), body: d.querySelector('.mo-body')?.innerText.replace(/\\s+/g, ' ').trim(), buttons: [...d.querySelectorAll('.mo-foot button')].map((b) => ({ text: b.textContent.trim(), cls: b.className })) } : null; })()`)
-  info('归档弹窗', { title: dialogSnap?.title, body: dialogSnap?.body?.slice(0, 130), buttons: dialogSnap?.buttons })
-  check('确认弹窗说明只读与历史保留、负责人可解除归档', dialogArchiveOpen && dialogSnap?.title?.includes(PNAME) && dialogSnap?.body?.includes('只读') && dialogSnap?.body?.includes('历史数据') && dialogSnap?.body?.includes('解除归档'), dialogSnap)
+  const closeoutLoaded = await waitFor(`(() => { const d = document.querySelector('[role="dialog"][aria-label="确认归档项目"]'); return !!d && (d.querySelectorAll('.closeout-item').length > 0 || !!d.querySelector('.co-summary--clear')); })()`, 9000, 'closeout check loaded')
+  let dialogSnap = await js(`(() => { const d = document.querySelector('[role="dialog"][aria-label="确认归档项目"]'); return d ? { title: d.querySelector('.mo-title')?.textContent.trim(), body: d.querySelector('.mo-body')?.innerText.replace(/\\s+/g, ' ').trim(), items: [...d.querySelectorAll('.closeout-item')].map((el) => ({ kind: el.getAttribute('data-kind'), id: el.getAttribute('data-blocker-id'), badge: el.querySelector('.co-badge')?.textContent.trim(), code: el.querySelector('.co-code')?.textContent.trim() })), buttons: [...d.querySelectorAll('.mo-foot button')].map((b) => ({ text: b.textContent.trim(), disabled: b.disabled })) } : null; })()`)
+  info('归档弹窗', { title: dialogSnap?.title, items: dialogSnap?.items, body: dialogSnap?.body?.slice(0, 130), buttons: dialogSnap?.buttons })
+  check('确认弹窗说明只读、逐项结项处置且不改写原状态', dialogArchiveOpen && dialogSnap?.title?.includes(PNAME) && dialogSnap?.body?.includes('只读') && dialogSnap?.body?.includes('逐项选择结项处置') && dialogSnap?.body?.includes('不改写原事项或交付物状态'), dialogSnap)
+  check('归档预检列出未完成事项与待处理交付物，逐项处置未完成时禁止确认', closeoutLoaded && dialogSnap?.items?.length >= 2 && dialogSnap.items.every((i) => ['item', 'deliverable'].includes(i.kind) && i.code) && dialogSnap.items.some((i) => i.kind === 'item') && dialogSnap.items.some((i) => i.kind === 'deliverable') && dialogSnap?.buttons?.find((b) => b.text === '确认归档')?.disabled === true, dialogSnap)
   await shot(`r9-03-owner-archive-dialog-${STAMP}.png`)
   check('弹窗出现时项目仍为 active（确认前不改状态）', (await projectStatus()) === 'active')
   click = await clickText('[role="dialog"][aria-label="确认归档项目"] .mo-foot button', '取消')
@@ -247,9 +264,28 @@ try {
 
   click = await clickAria(`归档项目 ${PNAME}`)
   await waitFor(`document.querySelector('[role="dialog"][aria-label="确认归档项目"]') !== null`, 6000, 'archive dialog reopen')
+  await waitFor(`document.querySelectorAll('[role="dialog"][aria-label="确认归档项目"] .closeout-item').length >= 2`, 9000, 'closeout items reopen')
+  const filled = await js(`(() => {
+    const d = document.querySelector('[role="dialog"][aria-label="确认归档项目"]');
+    const items = [...d.querySelectorAll('.closeout-item')];
+    for (const el of items) {
+      const disp = el.querySelector('.co-disposition');
+      disp.value = 'waived';
+      disp.dispatchEvent(new Event('change', { bubbles: true }));
+      const note = el.querySelector('.co-note');
+      note.value = '关闭旧版功能回归：确认不再推进';
+      note.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const overall = d.querySelector('.co-overall-note');
+    if (overall) { overall.value = '旧版归档回归：逐项结项后归档'; overall.dispatchEvent(new Event('input', { bubbles: true })); }
+    return items.length;
+  })()`)
+  const confirmReady = await waitFor(`(() => { const d = document.querySelector('[role="dialog"][aria-label="确认归档项目"]'); const b = [...(d?.querySelectorAll('.mo-foot button') || [])].find((x) => x.textContent.includes('确认归档')); return !!b && !b.disabled; })()`, 5000, 'confirm enabled after closeout')
+  check('逐项填写处置说明后确认归档可用', filled >= 2 && confirmReady, { filled, confirmReady })
+  await shot(`r9-03b-owner-closeout-filled-${STAMP}.png`)
   click = await clickText('[role="dialog"][aria-label="确认归档项目"] .mo-foot button', '确认归档')
-  const archiveToast = await waitToastContains('已归档，现为只读', 10000)
-  check('确认归档成功并提示“已归档，现为只读”', click === 'ok' && archiveToast, { click, archiveToast })
+  const archiveToast = await waitToastContains('项结项处置已保存并记入审计', 10000)
+  check('确认归档成功并提示结项处置已保存并记入审计', click === 'ok' && archiveToast, { click, archiveToast })
   const ownerArchived = await waitFor(`!document.querySelector('[role="dialog"]') && !!document.querySelector('button[aria-label=' + ${JSON.stringify(JSON.stringify(`解除归档 ${PNAME}`))} + ']')`, 9000, 'owner archived state')
   check('归档后审计页显示仅负责人的“解除归档”入口', ownerArchived)
   check('归档状态已真实落库', (await projectStatus()) === 'archived', await projectStatus())
@@ -338,7 +374,7 @@ try {
   await shot(`r9-12-owner-board-restored-${STAMP}.png`)
 
   // ---------- 成员视角：真实登录，无归档管理入口，只读提示一致 ----------
-  r = await owner.req('PATCH', `/projects/${pid}`, { status: 'archived' })
+  r = await archiveViaApi(owner, pid)
   check('再次归档供成员视角验证 200', r.status === 200 && r.json?.status === 'archived', r.text.slice(0, 160))
   await cdp.send('Network.clearBrowserCookies')
   await nav('#/login')

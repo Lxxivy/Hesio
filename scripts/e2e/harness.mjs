@@ -342,6 +342,33 @@ export function makeSession(name) {
   return session;
 }
 
+/**
+ * 以 owner 身份归档项目：先读取归档前置检查，再对每个阻断项做显式结项处置（默认 waived）。
+ * 供只关心中立归档后写屏障的业务回归使用；结项处置规则本身由 archive-closeout-checks 覆盖。
+ */
+export async function archiveWithCloseout(session, projectId, options = {}) {
+  const chk = await api(session, 'GET', `/projects/${projectId}/archive-check`);
+  if (chk.status !== 200) return chk;
+  const blockers = Array.isArray(chk.json?.blockers) ? chk.json.blockers : [];
+  const payload = { status: 'archived' };
+  const note = typeof options.note === 'string' ? options.note : '';
+  if (blockers.length || note) {
+    payload.closeout = {
+      ...(note ? { note } : {}),
+      resolutions: blockers.map((b) => ({
+        kind: b.kind,
+        id: b.id,
+        disposition: options.disposition === 'carry_over' ? 'carry_over' : 'waived',
+        note: '端到端归档回归：确认不再推进',
+        ...(options.disposition === 'carry_over' && options.followUpOwnerId
+          ? { followUpOwnerId: options.followUpOwnerId }
+          : {}),
+      })),
+    };
+  }
+  return api(session, 'PATCH', `/projects/${projectId}`, payload);
+}
+
 export async function api(session, method, pathname, body) {
   const headers = { accept: 'application/json' };
   if (session.cookie) headers.cookie = session.cookie;

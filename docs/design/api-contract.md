@@ -1133,7 +1133,7 @@ interface AuditLogDto {
 
 ### 19.1 归档、解除归档与错误
 
-- **归档**：`PATCH /api/projects/:projectId`，JSON `{ "status": "archived" }`。仅项目负责人（`owner`）可执行；成功后 `projects.status` 为 `archived`，项目仍在可访问项目列表和只读查询中。审计记录 `action=archive`、`target=project`，带前后快照。
+- **归档**：`PATCH /api/projects/:projectId`，仅项目负责人（`owner`）可执行，且请求体只能包含 `status: "archived"` 与可选 `closeout`（见第 20 节）。存在未完成事项或待处理交付物时必须提交完整结项处置清单，校验失败返回 `400 validation_error` 且不改变项目状态、不写归档记录或审计。成功后 `projects.status` 为 `archived`，项目仍在可访问项目列表和只读查询中；`action=archive`、`target=project` 的追加审计带前后快照及结项信息。
 - **解除归档**：`PATCH /api/projects/:projectId`，JSON 必须**恰好**为 `{ "status": "active" }`（不能同时携带 `name/goal/dueDate` 等其他字段）。仅项目负责人可执行；成功后 `status=active`，写入 `action=update` 的审计，原项目及所有历史记录不丢失。
 - **归档态下其他 PATCH**：包括仅更新标题/日期/负责人等，或解除归档同时夹带修改，统一返回 `409`，错误体 `error.code = "project_archived"`。这防止负责人在一次请求中绕过只读屏障。若请求未通过身份认证、成员/角色或参数校验，则沿用原有 `401/403/400/404` 响应；归档保护不会放宽任何权限。
 - **通用错误**：已归档项目的任何受保护写入返回 HTTP `409`、`error.code = "project_archived"`、消息「项目已归档，仅支持只读查阅；请由项目负责人先解除归档再修改」。请求被拒绝时不得发生业务写入、审计新增或通知副作用。
@@ -1159,5 +1159,41 @@ interface AuditLogDto {
 
 - **后端**：`ProjectAccessService.isArchived(Map)`、`assertWritable(Map)`（抛 409 `project_archived`）、`assertProjectWritable(Map|String)`、`requireWritableProjectAccess(ref, userId|AuthUser, String... roles)`；`ProjectsService.updateProject` 的归档状态迁移与审计；`ItemsService`/`ItemsController` 的写入口守卫；`AgentsController`、`AiController`、`AiExtractionService`、`ChangesController`、`ContributionsController`、`DiscussionsController`、`ProjectsController` 的归档冻结接入。
 - **前端**：`web/src/components/ArchivedNotice.vue` 只读状态条（`status === 'archived'` 或 `project.status === 'archived'`）；审计页归档管理、二次确认与 toast；各业务视图的 `canWrite/canEdit/canManage` 同时考虑归档，写入口隐藏或禁用，只读内容继续渲染。
-- **自动化入口**：`scripts/verify-e2e.mjs` 已接入 `scripts/e2e/archive-checks.mjs`；`AR-01` 覆盖真实夹具、负责人归档/解除归档权限、无夹带修改与重复操作；`AR-02` 覆盖项目/成员/事项/验收/交付/依赖/阻塞冻结且多角色可读、历史数据与审计/通知不变；`AR-03` 覆盖变更/贡献/讨论/资料引用/画布/AI/委派冻结、账户级钱包与订阅仍可用、被拒写不产生通知/审计；`AR-04` 覆盖仅负责人可合规解除归档、审计、恢复写入。独立真实浏览器回归 `scripts/e2e/ui-archive-checks.mjs` 使用隔离临时账号/项目，验证界面横幅、写入口隐藏与解档恢复、只读审计/详情/资料/看板/成员体验并断言零控制台错误（60 项断言全部通过；该浏览器专项不并入全量 `verify-e2e`，按独立脚本运行）。
-- **未覆盖范围**：强制结项处置清单（未完成事项/待验收成果逐项处置或说明，未满足则拒绝归档）与归档时对未决事项的处理记录尚未实现；当前归档确认弹层只说明风险与冻结影响。
+- **自动化入口**：`scripts/verify-e2e.mjs` 接入 `scripts/e2e/archive-checks.mjs` 与 `scripts/e2e/archive-closeout-checks.mjs`。`AR-01` 覆盖真实夹具、负责人带结项清单归档/解除归档权限、无夹带修改或重复操作；`AR-02` 覆盖项目/成员/事项/验收/交付/依赖/阻塞冻结且多角色可读、历史数据与审计/通知不变；`AR-03` 覆盖变更/贡献/讨论/资料引用/画布/AI/委派冻结、账户级钱包与订阅仍可用、被拒写不产生通知/审计；`AR-04` 覆盖仅负责人可合规解除归档、审计、恢复写入。`AC-01`～`AC-04` 与独立真实浏览器回归见第 20 节。
+- **边界**：解除归档保留归档记录并恢复协作；再次归档追加新记录。结项处置仅保存说明与交接对象，不会自动创建后续事项、派工或变更原事项/交付物状态；归档结项记录不进入项目 JSON/CSV 导出与完整备份的数据副本（备份恢复的是项目业务数据快照）。
+
+## 20. 归档前结项处置清单（FR-12，`ProjectsService`）
+
+### 20.1 阻断项与只读预检
+
+- **阻断项（blockers）**：① 项目内所有 `status <> 'done'` 的事项（含草稿、待办、进行中、待验收，不限事项类型；已阻塞事项仍按其未完成状态计一次，不重复计数）；按 `position, code, id` 稳定排序。② 项目内 `status IN ('submitted','rejected')` 的交付物（待验收、已驳回待重新提交）；按所属事项编号、交付物创建时间、id 排序。已完成事项、草稿/已通过交付物不阻断归档。
+- **条目字段**：统一为 `kind`（`item`｜`deliverable`）、`id`、`code`（事项编号或所属事项编号）、`title`（事项或交付物名称）、`status`、`statusLabel`（中文状态；交付物为「待验收」或「已驳回，待重新提交」）、`type`、`ownerId`、`ownerName`、`stageName`、`blocked`、`dueDate`、`itemId`、`itemCode`、`itemTitle`、`version`；事项条目含负责人、阶段、阻塞标记与计划日期，交付物条目另含版本。
+- **后续跟进人范围**：`followUpMembers` 取当前项目 `project_members` 中角色为 `owner`/`member` 的用户，包含项目内 AI 协作成员；`viewer`、非成员及不存在账号不可作为跟进人。字段 `id,name,username,type,role`，负责人在前、其余按姓名排序。
+- **预检端点**：`GET /api/projects/:projectId/archive-check`，需登录且仅该项目 `owner` 可读；其他角色返回 `403`，参数/权限校验失败的响应不泄露预检内容。只读：不创建归档记录，不改变任何项目数据、审计或通知；已归档项目的负责人仍可读取最近归档记录。
+- **预检响应**：`{ projectId, status, archived, canArchive, requiresDisposition, blockerCount, unfinishedItemCount, pendingDeliverableCount, blockers[], followUpMembers[], latestRecord, generatedAt }`。`archived = (status === 'archived')`，`canArchive = !archived`，`requiresDisposition = blockers.length > 0`。`latestRecord` 为该项目最近一次归档记录或 `null`。
+- **归档记录 DTO**：`{ id, projectId, archivedBy: { id, name }, archivedAt, note, blockerCount, carryOverCount, waivedCount, resolutions[] }`。`note` 为去除首尾空白的整体说明或 `null`；每条处置项为 `{ kind, blockerId, code, title, status, disposition, note, followUpOwner }`，其中 `followUpOwner` 为 `{ id, name }` 或 `null`，`status` 是归档时冻结的原事项/交付物状态。`blockerCount` 恒等于该记录的处置项数，统计与明细来自同次归档快照；`latestRecord` 仅返回最近一条，历史归档记录各自保留在数据库。
+
+### 20.2 `PATCH /api/projects/:projectId` 归档请求
+
+- **请求形状**：项目进行中且请求 `status` 为 `"archived"` 时，只接受键 `status` 与可选 `closeout`；同时提交 `name/goal/description/color/dueDate/currentStage/ownerId` 等其他字段返回 `400 validation_error`，不能借归档顺带修改项目。`closeout` 只允许出现在该归档迁移中；普通更新、进行中非归档请求或 `status: "active"` 携带 `closeout` 返回 `400 validation_error`。项目已归档时不接受再次归档或任何带 `closeout` 的请求，统一 `409 project_archived`；仅裸 `{"status":"active"}` 可解除归档。
+- **`closeout` 结构**：可选对象 `{ note?, resolutions? }`，未知键报 `closeout.<key>`；类型不符（非对象、`note` 非字符串、`resolutions` 非数组、条目非对象）按 `validation_error` 报告。`note` 为可选字符串，去除首尾空白后 ≤ 1000 字符，全空白视为未填写（存 `null`），非字符串或超长报 `closeout.note`。
+- **逐项处置 `resolutions[]`**：仅允许键 `kind,id,disposition,note,followUpOwnerId`，其他键报未知字段。`kind` 仅 `item`/`deliverable`，`id` 必须是当前项目阻断项标识；同一 `kind+id` 只能出现一次。`disposition` 仅 `carry_over`（后续跟进）或 `waived`（不再推进）。`note` 必填字符串，去除首尾空白后必须非空且 ≤ 500 字符（空报必填/不能为空，超长报 `closeout.resolutions[i].note`）。`followUpOwnerId` 可选字符串：`carry_over` 必须提供且必须属于当前 `followUpMembers`（否则报 `closeout.resolutions[i].followUpOwnerId`）；`waived` 不得提供（空串或 `null` 视为未提供，非空报该路径）。
+- **数量与完整性**：存在阻断项时，`resolutions` 必填且须恰好覆盖全部阻断项——漏项报 `closeout.resolutions` 并指出缺少的编号/标题，未知或重复项报对应条目 `id` 或根路径错误。无阻断项时无须提交 `closeout`（可省略、为 `null` 或 `{ note? }`，无 `resolutions`/空数组）；若提交非空 `resolutions` 报 `closeout.resolutions`。一次请求收集全部字段/结构/语义问题，返回 `400`、`error.code = "validation_error"`、`details[] = { path, message }`，路径使用 `closeout.note`、`closeout.resolutions[i].<字段>` 或 `closeout.resolutions`；校验在任一写入之前完成，失败不会插入记录、改变项目状态或产生审计/通知。
+- **成功写入（单事务）**：① 在 `project_archive_records` 插入本次记录（ID `arc_*`，归档人取当前认证负责人，归档时间 `archivedAt`，`closeout_note`）；② 在 `project_archive_resolutions` 按提交清单落库每条处置（ID `ars_*`，保存阻断项 `kind/id/code/title/status` 快照、`disposition`、说明、后续跟进人 ID 与姓名）；③ 将 `projects.status` 更新为 `archived`、`updated_at` 为同一时间；④ 追加审计 `action=archive`、`target=project`。HTTP 响应为更新后的项目详情（与负责人读取的项目详情同形，`status = "archived"`），归档记录通过预检端点 `latestRecord` 读取。
+- **不改写业务事实**：`carry_over` 不会创建新事项、委派、分配负责人或发送通知；`waived` 不会将事项/交付物改为完成或关闭。处置只保存交接意图，阻断项原状态、标题、负责人、交付物版本、验收与阻塞标记全部保持不变；归档后的只读冻结按第 19 节执行。
+- **归档审计载荷**：审计保留项目归档前后状态（`before/after`），并额外记录 `archiveRecordId`、`closeoutNote`、`blockerCount`、`carryOverCount`、`waivedCount` 与逐项 `resolutions`（`kind, blockerId, code, title, disposition, note, followUpOwnerId, followUpOwnerName`）。无阻断项时动作同为 `archive`，说明为无需结项处置；有阻断项时说明为已逐项结项处置。审计仍由数据库约束保证只追加。
+- **解除归档与再归档**：解除归档仅负责人且裸 `{"status":"active"}`，沿用第 19 节冻结解除和 `update` 审计，不删除任何归档记录。再次归档生成新的 `arc_*` 与新处置快照，旧记录和旧审计原样保留；`latestRecord` 按归档时间取最新。没有修改或删除归档记录的 HTTP 端点。
+
+### 20.3 持久化模型
+
+- `project_archive_records`：`id VARCHAR(64) PK`、`project_id`（FK → `projects.id` ON DELETE CASCADE）、`archived_by`、`archived_by_name`、`archived_at VARCHAR(32)`、`closeout_note VARCHAR(1000) NULL`、`created_at`，索引 `(project_id, archived_at)`。每次归档一条，不做覆盖更新。
+- `project_archive_resolutions`：`id VARCHAR(64) PK`、`archive_id`（FK → `project_archive_records.id` ON DELETE CASCADE）、`project_id`（FK → `projects.id` ON DELETE CASCADE）、`blocker_kind`（CHECK `item`/`deliverable`）、`blocker_id`、`blocker_code`、`blocker_title`、`blocker_status`、`disposition`（CHECK `carry_over`/`waived`）、`note VARCHAR(500) NOT NULL`、`follow_up_owner_id NULL`、`follow_up_owner_name NULL`、`created_at`；唯一键 `(archive_id, blocker_kind, blocker_id)` 阻止同次归档重复处置，索引 `project_id`。
+- 两张表定义在 `server/src/main/resources/db/schema.sql`，使用 `CREATE TABLE IF NOT EXISTS` 随应用启动初始化；旧数据库重启时补建，不需要修改既有事项或交付物表结构。项目删除时归档记录级联删除；日常解除归档、再次归档不会删除历史记录。
+
+### 20.4 前端与自动化验证
+
+- **审计与归档页**：`web/src/views/AuditView.vue` 打开归档弹层时读取 `GET /api/projects/:projectId/archive-check`，展示阻断项数、已处置进度、每条事项/交付物的状态、负责人/阶段/所属事项/当前被阻塞标签。每项可填「处置方式」「后续跟进人」（仅选择 `carry_over` 时显示）与必填处置说明（500 字），整体结项说明可选（1000 字）；全部阻断项有效处置前确认按钮禁用，校验错误/预检失败可重试；解除归档保持原确认弹层。零阻断项时有明确说明并可直接归档。
+- **处置记录查看器**：已归档项目卡片为负责人增加「结项处置记录」按钮，读取 `latestRecord` 并展示归档人、归档时间、阻断项数/后续跟进数/不再推进数、整体说明以及逐项处置徽标、归档时状态、跟进人与说明，支持加载/空记录/错误重试。`web/src/api/projects.js` 增加预检读取函数，`endpoints.js` 增加对应端点。
+- **后端契约回归**：`scripts/e2e/archive-closeout-checks.mjs` 的 `AC-01`～`AC-04` 已接入 `scripts/verify-e2e.mjs`，覆盖预检与角色/跟进人范围、全部校验错误零落库零审计、混合合法处置含 AI 跟进人及审计/只读、解除后记录保留与再归档追加新记录；全量 e2e 最新 119/119 通过。
+- **真实浏览器回归**：`scripts/e2e/ui-closeout-checks.mjs` 在隔离临时账号/项目上以无头 Chrome 完成逐项处置（含空说明/仅选处置/仅选跟进人的禁用状态、`waived` 隐藏跟进人、进度推进、整体说明）、确认归档、提示与只读记录弹层，49 项断言全过并断言无控制台异常；既有 `scripts/e2e/ui-archive-checks.mjs` 更新为包含交付物阻断项与结项处置（62 项断言全过）。两者为独立专项脚本，不并入 `verify-e2e` 自动计数。
+- **范围**：本轮实现归档前逐项处置与记录留痕；没有自动转派/新建后续事项、催办通知、处置审批或归档记录导出接口。结项处置不替代事项验收流程，负责人仍应先用正常协作流程完成可完成的工作，再对剩余项说明交接或放弃决定。

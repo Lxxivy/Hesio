@@ -478,3 +478,38 @@ CREATE TABLE IF NOT EXISTS resource_links (
   UNIQUE KEY uk_resource_links (resource_id, target_type, target_id),
   INDEX idx_resource_links_target (project_id, target_type, target_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- FR-12 归档前强制结项清单：每次成功归档写入一条当时的处置记录；解除归档不删除历史，再次归档会新增一条。
+-- 未完成事项（status <> 'done'）和待处理交付物（submitted / rejected）必须在归档请求中逐项处置，
+-- 记录保存归档时的标题/状态快照，不随源数据或成员后续变更而改写。
+CREATE TABLE IF NOT EXISTS project_archive_records (
+  id               VARCHAR(64) PRIMARY KEY,
+  project_id       VARCHAR(64) NOT NULL,
+  archived_by      VARCHAR(64) NOT NULL,
+  archived_by_name VARCHAR(200) NOT NULL,
+  archived_at      VARCHAR(32) NOT NULL,
+  closeout_note    VARCHAR(1000),
+  created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_archive_records_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  INDEX idx_archive_records_project (project_id, archived_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS project_archive_resolutions (
+  id                    VARCHAR(64) PRIMARY KEY,
+  archive_id            VARCHAR(64) NOT NULL,
+  project_id            VARCHAR(64) NOT NULL,
+  blocker_kind          VARCHAR(16) NOT NULL CHECK (blocker_kind IN ('item', 'deliverable')),
+  blocker_id            VARCHAR(64) NOT NULL,
+  blocker_code          VARCHAR(80) NOT NULL,
+  blocker_title         VARCHAR(500) NOT NULL,
+  blocker_status        VARCHAR(32) NOT NULL,
+  disposition           VARCHAR(16) NOT NULL CHECK (disposition IN ('carry_over', 'waived')),
+  note                  VARCHAR(500) NOT NULL,
+  follow_up_owner_id    VARCHAR(64),
+  follow_up_owner_name  VARCHAR(200),
+  created_at            VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_archive_resolutions_record FOREIGN KEY (archive_id) REFERENCES project_archive_records(id) ON DELETE CASCADE,
+  CONSTRAINT fk_archive_resolutions_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_archive_resolution_blocker (archive_id, blocker_kind, blocker_id),
+  INDEX idx_archive_resolutions_project (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

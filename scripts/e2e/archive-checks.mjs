@@ -1,7 +1,7 @@
 // FR-12 项目归档：项目级写屏障的端到端回归。
 // 验证负责人归档/解除归档、成员与审计，并逐一检查项目/成员/事项/验收/交付物/依赖/
 // 讨论/变更/贡献/资料/画布/AI/委派在归档期间被拒绝且数据不变；账户级钱包仍可使用。
-import { api, expectError, expectStatus, makeSession, runCheck } from './harness.mjs'
+import { api, archiveWithCloseout, expectError, expectStatus, makeSession, runCheck } from './harness.mjs'
 
 const G = 'FR-12 归档只读'
 
@@ -116,7 +116,8 @@ export async function runArchiveChecks() {
     expectError(c, await api(outsider, 'PATCH', `/projects/${fx.pid}`, { status: 'archived' }), 403, 'forbidden', '非成员不能归档项目')
     expectError(c, await api(makeSession('archAnon'), 'PATCH', `/projects/${fx.pid}`, { status: 'archived' }), 401, 'unauthorized', '匿名不能归档项目')
 
-    const arc = await api(owner, 'PATCH', `/projects/${fx.pid}`, { status: 'archived' })
+    // 归档前需对未完成事项/待处理交付物逐项作出结项处置；本次写屏障回归统一标记为不再推进。
+    const arc = await archiveWithCloseout(owner, fx.pid)
     if (!expectStatus(c, arc, 200, 'owner 归档项目')) return
     c.eq(arc.json?.status, 'archived', '归档响应 status=archived')
     fx.ready = true

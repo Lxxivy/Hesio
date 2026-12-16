@@ -21,6 +21,13 @@ export function updateProject(projectId, payload) {
   return http.patch(endpoints.projects.update(projectId), payload)
 }
 
+/**
+ * 归档前置检查（仅 owner）：返回未完成事项、待处理交付物、可选跟进人与最近一次结项处置记录。
+ */
+export function getArchiveCheck(projectId) {
+  return http.get(endpoints.projects.archiveCheck(projectId))
+}
+
 export function listStages(projectId) {
   return http.get(endpoints.projects.stages(projectId))
 }

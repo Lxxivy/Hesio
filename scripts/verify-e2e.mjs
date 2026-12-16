@@ -41,6 +41,7 @@ import { runNotifChecks } from './e2e/notif-checks.mjs';
 import { runResourcesChecks } from './e2e/resources-checks.mjs';
 import { runImpactChecks } from './e2e/impact-checks.mjs';
 import { runArchiveChecks } from './e2e/archive-checks.mjs';
+import { runArchiveCloseoutChecks } from './e2e/archive-closeout-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 
@@ -393,6 +394,8 @@ async function main() {
     await runImpactChecks();
     // --- FR-12 归档只读（真实业务夹具 / 写入屏障 / 通知审计不增 / owner 解除归档与恢复）
     await runArchiveChecks();
+    // --- FR-12 归档结项处置（只读预检 / 非法清单原子拒绝 / 混合处置快照与审计 / 复档追加记录 / 零阻断归档）
+    await runArchiveCloseoutChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---

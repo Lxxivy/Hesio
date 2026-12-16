@@ -29,6 +29,7 @@ export const endpoints = {
     create: () => '/projects',
     detail: (projectId) => `/projects/${seg(projectId)}`,
     update: (projectId) => `/projects/${seg(projectId)}`,
+    archiveCheck: (projectId) => `/projects/${seg(projectId)}/archive-check`,
     stages: (projectId) => `/projects/${seg(projectId)}/stages`,
     members: (projectId) => `/projects/${seg(projectId)}/members`,
     memberCandidates: (projectId) => `/projects/${seg(projectId)}/member-candidates`,

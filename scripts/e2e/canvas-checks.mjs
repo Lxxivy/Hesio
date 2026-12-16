@@ -1,7 +1,7 @@
 // FR-06 自由画布契约检查（CV-01～CV-04）：真实 HTTP + MySQL 只读断言。
 // 覆盖：读取/写入权限与项目隔离、事项节点（业务只读）与资料卡（可编辑）创建/校验、
 // 批量位置保存幂等与回滚友好校验、事项业务字段不因拖动变化、删除/归档只读、审计留痕。
-import { api, ctx, expectError, expectKeys, expectStatus, makeSession, runCheck } from './harness.mjs'
+import { api, archiveWithCloseout, ctx, expectError, expectKeys, expectStatus, makeSession, runCheck } from './harness.mjs'
 import { mysqlQuery } from './db-mysql.mjs'
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -354,7 +354,7 @@ export async function runCanvasChecks() {
     if (!readded) return
 
     // 归档项目：读取仍可用，一切写入 409 project_archived
-    const arch = await api(owner, 'PATCH', `/projects/${pid}`, { status: 'archived' })
+    const arch = await archiveWithCloseout(owner, pid)
     expectStatus(c, arch, 200, '负责人归档项目')
     expectError(c, await api(member, 'POST', `/projects/${pid}/canvas/nodes`, { kind: 'note', title: '归档后新增' }), 409, 'project_archived', '归档后新增资料卡')
     expectError(c, await api(member, 'POST', `/projects/${pid}/canvas/nodes`, { kind: 'item', itemId: itemB.id }), 409, 'project_archived', '归档后放入已有事项')

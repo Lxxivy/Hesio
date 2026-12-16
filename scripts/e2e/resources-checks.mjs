@@ -3,6 +3,7 @@
 // 资料列表筛选、全局搜索可见性/通配符转义，以及备份恢复中的资料与引用重建。
 import {
   api,
+  archiveWithCloseout,
   ctx,
   expectError,
   expectKeys,
@@ -240,7 +241,7 @@ export async function runResourcesChecks() {
     expectError(c, await api(owner, 'POST', `/resources/${fx.res.other.id}/links`, { targetType: 'item', targetId: fx.items.other.id }), 403, 'forbidden', '向外部项目资料写入引用')
 
     expectError(c, await api(member, 'PATCH', `/projects/${fx.pid}`, { status: 'archived' }), 403, 'forbidden', 'member 归档项目')
-    const arch = await api(owner, 'PATCH', `/projects/${fx.pid}`, { status: 'archived' })
+    const arch = await archiveWithCloseout(owner, fx.pid)
     if (!expectStatus(c, arch, 200, 'owner 归档项目')) return
     c.eq(arch.json?.status, 'archived', '项目状态为 archived')
     const listArch = await api(viewer, 'GET', `/projects/${fx.pid}/resources`)
@@ -335,7 +336,7 @@ export async function runResourcesChecks() {
     expectError(c, await api(member, 'POST', `/resources/${dec.id}/links`, { targetType: 'item', targetId: tA }), 409, 'link_exists', '失败校验后已有引用仍唯一')
 
     // 归档期间可读不可解除引用
-    if (expectStatus(c, await api(owner, 'PATCH', `/projects/${fx.pid}`, { status: 'archived' }), 200, '临时归档以验证解除引用保护')) {
+    if (expectStatus(c, await archiveWithCloseout(owner, fx.pid), 200, '临时归档以验证解除引用保护')) {
       const archivedItems = await api(viewer, 'GET', `/items/${tA}/resources`)
       if (expectStatus(c, archivedItems, 200, '归档后读取事项资料页')) c.eq(archivedItems.json?.resources?.length, 2, '归档后事项甲仍含 2 份引用资料')
       expectError(c, await api(owner, 'DELETE', `/resource-links/${l3.json.id}`), 409, 'project_archived', '归档后取消引用')

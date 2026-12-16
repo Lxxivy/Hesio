@@ -422,6 +422,9 @@ public class ProjectsController {
             checkLen(v, "currentStage", cs, 1, null, 0);
             out.put("currentStage", cs);
         }
+        // 归档前的结项处置清单由 ProjectsService 做结构、阻断项与跟进人成员资格的完整校验，
+        // 使清单校验与「当前仍有哪些阻断项」在同一事务内完成。
+        if (raw.containsKey("closeout")) out.put("closeout", raw.get("closeout"));
 
         v.fail();
         return out;
@@ -547,6 +550,14 @@ public class ProjectsController {
         Map<String, Object> project = projects.requireProjectRow(projectId);
         Map<String, Object> parsed = parseUpdateProjectBody(emptyIfNull(rawBody));
         return projects.updateProject(actor, project, parsed, Web.ip(request));
+    }
+
+    /** 归档前置检查：仅项目负责人可读，返回当前阻断项与最近一次归档的结项处置记录。 */
+    @GetMapping("/projects/{projectId}/archive-check")
+    public Object getArchiveCheck(@PathVariable String projectId) {
+        AuthUser actor = AuthContext.require();
+        guard(projectId, actor, OWNER_ROLES);
+        return projects.getArchiveCheck(projectId);
     }
 
     @GetMapping("/projects/{projectId}/stages")

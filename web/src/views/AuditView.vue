@@ -5,7 +5,7 @@ import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import { listAuditLogs } from '@/api/audit'
-import { listProjects, updateProject } from '@/api/projects'
+import { getArchiveCheck, listProjects, updateProject } from '@/api/projects'
 import { useToast } from '@/composables/useToast'
 
 const route = useRoute()
@@ -57,6 +57,14 @@ const currentProject = computed(
 const archiveTarget = ref(null)
 const archivingId = ref('')
 const archiveError = ref('')
+const archiveCheck = ref(null)
+const archiveCheckLoading = ref(false)
+const archiveCheckError = ref('')
+const archiveNote = ref('')
+const resolutions = ref({})
+const archiveRecord = ref(null)
+let archiveCheckSeq = 0
+let archiveRecordSeq = 0
 const archiveBusy = computed(() => !!archivingId.value)
 const archiveDialogTitle = computed(() => {
   const target = archiveTarget.value
@@ -64,6 +72,21 @@ const archiveDialogTitle = computed(() => {
   return target.mode === 'archive'
     ? `归档项目「${target.project.name}」？`
     : `解除归档「${target.project.name}」？`
+})
+const archiveBlockers = computed(() => archiveCheck.value?.blockers || [])
+const closeoutProgress = computed(
+  () => archiveBlockers.value.filter((b) => resolutionComplete(b)).length,
+)
+const closeoutReady = computed(() => {
+  const target = archiveTarget.value
+  if (target?.mode !== 'archive') return false
+  if (archiveCheckLoading.value || archiveCheckError.value || !archiveCheck.value) return false
+  return archiveBlockers.value.every((b) => resolutionComplete(b))
+})
+const canConfirmArchive = computed(() => {
+  if (archiveBusy.value) return false
+  if (archiveTarget.value?.mode === 'restore') return true
+  return closeoutReady.value
 })
 
 const stats = computed(() => [
@@ -123,14 +146,93 @@ async function loadProjects() {
   }
 }
 
+function errorText(err, fallback) {
+  if (Array.isArray(err?.details) && err.details.length) {
+    const bits = [...new Set(err.details.map((d) => d?.message).filter(Boolean))]
+    if (bits.length) return bits.join('；')
+  }
+  return err?.message || fallback
+}
+
+function blockerKey(blocker) {
+  return `${blocker.kind}:${blocker.id}`
+}
+
+function resolutionComplete(blocker) {
+  const r = resolutions.value[blockerKey(blocker)]
+  if (!r) return false
+  if (r.disposition !== 'carry_over' && r.disposition !== 'waived') return false
+  if (!String(r.note || '').trim()) return false
+  if (r.disposition === 'carry_over' && !r.followUpOwnerId) return false
+  return true
+}
+
+function onDispositionChange(blocker) {
+  const r = resolutions.value[blockerKey(blocker)]
+  if (r && r.disposition !== 'carry_over') r.followUpOwnerId = ''
+}
+
+function memberOptionLabel(member) {
+  if (member.type === 'agent') return `${member.name}（AI 协作成员）`
+  return `${member.name}（${member.role === 'owner' ? '项目负责人' : '项目成员'}）`
+}
+
+function dispositionLabel(value) {
+  if (value === 'carry_over') return '后续跟进'
+  if (value === 'waived') return '不再推进'
+  return '—'
+}
+
+function kindLabel(value) {
+  if (value === 'item') return '未完成事项'
+  if (value === 'deliverable') return '待处理交付物'
+  return value || '阻断项'
+}
+
+function clearArchiveCheck() {
+  archiveCheckSeq += 1
+  archiveCheckLoading.value = false
+  archiveCheck.value = null
+  archiveCheckError.value = ''
+  archiveNote.value = ''
+  resolutions.value = {}
+}
+
+async function loadArchiveCheck(projectId) {
+  const seq = ++archiveCheckSeq
+  archiveCheckLoading.value = true
+  archiveCheckError.value = ''
+  archiveCheck.value = null
+  archiveNote.value = ''
+  resolutions.value = {}
+  try {
+    const data = await getArchiveCheck(projectId)
+    if (seq !== archiveCheckSeq || archiveTarget.value?.project.id !== projectId) return
+    archiveCheck.value = data
+    const next = {}
+    for (const b of data?.blockers || []) {
+      next[blockerKey(b)] = { disposition: '', followUpOwnerId: '', note: '' }
+    }
+    resolutions.value = next
+  } catch (err) {
+    if (seq !== archiveCheckSeq || archiveTarget.value?.project.id !== projectId) return
+    archiveCheckError.value = errorText(err, '归档前置检查加载失败')
+  } finally {
+    if (seq === archiveCheckSeq) archiveCheckLoading.value = false
+  }
+}
+
 function openArchive(project, mode) {
   if (archiveBusy.value || project?.role !== 'owner') return
   archiveError.value = ''
+  clearArchiveCheck()
   archiveTarget.value = { project, mode }
+  if (mode === 'archive') loadArchiveCheck(project.id)
 }
 
 function closeArchive() {
   if (archiveBusy.value) return
+  clearArchiveCheck()
   archiveTarget.value = null
   archiveError.value = ''
 }
@@ -138,27 +240,91 @@ function closeArchive() {
 async function confirmArchive() {
   const target = archiveTarget.value
   if (!target || archiveBusy.value) return
+  if (target.mode === 'archive' && !canConfirmArchive.value) return
   const project = target.project
+  const blockerCount = archiveBlockers.value.length
   archivingId.value = project.id
   archiveError.value = ''
   try {
-    await updateProject(project.id, {
-      status: target.mode === 'archive' ? 'archived' : 'active',
-    })
+    let payload
+    if (target.mode === 'restore') {
+      payload = { status: 'active' }
+    } else {
+      payload = { status: 'archived' }
+      const note = archiveNote.value.trim()
+      if (blockerCount > 0) {
+        payload.closeout = {
+          ...(note ? { note } : {}),
+          resolutions: archiveBlockers.value.map((b) => {
+            const r = resolutions.value[blockerKey(b)]
+            return {
+              kind: b.kind,
+              id: b.id,
+              disposition: r.disposition,
+              note: r.note.trim(),
+              ...(r.disposition === 'carry_over' ? { followUpOwnerId: r.followUpOwnerId } : {}),
+            }
+          }),
+        }
+      } else if (note) {
+        payload.closeout = { note, resolutions: [] }
+      }
+    }
+    await updateProject(project.id, payload)
+    clearArchiveCheck()
+    archiveTarget.value = null
     await loadProjects()
     await loadLogs()
-    archiveTarget.value = null
     notifySuccess(
       target.mode === 'archive'
-        ? `项目「${project.name}」已归档，现为只读`
+        ? blockerCount > 0
+          ? `项目「${project.name}」已归档，${blockerCount} 项结项处置已保存并记入审计`
+          : `项目「${project.name}」已归档，现为只读`
         : `项目「${project.name}」已解除归档，可继续协作`,
     )
   } catch (err) {
-    archiveError.value = err?.message || (target.mode === 'archive' ? '归档失败，请稍后重试' : '解除归档失败，请稍后重试')
+    archiveError.value = errorText(
+      err,
+      target.mode === 'archive' ? '归档失败，请稍后重试' : '解除归档失败，请稍后重试',
+    )
     notifyError(err)
   } finally {
     archivingId.value = ''
   }
+}
+
+async function openArchiveRecord(project) {
+  if (project?.role !== 'owner') return
+  const seq = ++archiveRecordSeq
+  archiveRecord.value = { project, record: null, loading: true, error: '' }
+  try {
+    const data = await getArchiveCheck(project.id)
+    if (seq !== archiveRecordSeq || archiveRecord.value?.project.id !== project.id) return
+    archiveRecord.value = {
+      project,
+      record: data?.latestRecord || null,
+      loading: false,
+      error: '',
+    }
+  } catch (err) {
+    if (seq !== archiveRecordSeq || archiveRecord.value?.project.id !== project.id) return
+    archiveRecord.value = {
+      project,
+      record: null,
+      loading: false,
+      error: errorText(err, '归档结项处置记录加载失败'),
+    }
+  }
+}
+
+function closeArchiveRecord() {
+  archiveRecordSeq += 1
+  archiveRecord.value = null
+}
+
+function retryArchiveRecord() {
+  const project = archiveRecord.value?.project
+  if (project) openArchiveRecord(project)
 }
 
 function applyFilters() {
@@ -372,6 +538,14 @@ onMounted(async () => {
               <div v-if="p.role === 'owner'" class="arc-actions">
                 <button
                   type="button"
+                  class="btn btn--sm archive-record-action"
+                  :aria-label="`查看结项处置 ${p.name}`"
+                  @click="openArchiveRecord(p)"
+                >
+                  结项处置记录
+                </button>
+                <button
+                  type="button"
                   class="btn btn--sm btn--primary archive-action"
                   :disabled="archiveBusy"
                   :aria-label="`解除归档 ${p.name}`"
@@ -395,7 +569,7 @@ onMounted(async () => {
             <ul class="rules">
               <li>审计记录只追加：数据库触发器拒绝更新与删除，任何写操作都会留痕。</li>
               <li>仅项目负责人可查看本项目审计；未指定项目时汇总本人负责的全部项目。</li>
-              <li>归档后项目转为只读：可查看、可搜索，不能新增或修改事项。</li>
+              <li>归档前需逐项处置未完成事项与待处理交付物；归档后项目转为只读，结项处置记录保存在归档记录中。</li>
               <li>归档不会删除讨论、资料与审计日志，历史关系图保持可查。</li>
             </ul>
           </div>
@@ -405,7 +579,7 @@ onMounted(async () => {
 
     <div v-if="archiveTarget" class="modal-mask" @click.self="closeArchive">
       <div
-        class="modal confirm-modal"
+        class="modal confirm-modal closeout-modal"
         role="dialog"
         aria-modal="true"
         :aria-label="archiveTarget.mode === 'archive' ? '确认归档项目' : '确认解除归档'"
@@ -422,8 +596,120 @@ onMounted(async () => {
               归档后项目转为<strong>只读</strong>：事项、看板、图表、时间线、讨论、成果与关系等仍可查阅和检索，但不能再新增、编辑、验收、发起变更或贡献，也无法继续调整成员、AI 协作、画布与资料。
             </p>
             <p class="confirm-text">
-              历史数据、审计记录与通知不会删除。项目负责人可随时在此页「已归档项目」中解除归档，恢复协作。
+              归档前须为未完成事项和待处理交付物逐项选择结项处置并填写说明。处置只保存在结项记录中，不改写原事项或交付物状态。
             </p>
+
+            <div v-if="archiveCheckLoading" class="arc-check-state" role="status">
+              正在检查未完成事项与待处理交付物…
+            </div>
+
+            <div v-else-if="archiveCheckError" class="arc-check-error">
+              <p class="form-error" role="alert">{{ archiveCheckError }}</p>
+              <button
+                type="button"
+                class="btn btn--sm co-retry"
+                :disabled="archiveCheckLoading"
+                @click="loadArchiveCheck(archiveTarget.project.id)"
+              >
+                重新检查
+              </button>
+            </div>
+
+            <template v-else-if="archiveCheck">
+              <div v-if="archiveBlockers.length" class="co-summary" role="status" aria-live="polite">
+                <span class="co-summary-title">
+                  <strong class="num">{{ archiveBlockers.length }}</strong> 项需在归档前处置
+                </span>
+                <span class="co-progress num">已处置 {{ closeoutProgress }} / {{ archiveBlockers.length }}</span>
+              </div>
+              <div v-else class="arc-check-state co-summary--clear" role="status">
+                未发现未完成事项或待处理交付物，无需逐项处置，可直接归档。
+              </div>
+
+              <div v-if="archiveBlockers.length" class="co-list">
+                <template v-for="b in archiveBlockers" :key="blockerKey(b)">
+                  <div
+                    v-if="resolutions[blockerKey(b)]"
+                    class="closeout-item"
+                    :data-kind="b.kind"
+                    :data-blocker-id="b.id"
+                  >
+                    <div class="co-item-head">
+                      <span class="co-badge" :class="b.kind === 'item' ? 'co-badge--item' : 'co-badge--delivery'">
+                        {{ kindLabel(b.kind) }}
+                      </span>
+                      <span class="co-code num">{{ b.code }}</span>
+                      <span class="co-title">{{ b.title }}</span>
+                      <span class="co-status">{{ b.statusLabel }}</span>
+                    </div>
+                    <div class="co-item-meta">
+                      <span v-if="b.ownerName">负责人 {{ b.ownerName }}</span>
+                      <span v-if="b.stageName">阶段 {{ b.stageName }}</span>
+                      <span v-if="b.itemCode">所属事项 {{ b.itemCode }} {{ b.itemTitle }}</span>
+                      <span v-if="b.blocked" class="co-blocked">当前被阻塞</span>
+                    </div>
+                    <div class="co-fields">
+                      <label class="co-field">
+                        <span class="co-label">处置方式 <em>*</em></span>
+                        <select
+                          v-model="resolutions[blockerKey(b)].disposition"
+                          class="f-input co-input co-disposition"
+                          :aria-label="`处置方式 ${b.code} ${b.title}`"
+                          @change="onDispositionChange(b)"
+                        >
+                          <option value="">请选择处置方式</option>
+                          <option value="carry_over">后续跟进（由成员继续推进）</option>
+                          <option value="waived">不再推进（确认放弃）</option>
+                        </select>
+                      </label>
+                      <label
+                        v-if="resolutions[blockerKey(b)].disposition === 'carry_over'"
+                        class="co-field"
+                      >
+                        <span class="co-label">后续跟进人 <em>*</em></span>
+                        <select
+                          v-model="resolutions[blockerKey(b)].followUpOwnerId"
+                          class="f-input co-input co-followup"
+                          :aria-label="`后续跟进人 ${b.code} ${b.title}`"
+                        >
+                          <option value="">请选择项目成员</option>
+                          <option v-for="m in archiveCheck.followUpMembers || []" :key="m.id" :value="m.id">
+                            {{ memberOptionLabel(m) }}
+                          </option>
+                        </select>
+                      </label>
+                    </div>
+                    <label class="co-field co-note-field">
+                      <span class="co-label">处置说明 <em>*</em></span>
+                      <textarea
+                        v-model="resolutions[blockerKey(b)].note"
+                        class="f-input co-input co-note"
+                        rows="2"
+                        maxlength="500"
+                        placeholder="写明后续安排或不再推进的原因（必填，最多 500 字）"
+                        :aria-label="`处置说明 ${b.code} ${b.title}`"
+                      />
+                    </label>
+                  </div>
+                </template>
+              </div>
+
+              <label class="co-field co-note-field">
+                <span class="co-label">整体结项说明 <small>可选，最多 1000 字</small></span>
+                <textarea
+                  v-model="archiveNote"
+                  class="f-input co-input co-overall-note"
+                  rows="2"
+                  maxlength="1000"
+                  placeholder="补充本次归档的背景或交接约定"
+                  aria-label="整体结项说明"
+                />
+              </label>
+
+              <p v-if="archiveBlockers.length && !closeoutReady" class="co-hint">
+                请为每一项选择处置方式、填写说明；选择「后续跟进」时还需指定项目内的跟进人。
+              </p>
+            </template>
           </template>
           <template v-else>
             <p class="confirm-text">
@@ -438,11 +724,89 @@ onMounted(async () => {
             class="btn"
             :class="archiveTarget.mode === 'archive' ? 'btn--danger-solid' : 'btn--primary'"
             type="button"
-            :disabled="archiveBusy"
+            :disabled="!canConfirmArchive"
             @click="confirmArchive"
           >
             {{ archiveBusy ? '处理中…' : archiveTarget.mode === 'archive' ? '确认归档' : '确认解除归档' }}
           </button>
+        </footer>
+      </div>
+    </div>
+
+    <div v-if="archiveRecord" class="modal-mask" @click.self="closeArchiveRecord">
+      <div
+        class="modal closeout-record-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="归档结项处置记录"
+      >
+        <header class="mo-head">
+          <div>
+            <h3 class="mo-title">结项处置记录</h3>
+            <p class="record-sub">{{ archiveRecord.project.name }}</p>
+          </div>
+          <button class="mo-x" type="button" aria-label="关闭结项处置记录" @click="closeArchiveRecord">
+            <Icon name="x" :size="16" />
+          </button>
+        </header>
+        <div class="mo-body">
+          <div v-if="archiveRecord.loading" class="arc-check-state" role="status">
+            正在加载归档结项处置记录…
+          </div>
+          <div v-else-if="archiveRecord.error" class="arc-check-error">
+            <p class="form-error" role="alert">{{ archiveRecord.error }}</p>
+            <button type="button" class="btn btn--sm co-retry" @click="retryArchiveRecord">重试</button>
+          </div>
+          <div v-else-if="!archiveRecord.record" class="arc-check-state">
+            该项目尚未归档，暂无结项处置记录。
+          </div>
+          <template v-else>
+            <p class="record-meta">
+              <span>{{ archiveRecord.record.archivedBy?.name || '未知操作人' }}</span>
+              于 <span class="num">{{ formatAt(archiveRecord.record.archivedAt) }}</span> 执行归档
+            </p>
+            <div class="record-stats">
+              <span class="record-stat">阻断项 <strong class="num">{{ archiveRecord.record.blockerCount }}</strong></span>
+              <span class="record-stat record-stat--carry">后续跟进 <strong class="num">{{ archiveRecord.record.carryOverCount }}</strong></span>
+              <span class="record-stat record-stat--waived">不再推进 <strong class="num">{{ archiveRecord.record.waivedCount }}</strong></span>
+            </div>
+            <div v-if="archiveRecord.record.note" class="record-note">
+              <span class="co-label">整体结项说明</span>
+              <p>{{ archiveRecord.record.note }}</p>
+            </div>
+            <div v-if="archiveRecord.record.resolutions?.length" class="record-list">
+              <div
+                v-for="r in archiveRecord.record.resolutions"
+                :key="`${r.kind}:${r.blockerId}`"
+                class="record-item"
+                :data-kind="r.kind"
+                :data-blocker-id="r.blockerId"
+              >
+                <div class="record-item-head">
+                  <span
+                    class="co-badge"
+                    :class="r.disposition === 'carry_over' ? 'co-badge--carry' : 'co-badge--waived'"
+                  >
+                    {{ dispositionLabel(r.disposition) }}
+                  </span>
+                  <span class="co-badge co-badge--plain">{{ kindLabel(r.kind) }}</span>
+                  <span class="co-code num">{{ r.code }}</span>
+                  <span class="co-title">{{ r.title }}</span>
+                </div>
+                <div class="record-item-meta">
+                  <span>归档时状态 {{ r.status || '—' }}</span>
+                  <span v-if="r.disposition === 'carry_over'">
+                    跟进人 {{ r.followUpOwner?.name || '—' }}
+                  </span>
+                </div>
+                <p class="record-item-note">{{ r.note }}</p>
+              </div>
+            </div>
+            <div v-else class="arc-check-state">本次归档没有未完成的阻断项，未逐项处置。</div>
+          </template>
+        </div>
+        <footer class="mo-foot">
+          <button class="btn" type="button" @click="closeArchiveRecord">关闭</button>
         </footer>
       </div>
     </div>
@@ -718,6 +1082,8 @@ onMounted(async () => {
 .arc-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 10px;
 }
 
@@ -764,6 +1130,299 @@ onMounted(async () => {
 }
 .confirm-modal {
   max-width: 500px;
+}
+.closeout-modal {
+  max-width: 660px;
+}
+.closeout-modal .mo-body,
+.closeout-record-modal .mo-body {
+  max-height: min(64vh, 580px);
+  overflow-y: auto;
+}
+.arc-check-state {
+  padding: 14px 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--txt-3);
+  text-align: center;
+}
+.arc-check-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.co-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-md);
+  background: var(--warn-bg);
+  font-size: 12px;
+  color: var(--txt-2);
+}
+.co-summary-title strong {
+  font-size: 14px;
+  color: var(--txt);
+}
+.co-progress {
+  color: var(--st-doing-fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.co-summary--clear {
+  text-align: left;
+  border-style: solid;
+  border-color: var(--line);
+}
+.co-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.closeout-item {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-card-2);
+}
+.co-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 7px;
+}
+.co-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  color: var(--txt-2);
+  background: var(--bg-card);
+}
+.co-badge--item,
+.co-badge--carry {
+  color: var(--st-doing-fg);
+  background: var(--st-doing-bg);
+}
+.co-badge--delivery {
+  color: var(--st-review-fg);
+  background: var(--st-review-bg);
+}
+.co-badge--waived {
+  color: var(--txt-2);
+  background: var(--bg-card);
+  border: 1px solid var(--line-2);
+}
+.co-badge--plain {
+  color: var(--txt-3);
+  background: var(--bg-card);
+  font-weight: 500;
+}
+.co-code {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--txt-2);
+}
+.co-title {
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--txt);
+  overflow-wrap: anywhere;
+}
+.co-status {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--st-review-fg);
+  white-space: nowrap;
+}
+.co-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--txt-3);
+}
+.co-blocked {
+  color: var(--st-block-fg);
+}
+.co-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.co-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.co-note-field {
+  margin-top: 8px;
+}
+.co-label {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--txt-3);
+}
+.co-label em {
+  font-style: normal;
+  color: var(--st-block-fg);
+}
+.co-label small {
+  margin-left: 5px;
+  color: var(--txt-3);
+  font-weight: 400;
+}
+.co-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.co-input.f-input {
+  height: 34px;
+  padding: 0 9px;
+  background: var(--bg-card);
+  font-family: inherit;
+}
+.co-input.f-input:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 16%, transparent);
+}
+textarea.co-input.f-input {
+  height: auto;
+  min-height: 54px;
+  padding: 8px 9px;
+  line-height: 1.6;
+  resize: vertical;
+}
+.co-input::placeholder {
+  color: var(--txt-3);
+}
+.co-retry {
+  flex: 0 0 auto;
+}
+.co-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--txt-3);
+}
+.closeout-record-modal {
+  max-width: 640px;
+}
+.record-sub {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--txt-3);
+  overflow-wrap: anywhere;
+}
+.record-meta {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--txt-2);
+}
+.record-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.record-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-card-2);
+  font-size: 11px;
+  color: var(--txt-2);
+}
+.record-stat--carry {
+  color: var(--st-doing-fg);
+}
+.record-stat--waived {
+  color: var(--txt-2);
+}
+.record-note {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+}
+.record-note p {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--txt);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.record-item {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-card-2);
+}
+.record-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--txt);
+}
+.record-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--txt-3);
+}
+.record-item-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--txt-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .co-fields {
+    grid-template-columns: 1fr;
+  }
+  .closeout-modal .mo-body,
+  .closeout-record-modal .mo-body {
+    max-height: 66vh;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
 }
 @keyframes mo-in {
   from { opacity: 0; transform: translateY(8px); }

@@ -345,6 +345,22 @@ public class ProjectsService {
                         "项目已归档，仅支持只读查阅；请由项目负责人先解除归档再修改");
             }
         }
+        boolean wantArchive = !wasArchived && "archived".equals(Json.str(input.get("status")));
+        if (wantArchive) {
+            // 归档是一次带前置清单的原子操作：不能借归档请求顺带改名、改负责人或截止日期等。
+            List<Map<String, Object>> extraIssues = new ArrayList<>();
+            for (String key : input.keySet()) {
+                if (!"status".equals(key) && !"closeout".equals(key)) {
+                    extraIssues.add(issue(key, "归档请求不能同时修改项目字段；请先保存其他修改，再单独提交归档"));
+                }
+            }
+            if (!extraIssues.isEmpty()) throw ApiException.validation(extraIssues);
+            return archiveProject(actor, project, input.get("closeout"), ip);
+        }
+        if (!wasArchived && input.containsKey("closeout")) {
+            throw ApiException.validation(List.of(
+                    issue("closeout", "仅当 status 为 archived 的归档请求可以提交结项处置清单")));
+        }
         Map<String, Object> before = projectState(project);
         List<String> sets = new ArrayList<>();
         List<Object> params = new ArrayList<>();
@@ -400,6 +416,409 @@ public class ProjectsService {
                 archived ? "归档项目" : (wasArchived ? "解除项目归档" : "更新项目"),
                 before, projectState(updated), null);
         return toProjectDetail(updated, "owner");
+    }
+
+    // -----------------------------------------------------------------------
+    // FR-12 归档前结项处置清单
+    // -----------------------------------------------------------------------
+
+    /** 归档必须逐项处置的阻断项：未完成事项 + 待验收/被驳回待整改的交付物。 */
+    private List<Map<String, Object>> archiveBlockers(String projectId) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        List<Map<String, Object>> items = jdbc.queryForList(
+                "SELECT i.id, i.code, i.title, i.status, i.type, i.owner_id, i.due_date, i.blocked, "
+                        + "u.name AS owner_name, s.name AS stage_name "
+                        + "FROM items i LEFT JOIN users u ON u.id = i.owner_id "
+                        + "LEFT JOIN stages s ON s.id = i.stage_id "
+                        + "WHERE i.project_id = ? AND i.status <> 'done' "
+                        + "ORDER BY i.position ASC, i.code ASC, i.id ASC",
+                projectId);
+        for (Map<String, Object> r : items) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            m.put("kind", "item");
+            m.put("id", r.get("id"));
+            m.put("code", r.get("code"));
+            m.put("title", r.get("title"));
+            m.put("status", r.get("status"));
+            m.put("statusLabel", itemStatusLabel(Json.str(r.get("status"))));
+            m.put("type", r.get("type"));
+            m.put("ownerId", r.get("owner_id"));
+            m.put("ownerName", r.get("owner_name"));
+            m.put("stageName", r.get("stage_name"));
+            m.put("blocked", boolValue(r.get("blocked")));
+            m.put("dueDate", r.get("due_date"));
+            m.put("itemId", r.get("id"));
+            m.put("itemCode", r.get("code"));
+            m.put("itemTitle", r.get("title"));
+            m.put("version", null);
+            out.add(m);
+        }
+        List<Map<String, Object>> deliverables = jdbc.queryForList(
+                "SELECT d.id, d.name, d.version, d.status, d.uploaded_by, "
+                        + "i.id AS item_id, i.code AS item_code, i.title AS item_title, "
+                        + "u.name AS owner_name "
+                        + "FROM item_deliverables d JOIN items i ON i.id = d.item_id "
+                        + "LEFT JOIN users u ON u.id = d.uploaded_by "
+                        + "WHERE i.project_id = ? AND d.status IN ('submitted', 'rejected') "
+                        + "ORDER BY i.code ASC, d.created_at ASC, d.id ASC",
+                projectId);
+        for (Map<String, Object> r : deliverables) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            String status = Json.str(r.get("status"));
+            m.put("kind", "deliverable");
+            m.put("id", r.get("id"));
+            m.put("code", r.get("item_code"));
+            m.put("title", r.get("name"));
+            m.put("status", status);
+            m.put("statusLabel", "submitted".equals(status) ? "待验收" : "已驳回，待重新提交");
+            m.put("type", "deliverable");
+            m.put("ownerId", r.get("uploaded_by"));
+            m.put("ownerName", r.get("owner_name"));
+            m.put("stageName", null);
+            m.put("blocked", false);
+            m.put("dueDate", null);
+            m.put("itemId", r.get("item_id"));
+            m.put("itemCode", r.get("item_code"));
+            m.put("itemTitle", r.get("item_title"));
+            m.put("version", r.get("version"));
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static String itemStatusLabel(String status) {
+        if (status == null) return "—";
+        return switch (status) {
+            case "draft" -> "草稿";
+            case "todo" -> "待办";
+            case "doing" -> "进行中";
+            case "review" -> "待验收";
+            case "done" -> "已完成";
+            default -> status;
+        };
+    }
+
+    private static boolean boolValue(Object value) {
+        if (value instanceof Boolean b) return b;
+        if (value instanceof Number n) return n.intValue() != 0;
+        return false;
+    }
+
+    /** 当前可用的后续跟进人：具有写入角色的项目成员（包括项目内 AI 协作成员）。 */
+    private Map<String, Map<String, Object>> followUpMembers(String projectId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT u.id, u.name, u.username, u.type, pm.role "
+                        + "FROM project_members pm JOIN users u ON u.id = pm.user_id "
+                        + "WHERE pm.project_id = ? AND pm.role IN ('owner', 'member') "
+                        + "ORDER BY CASE pm.role WHEN 'owner' THEN 0 ELSE 1 END, u.name ASC",
+                projectId);
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        for (Map<String, Object> r : rows) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.get("id"));
+            m.put("name", r.get("name"));
+            m.put("username", r.get("username"));
+            m.put("type", r.get("type"));
+            m.put("role", r.get("role"));
+            out.put(Json.str(r.get("id")), m);
+        }
+        return out;
+    }
+
+    public Map<String, Object> getArchiveCheck(String projectId) {
+        Map<String, Object> project = requireProjectRow(projectId);
+        boolean archived = ProjectAccessService.isArchived(project);
+        List<Map<String, Object>> blockers = archiveBlockers(projectId);
+        int itemCount = 0;
+        int deliverableCount = 0;
+        for (Map<String, Object> b : blockers) {
+            if ("item".equals(b.get("kind"))) itemCount++;
+            else deliverableCount++;
+        }
+        LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+        out.put("projectId", projectId);
+        out.put("status", project.get("status"));
+        out.put("archived", archived);
+        out.put("canArchive", !archived);
+        out.put("requiresDisposition", !blockers.isEmpty());
+        out.put("blockerCount", blockers.size());
+        out.put("unfinishedItemCount", itemCount);
+        out.put("pendingDeliverableCount", deliverableCount);
+        out.put("blockers", blockers);
+        out.put("followUpMembers", new ArrayList<>(followUpMembers(projectId).values()));
+        out.put("latestRecord", latestArchiveRecord(projectId));
+        out.put("generatedAt", Ids.nowIso());
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> objectMap(Object raw) {
+        return (Map<String, Object>) raw;
+    }
+
+    private static Map<String, Object> issue(String path, String message) {
+        LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+        m.put("path", path);
+        m.put("message", message);
+        return m;
+    }
+
+    private static String blockerKey(String kind, String id) {
+        return kind + ":" + id;
+    }
+
+    private record CloseoutInput(String note, List<Map<String, Object>> resolutions) {}
+
+    /**
+     * 校验 closeout 的结构、处置完整性、跟进人成员资格；只整理数据，不写库。
+     * 所有校验错误一次性汇总为 validation_error details，便于前端逐项定位。
+     */
+    private CloseoutInput validateCloseout(String projectId, Object raw, List<Map<String, Object>> blockers) {
+        List<Map<String, Object>> issues = new ArrayList<>();
+        List<Map<String, Object>> normalized = new ArrayList<>();
+        String note = null;
+        List<?> list = null;
+        if (raw != null) {
+            if (!(raw instanceof Map<?, ?> rawMap)) {
+                throw ApiException.validation(List.of(issue("closeout", "Invalid input: expected object, received array or scalar")));
+            }
+            Map<String, Object> closeout = objectMap(rawMap);
+            for (String key : closeout.keySet()) {
+                if (!"note".equals(key) && !"resolutions".equals(key)) {
+                    issues.add(issue("closeout." + key, "Unrecognized key: " + key));
+                }
+            }
+            if (closeout.containsKey("note") && closeout.get("note") != null) {
+                Object rawNote = closeout.get("note");
+                if (!(rawNote instanceof String s)) {
+                    issues.add(issue("closeout.note", "Invalid input: expected string"));
+                } else {
+                    String t = s.trim();
+                    if (t.length() > 1000) issues.add(issue("closeout.note", "归档说明不能超过 1000 个字符"));
+                    else if (!t.isEmpty()) note = t;
+                }
+            }
+            Object rawList = closeout.get("resolutions");
+            if (rawList != null) {
+                if (!(rawList instanceof List<?> l)) {
+                    issues.add(issue("closeout.resolutions", "Invalid input: expected array"));
+                } else {
+                    list = l;
+                }
+            }
+        }
+        if (blockers.isEmpty()) {
+            if (list != null && !list.isEmpty()) {
+                issues.add(issue("closeout.resolutions", "当前没有待结项的阻断项，不应提交处置项"));
+            }
+        } else if (list == null || list.isEmpty()) {
+            issues.add(issue("closeout.resolutions", "存在未完成事项或待处理交付物，请逐项填写处置方式"));
+        }
+
+        Map<String, Map<String, Object>> validBlockers = new LinkedHashMap<>();
+        for (Map<String, Object> b : blockers) {
+            validBlockers.put(blockerKey(Json.str(b.get("kind")), Json.str(b.get("id"))), b);
+        }
+        Map<String, Map<String, Object>> members = followUpMembers(projectId);
+        Set<String> seen = new HashSet<>();
+        if (list != null) {
+            for (int i = 0; i < list.size(); i++) {
+                String p = "closeout.resolutions[" + i + "]";
+                Object item = list.get(i);
+                if (!(item instanceof Map<?, ?> mRaw)) {
+                    issues.add(issue(p, "Invalid input: expected object"));
+                    continue;
+                }
+                Map<String, Object> m = objectMap(mRaw);
+                for (String key : m.keySet()) {
+                    if (!Set.of("kind", "id", "disposition", "note", "followUpOwnerId").contains(key)) {
+                        issues.add(issue(p + "." + key, "Unrecognized key: " + key));
+                    }
+                }
+                String kind = closeoutString(issues, m, p, "kind", true, 16);
+                String id = closeoutString(issues, m, p, "id", true, 64);
+                String disposition = closeoutString(issues, m, p, "disposition", true, 16);
+                String noteText = closeoutString(issues, m, p, "note", true, 500);
+                String followId = closeoutString(issues, m, p, "followUpOwnerId", false, 64);
+
+                if (kind != null && !"item".equals(kind) && !"deliverable".equals(kind)) {
+                    issues.add(issue(p + ".kind", "处置项类型只能是 item 或 deliverable"));
+                }
+                if (disposition != null && !"carry_over".equals(disposition) && !"waived".equals(disposition)) {
+                    issues.add(issue(p + ".disposition", "处置方式只能是 carry_over（后续跟进）或 waived（不再推进）"));
+                }
+                if (noteText != null && noteText.isEmpty()) {
+                    issues.add(issue(p + ".note", "请填写处置说明"));
+                }
+                String followName = null;
+                if ("carry_over".equals(disposition)) {
+                    if (followId == null || followId.isEmpty()) {
+                        issues.add(issue(p + ".followUpOwnerId", "选择后续跟进时必须指定项目内的跟进人"));
+                    } else if (members.containsKey(followId)) {
+                        followName = Json.str(members.get(followId).get("name"));
+                    } else {
+                        issues.add(issue(p + ".followUpOwnerId", "跟进人必须是当前项目负责人或具有写入权限的成员"));
+                    }
+                } else if ("waived".equals(disposition) && followId != null && !followId.isEmpty()) {
+                    issues.add(issue(p + ".followUpOwnerId", "不再推进的处置项不应指定跟进人"));
+                }
+                if (kind != null && id != null && !id.isEmpty()) {
+                    String key = blockerKey(kind, id);
+                    if (!seen.add(key)) {
+                        issues.add(issue(p + ".id", "同一阻断项只能处置一次：" + key));
+                    } else if (!validBlockers.containsKey(key)) {
+                        issues.add(issue(p + ".id", "该处置项不是当前项目的待结项阻断项：" + key));
+                    }
+                }
+                LinkedHashMap<String, Object> r = new LinkedHashMap<>();
+                r.put("kind", kind);
+                r.put("id", id);
+                r.put("disposition", disposition);
+                r.put("note", noteText == null ? "" : noteText.trim());
+                r.put("followUpOwnerId", "carry_over".equals(disposition) ? followId : null);
+                r.put("followUpOwnerName", followName);
+                normalized.add(r);
+            }
+            for (Map<String, Object> b : blockers) {
+                String key = blockerKey(Json.str(b.get("kind")), Json.str(b.get("id")));
+                if (!seen.contains(key)) {
+                    issues.add(issue("closeout.resolutions", "缺少处置项：" + b.get("code") + " · " + b.get("title")));
+                }
+            }
+        }
+        if (!issues.isEmpty()) throw ApiException.validation(issues);
+        return new CloseoutInput(note, normalized);
+    }
+
+    private static String closeoutString(List<Map<String, Object>> issues, Map<String, Object> m,
+                                         String path, String key, boolean required, int max) {
+        Object v = m.get(key);
+        if (v == null) {
+            if (required) issues.add(issue(path + "." + key, "缺少必填字段"));
+            return null;
+        }
+        if (!(v instanceof String s)) {
+            issues.add(issue(path + "." + key, "Invalid input: expected string"));
+            return null;
+        }
+        String t = s.trim();
+        if (required && t.isEmpty()) {
+            issues.add(issue(path + "." + key, "不能为空"));
+            return null;
+        }
+        if (t.length() > max) {
+            issues.add(issue(path + "." + key, "内容过长，最多 " + max + " 个字符"));
+            return null;
+        }
+        return t;
+    }
+
+    private Map<String, Object> archiveProject(AuthUser actor, Map<String, Object> project,
+                                                Object rawCloseout, String ip) {
+        String projectId = Json.str(project.get("id"));
+        Map<String, Object> before = projectState(project);
+        List<Map<String, Object>> blockers = archiveBlockers(projectId);
+        Map<String, Map<String, Object>> blockerByKey = new LinkedHashMap<>();
+        for (Map<String, Object> b : blockers) {
+            blockerByKey.put(blockerKey(Json.str(b.get("kind")), Json.str(b.get("id"))), b);
+        }
+        CloseoutInput closeout = validateCloseout(projectId, rawCloseout, blockers);
+        String now = Ids.nowIso();
+        String recordId = Ids.newId("arc");
+        jdbc.update("INSERT INTO project_archive_records (id, project_id, archived_by, archived_by_name, archived_at, closeout_note, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                recordId, projectId, actor.id, actor.name, now, closeout.note(), now);
+        List<Map<String, Object>> auditRows = new ArrayList<>();
+        int carry = 0;
+        int waived = 0;
+        for (Map<String, Object> r : closeout.resolutions()) {
+            String key = blockerKey(Json.str(r.get("kind")), Json.str(r.get("id")));
+            Map<String, Object> b = blockerByKey.get(key);
+            jdbc.update("INSERT INTO project_archive_resolutions (id, archive_id, project_id, blocker_kind, blocker_id, "
+                            + "blocker_code, blocker_title, blocker_status, disposition, note, follow_up_owner_id, "
+                            + "follow_up_owner_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    Ids.newId("ars"), recordId, projectId, b.get("kind"), b.get("id"), b.get("code"), b.get("title"),
+                    b.get("status"), r.get("disposition"), r.get("note"), r.get("followUpOwnerId"),
+                    r.get("followUpOwnerName"), now);
+            if ("carry_over".equals(r.get("disposition"))) carry++;
+            else waived++;
+            LinkedHashMap<String, Object> ar = new LinkedHashMap<>();
+            ar.put("kind", b.get("kind"));
+            ar.put("blockerId", b.get("id"));
+            ar.put("code", b.get("code"));
+            ar.put("title", b.get("title"));
+            ar.put("disposition", r.get("disposition"));
+            ar.put("note", r.get("note"));
+            ar.put("followUpOwnerId", r.get("followUpOwnerId"));
+            ar.put("followUpOwnerName", r.get("followUpOwnerName"));
+            auditRows.add(ar);
+        }
+        jdbc.update("UPDATE projects SET status = 'archived', updated_at = ? WHERE id = ?", now, projectId);
+        Map<String, Object> updated = requireProjectRow(projectId);
+        String label = Json.str(project.get("project_key")) + " · " + updated.get("name");
+        LinkedHashMap<String, Object> extra = new LinkedHashMap<>();
+        extra.put("archiveRecordId", recordId);
+        extra.put("closeoutNote", closeout.note());
+        extra.put("blockerCount", blockers.size());
+        extra.put("carryOverCount", carry);
+        extra.put("waivedCount", waived);
+        extra.put("resolutions", auditRows);
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, "archive", label)
+                        .target("project", projectId, label).project(projectId).ip(ip),
+                blockers.isEmpty() ? "归档项目（无需结项处置）" : "归档项目（已逐项结项处置）",
+                before, projectState(updated), extra);
+        return toProjectDetail(updated, "owner");
+    }
+
+    private Map<String, Object> latestArchiveRecord(String projectId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT * FROM project_archive_records WHERE project_id = ? "
+                        + "ORDER BY archived_at DESC, created_at DESC, id DESC LIMIT 1", projectId);
+        if (rows.isEmpty()) return null;
+        Map<String, Object> r = rows.get(0);
+        String archiveId = Json.str(r.get("id"));
+        List<Map<String, Object>> resolutionRows = jdbc.queryForList(
+                "SELECT * FROM project_archive_resolutions WHERE archive_id = ? ORDER BY created_at ASC, blocker_kind DESC, blocker_code ASC, id ASC",
+                archiveId);
+        List<Map<String, Object>> resolutions = new ArrayList<>();
+        int carry = 0;
+        int waived = 0;
+        for (Map<String, Object> rr : resolutionRows) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            m.put("kind", rr.get("blocker_kind"));
+            m.put("blockerId", rr.get("blocker_id"));
+            m.put("code", rr.get("blocker_code"));
+            m.put("title", rr.get("blocker_title"));
+            m.put("status", rr.get("blocker_status"));
+            String disposition = Json.str(rr.get("disposition"));
+            m.put("disposition", disposition);
+            m.put("note", rr.get("note"));
+            if (rr.get("follow_up_owner_id") == null) m.put("followUpOwner", null);
+            else {
+                LinkedHashMap<String, Object> owner = new LinkedHashMap<>();
+                owner.put("id", rr.get("follow_up_owner_id"));
+                owner.put("name", rr.get("follow_up_owner_name"));
+                m.put("followUpOwner", owner);
+            }
+            if ("carry_over".equals(disposition)) carry++;
+            else if ("waived".equals(disposition)) waived++;
+            resolutions.add(m);
+        }
+        LinkedHashMap<String, Object> archivedBy = new LinkedHashMap<>();
+        archivedBy.put("id", r.get("archived_by"));
+        archivedBy.put("name", r.get("archived_by_name"));
+        LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+        out.put("id", archiveId);
+        out.put("projectId", r.get("project_id"));
+        out.put("archivedBy", archivedBy);
+        out.put("archivedAt", r.get("archived_at"));
+        out.put("note", r.get("closeout_note"));
+        out.put("blockerCount", resolutions.size());
+        out.put("carryOverCount", carry);
+        out.put("waivedCount", waived);
+        out.put("resolutions", resolutions);
+        return out;
     }
 
     private void assertUserExists(String userId) {
