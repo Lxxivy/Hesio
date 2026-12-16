@@ -74,6 +74,11 @@ export function downloadProjectBackupPackage(projectId) {
   return download(endpoints.projectData.backupPackage(projectId), null, `hesio-backup-package-${projectId}.zip`)
 }
 
+/** GET /projects/:id/calendar.ics → 项目事项截止日期日历（RFC 5545，全部未取消状态） */
+export function downloadProjectCalendar(projectId) {
+  return download(endpoints.projectData.calendar(projectId), { scope: 'all' }, `hesio-calendar-${projectId}.ics`)
+}
+
 /**
  * POST /projects/restore，backupText 必须是备份文件的原始文本（或由服务端直接导出的 JSON 字符串）。
  * → { project, restore: { restored, skippedMembers, skippedAgents, ... } }

@@ -14,6 +14,7 @@ import { listProjects } from '@/api/projects'
 import {
   downloadProjectBackup,
   downloadProjectBackupPackage,
+  downloadProjectCalendar,
   exportProject,
   restoreProjectBackup,
   restoreProjectBackupPackage,
@@ -321,6 +322,21 @@ async function handleBackup() {
     const { blob, filename } = await downloadProjectBackup(project.id)
     triggerBrowserDownload(blob, filename || `hesio-backup-${fileStem(project)}.json`)
     notifySuccess('完整备份已生成并下载，请妥善保管备份文件')
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    dataBusy.value = ''
+  }
+}
+
+async function handleCalendarExport() {
+  const project = selectedDataProject.value
+  if (!project || dataBusy.value) return
+  dataBusy.value = 'calendar'
+  try {
+    const { blob, filename } = await downloadProjectCalendar(project.id)
+    triggerBrowserDownload(blob, filename || `hesio-calendar-${fileStem(project)}.ics`)
+    notifySuccess('已导出项目日历（.ics），可导入到日历应用')
   } catch (error) {
     notifyError(error)
   } finally {
@@ -652,6 +668,16 @@ onMounted(async () => {
             >
               <Icon name="file" :size="14" />
               导出事项 CSV
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm data-export-calendar"
+              :disabled="!dataProjectId || !!dataBusy"
+              title="按事项截止日期导出 RFC 5545 日历文件，可导入日历应用；不含已取消事项"
+              @click="handleCalendarExport"
+            >
+              <Icon name="file" :size="14" />
+              {{ dataBusy === 'calendar' ? '正在生成日历…' : '导出项目日历（.ics）' }}
             </button>
             <button
               type="button"

@@ -52,11 +52,13 @@ import { runBackupPackageChecks } from './e2e/backup-package-checks.mjs';
 import { runDateChecks } from './e2e/date-checks.mjs';
 import { runAccountChecks } from './e2e/account-checks.mjs';
 import { runProfileChecks } from './e2e/profile-checks.mjs';
+import { runCalendarChecks } from './e2e/calendar-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 import { runDeliverableUiChecks } from './e2e/ui-deliverable-checks.mjs';
 import { runAccountUiChecks } from './e2e/ui-account-checks.mjs';
 import { runProfileUiChecks } from './e2e/ui-profile-checks.mjs';
+import { runCalendarUiChecks } from './e2e/ui-calendar-checks.mjs';
 
 const USAGE = [
   'Hesio 端到端验证脚本（Spring Boot + MySQL 8）',
@@ -430,6 +432,8 @@ async function main() {
     await runAccountChecks();
     // --- 个人资料（姓名/邮箱自助更新：字段白名单、校验原子性、简称与登录凭据联动、审计与会话保持） ---
     await runProfileChecks();
+    // --- 第 7 轮：项目日历 .ics 导出（RFC 5545 / UTF-8 折行 / 截止日期过滤 / 成员只读边界 / 归档只读） ---
+    await runCalendarChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
@@ -445,6 +449,8 @@ async function main() {
       await runAccountUiChecks();
       // --- 第 5 轮 个人资料真实浏览器全流程（编辑资料弹层 / 本地与服务端校验 / 取消重开 / 保存持久化 / 清空邮箱） ---
       await runProfileUiChecks();
+      // --- 第 7 轮 项目日历 .ics 真实浏览器全流程（设置数据面板 / owner+member+viewer 真实下载 / owner 专属备份边界） ---
+      await runCalendarUiChecks();
     } else {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }

@@ -161,6 +161,7 @@ export const endpoints = {
     export: (projectId) => `/projects/${seg(projectId)}/export`,
     backup: (projectId) => `/projects/${seg(projectId)}/backup`,
     backupPackage: (projectId) => `/projects/${seg(projectId)}/backup-package`,
+    calendar: (projectId) => `/projects/${seg(projectId)}/calendar.ics`,
     restore: () => '/projects/restore',
     restorePackage: () => '/projects/restore-package',
   },
