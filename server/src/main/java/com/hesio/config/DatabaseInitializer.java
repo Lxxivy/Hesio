@@ -48,6 +48,7 @@ public class DatabaseInitializer {
         migratePlanChangeColumns();
         migrateNotificationColumns();
         migrateItemColumns();
+        migrateItemParentFk();
         migrateItemStatusCheck();
         migrateNotificationKindChecks();
         migrateContributionColumns();
@@ -98,6 +99,7 @@ public class DatabaseInitializer {
      */
     private void migrateItemColumns() {
         Map<String, String> columns = new LinkedHashMap<>();
+        columns.put("parent_id", "VARCHAR(64) NULL");
         columns.put("waiting_on", "VARCHAR(200) NULL");
         columns.put("cancel_reason", "TEXT NULL");
         columns.put("cancelled_at", "VARCHAR(32) NULL");
@@ -112,6 +114,23 @@ public class DatabaseInitializer {
                 jdbc.execute("ALTER TABLE items ADD COLUMN " + col.getKey() + " " + col.getValue());
                 log.info("migrated items: added {} column", col.getKey());
             }
+        }
+    }
+
+    /**
+     * FR-03 事项层级：旧库 items 没有 parent_id；补列后还需补自引用外键，删除上级时自动解除下级归属。
+     * 新库 schema.sql 已包含二者；所有步骤均按 information_schema 幂等判断。
+     */
+    private void migrateItemParentFk() {
+        Integer exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS"
+                        + " WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'items'"
+                        + " AND CONSTRAINT_TYPE = 'FOREIGN KEY' AND CONSTRAINT_NAME = 'fk_items_parent'",
+                Integer.class);
+        if (exists == null || exists == 0) {
+            jdbc.execute("ALTER TABLE items ADD CONSTRAINT fk_items_parent"
+                    + " FOREIGN KEY (parent_id) REFERENCES items(id) ON DELETE SET NULL");
+            log.info("migrated items: added fk_items_parent foreign key");
         }
     }
 

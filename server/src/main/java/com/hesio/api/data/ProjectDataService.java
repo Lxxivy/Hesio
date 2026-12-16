@@ -98,8 +98,9 @@ public class ProjectDataService {
     /** 仅导出事项明细的扁平 CSV（UTF-8 BOM 便于表格软件识别中文）。 */
     public String exportItemsCsv(String projectId) {
         List<Map<String, Object>> items = jdbc.queryForList(
-                "SELECT i.*, o.name AS owner_name, s.name AS stage_name FROM items i "
+                "SELECT i.*, o.name AS owner_name, s.name AS stage_name, par.code AS parent_code FROM items i "
                         + "LEFT JOIN users o ON o.id = i.owner_id LEFT JOIN stages s ON s.id = i.stage_id "
+                        + "LEFT JOIN items par ON par.id = i.parent_id "
                         + "WHERE i.project_id = ? ORDER BY i.position ASC, i.code ASC", projectId);
         Map<String, String> accept = new HashMap<>();
         for (Map<String, Object> r : jdbc.queryForList(
@@ -118,7 +119,7 @@ public class ProjectDataService {
         }
         StringBuilder sb = new StringBuilder("\uFEFF");
         sb.append(String.join(",", List.of("编号", "标题", "类型", "状态", "阶段", "负责人", "验收完成/总数",
-                "依赖", "截止日期", "是否阻塞", "阻塞原因", "创建时间", "更新时间"))).append("\r\n");
+                "依赖", "截止日期", "是否阻塞", "阻塞原因", "创建时间", "更新时间", "上级事项"))).append("\r\n");
         for (Map<String, Object> it : items) {
             String id = str(it.get("id"));
             Object[] cells = {
@@ -127,6 +128,7 @@ public class ProjectDataService {
                     deps.containsKey(id) ? String.join("; ", deps.get(id)) : "",
                     it.get("due_date"), flag(it.get("blocked")) == 1 ? "是" : "否", it.get("block_reason"),
                     it.get("created_at"), it.get("updated_at"),
+                    it.get("parent_code") == null ? "" : it.get("parent_code"),
             };
             StringBuilder line = new StringBuilder();
             for (int i = 0; i < cells.length; i++) {
@@ -277,12 +279,17 @@ public class ProjectDataService {
 
         // ----- items with regenerated ids + codes (prefix follows the restored project's key)
         Map<String, String> itemMap = new LinkedHashMap<>();
+        Map<String, String> originalParentByNewId = new LinkedHashMap<>();
         String prefix = newKey.toUpperCase(Locale.ROOT) + "-";
         int seq = 0;
         for (Map<String, Object> it : rowsOf(data, "items")) {
             seq++;
             String itemId = Ids.newId("item");
             itemMap.put(str(it.get("id")), itemId);
+            String originalParentId = str(it.get("parent_id"));
+            if (originalParentId != null && !originalParentId.isBlank()) {
+                originalParentByNewId.put(itemId, originalParentId);
+            }
             String code = prefix + String.format(Locale.ROOT, "%04d", seq);
             String type = str(it.get("type"));
             if (!ITEM_TYPES.contains(type)) type = "task";
@@ -306,6 +313,22 @@ public class ProjectDataService {
                     mapUser(str(it.get("cancelled_by")), snapshot, targetIdByUsername, targetUsernameById),
                     str(it.get("reopened_at")),
                     intVal(it.get("position"), seq - 1), nowOr(it.get("created_at"), now), nowOr(it.get("updated_at"), now));
+        }
+        // FR-03：恢复时把父级引用同步重映射到新主键；未知/自引用边丢弃，防御损坏备份形成环。
+        Map<String, String> restoredParent = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : originalParentByNewId.entrySet()) {
+            String mappedParent = itemMap.get(e.getValue());
+            if (mappedParent == null || mappedParent.equals(e.getKey())) continue;
+            restoredParent.put(e.getKey(), mappedParent);
+            jdbc.update("UPDATE items SET parent_id = ? WHERE id = ?", mappedParent, e.getKey());
+        }
+        for (String start : itemMap.values()) {
+            Set<String> seen = new HashSet<>();
+            String cursor = start;
+            while (cursor != null) {
+                if (!seen.add(cursor)) throw invalidBackup("备份数据中的事项层级存在循环引用，无法恢复");
+                cursor = restoredParent.get(cursor);
+            }
         }
         for (Map<String, Object> a : rowsOf(data, "acceptance")) {
             String itemId = itemMap.get(str(a.get("item_id")));

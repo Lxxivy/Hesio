@@ -6,7 +6,7 @@ import { api, ctx, expectError, expectKeys, expectStatus, makeSession, runCheck 
 import { mysqlQuery } from './db-mysql.mjs'
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
-const csvHeader = ['编号', '标题', '类型', '状态', '阶段', '负责人', '验收完成/总数', '依赖', '截止日期', '是否阻塞', '阻塞原因', '创建时间', '更新时间']
+const csvHeader = ['编号', '标题', '类型', '状态', '阶段', '负责人', '验收完成/总数', '依赖', '截止日期', '是否阻塞', '阻塞原因', '创建时间', '更新时间', '上级事项']
 const userPublicKeys = ['avatar_color', 'id', 'name', 'short_name', 'title', 'type', 'username']
 
 /** RFC 4180 解析（支持 BOM / 引号 / 转义双引号 / 字段内换行 / CRLF）。 */
@@ -202,8 +202,8 @@ export async function runDataChecks() {
       c.ok(rawCsv.status === 200 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf, 'CSV 原始响应以 UTF-8 BOM（EF BB BF）开头')
       const rows = parseCsv(csvRes.text)
       c.eq(rows.length, 4, 'CSV 共 4 行（表头 + 3 条事项）')
-      c.eq((rows[0] ?? []).join('|'), csvHeader.join('|'), 'CSV 表头 13 列')
-      c.ok(rows.every((r) => r.length === 13), 'CSV 每行列数均为 13')
+        c.eq((rows[0] ?? []).join('|'), csvHeader.join('|'), 'CSV 表头 14 列（含 FR-03 上级事项）')
+        c.ok(rows.every((r) => r.length === 14), 'CSV 每行列数均为 14')
       const byCode = Object.fromEntries(rows.slice(1).map((r) => [r[0], r]))
       const rowA = byCode[fx.itemA?.code]
       const rowB = byCode[fx.itemB?.code]
@@ -233,7 +233,7 @@ export async function runDataChecks() {
     if (expectStatus(c, vCsv, 200, 'viewer 可导出 CSV')) c.eq(parseCsv(vCsv.text).length, 4, 'viewer CSV 同样 3 条事项')
 
     fx.ready = Boolean(fx.pid && fx.itemA?.id && fx.itemB?.id && fx.itemC?.id && fx.agentId)
-    c.note(`项目 ${fx.key}（${fx.pid}）：用户 owner/member/viewer/outsider/restorer 各 1；事项 3（A doing+2 验收+委派 AI、B milestone 依赖 A 含逗号引号标题、C draft 以=开头）、资料卡 1（小数坐标 120.5/80.25）、讨论 1+消息 2、AI 成员 1、委派 1；导出权限 owner(含审计)/member/viewer(不含审计)；CSV 4 行×13 列解析通过，公式注入加 ' 前缀，引号转义正确`)
+        c.note(`项目 ${fx.key}（${fx.pid}）：用户 owner/member/viewer/outsider/restorer 各 1；事项 3（A doing+2 验收+委派 AI、B milestone 依赖 A 含逗号引号标题、C draft 以=开头）、资料卡 1（小数坐标 120.5/80.25）、讨论 1+消息 2、AI 成员 1、委派 1；导出权限 owner(含审计)/member/viewer(不含审计)；CSV 4 行×14 列解析通过，公式注入加 ' 前缀，引号转义正确`)
   })
 
   await runCheck(G, 'DT-02', '备份：仅 owner 可下载；hesio.backup.v1 + version 1 + sha256 校验和；附件头；范围含审计与全部协作数据且不含凭证；连续备份校验和稳定', async (c) => {

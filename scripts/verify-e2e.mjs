@@ -43,6 +43,7 @@ import { runResourcesChecks } from './e2e/resources-checks.mjs';
 import { runImpactChecks } from './e2e/impact-checks.mjs';
 import { runArchiveChecks } from './e2e/archive-checks.mjs';
 import { runArchiveCloseoutChecks } from './e2e/archive-closeout-checks.mjs';
+import { runHierarchyChecks } from './e2e/hierarchy-checks.mjs';
 import { runLifecycleChecks } from './e2e/lifecycle-checks.mjs';
 import { runPlanVersionChecks } from './e2e/plan-version-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
@@ -404,6 +405,8 @@ async function main() {
     await runLifecycleChecks();
     // --- FR-09 计划版本与基线重核（批准快照 / 基线陈旧拦截 / rebase 保留意图 / 依赖差异与审计）
     await runPlanVersionChecks();
+    // --- FR-03 事项层级与分解（父子读模型 / 环与权限校验 / 子树移动 / 导出备份恢复重映射） ---
+    await runHierarchyChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---

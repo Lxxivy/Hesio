@@ -43,10 +43,12 @@ public class ItemsService {
             "SELECT i.*, "
                     + "s.stage_key AS st_key, s.name AS st_name, s.sort_order AS st_order, "
                     + "s.start_date AS st_start, s.end_date AS st_end, "
+                    + "p.code AS parent_code, p.title AS parent_title, p.status AS parent_status, p.type AS parent_type, "
                     + "o.id AS u_owner_id, o.name AS u_owner_name, o.short_name AS u_owner_short, "
                     + "rv.id AS u_reviewer_id, rv.name AS u_reviewer_name, rv.short_name AS u_reviewer_short "
                     + "FROM items i "
                     + "LEFT JOIN stages s ON s.id = i.stage_id "
+                    + "LEFT JOIN items p ON p.id = i.parent_id "
                     + "LEFT JOIN users o ON o.id = i.owner_id "
                     + "LEFT JOIN users rv ON rv.id = i.reviewer_id";
 
@@ -129,6 +131,35 @@ public class ItemsService {
         if (rows.isEmpty()) throw ApiException.badRequest("阶段不属于该项目");
     }
 
+    /**
+     * FR-03：直接上级必须存在且属于同一项目；只允许单父级，禁止把自己或自己的后代设为上级。
+     * 校验沿候选上级的父链回溯（防御已有脏数据成环），更新/创建事务内执行。
+     */
+    private void assertValidParent(String projectId, String itemId, String parentId) {
+        if (parentId == null) return;
+        if (parentId.equals(itemId)) {
+            throw new ApiException(409, "hierarchy_cycle", "事项不能成为自己的上级");
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, project_id, parent_id FROM items WHERE id = ?", parentId);
+        if (rows.isEmpty()) throw ApiException.badRequest("上级事项不存在：" + parentId);
+        if (!Objects.equals(Json.str(rows.get(0).get("project_id")), projectId)) {
+            throw ApiException.badRequest("上级事项必须属于同一项目");
+        }
+        Set<String> visited = new HashSet<>();
+        visited.add(itemId);
+        String cursor = parentId;
+        while (cursor != null) {
+            if (!visited.add(cursor)) {
+                throw new ApiException(409, "hierarchy_cycle", "不能把事项挂到自己的下级，事项层级不能形成环");
+            }
+            List<Map<String, Object>> chain = jdbc.queryForList(
+                    "SELECT parent_id FROM items WHERE id = ?", cursor);
+            if (chain.isEmpty()) break;
+            cursor = Json.str(chain.get(0).get("parent_id"));
+        }
+    }
+
     // -----------------------------------------------------------------------
     // DTO conversion
     // -----------------------------------------------------------------------
@@ -197,6 +228,19 @@ public class ItemsService {
         } else {
             out.put("stage", null);
         }
+        String parentId = Json.str(row.get("parent_id"));
+        out.put("parentId", parentId);
+        Map<String, Object> parent = null;
+        if (hasValue(parentId) && row.get("parent_code") != null) {
+            LinkedHashMap<String, Object> p = new LinkedHashMap<>();
+            p.put("id", parentId);
+            p.put("code", row.get("parent_code"));
+            p.put("title", row.get("parent_title"));
+            p.put("status", row.get("parent_status"));
+            p.put("type", row.get("parent_type"));
+            parent = p;
+        }
+        out.put("parent", parent);
 
         out.put("owner", userRef(Json.str(row.get("owner_id")), Json.str(row.get("u_owner_name")), Json.str(row.get("u_owner_short"))));
         out.put("reviewer", userRef(Json.str(row.get("reviewer_id")), Json.str(row.get("u_reviewer_name")), Json.str(row.get("u_reviewer_short"))));
@@ -311,6 +355,9 @@ public class ItemsService {
         List<Map<String, Object>> unmet = unmetUpstream(id);
         out.put("dependenciesMet", unmet.isEmpty());
         out.put("unmetDependencies", unmet);
+        out.put("children", itemRefs(
+                "SELECT id, code, title, status, type FROM items WHERE parent_id = ? ORDER BY position ASC, code ASC",
+                id));
         out.put("createdAt", row.get("created_at"));
         out.put("updatedAt", row.get("updated_at"));
         return out;
@@ -655,6 +702,7 @@ public class ItemsService {
         m.put("type", row.get("type"));
         m.put("status", row.get("status"));
         m.put("stageId", row.get("stage_id"));
+        m.put("parentId", row.get("parent_id"));
         m.put("ownerId", row.get("owner_id"));
         m.put("reviewerId", row.get("reviewer_id"));
         m.put("description", row.get("description"));
@@ -688,6 +736,9 @@ public class ItemsService {
         assertProjectMember(projectId, ownerId, "负责人");
         String reviewerId = Json.str(input.get("reviewerId"));
         if (hasValue(reviewerId)) assertProjectMember(projectId, reviewerId, "验收人");
+        String parentId = Json.str(input.get("parentId"));
+        if (hasValue(parentId)) assertValidParent(projectId, null, parentId);
+        else parentId = null;
 
         String stageId;
         if (input.containsKey("stageId")) stageId = Json.str(input.get("stageId"));
@@ -736,11 +787,11 @@ public class ItemsService {
 
         try {
             jdbc.update(
-                    "INSERT INTO items (id, code, project_id, stage_id, title, type, status, owner_id, "
+                    "INSERT INTO items (id, code, project_id, stage_id, parent_id, title, type, status, owner_id, "
                             + "reviewer_id, description, due_date, blocked, block_reason, collaborator_ids, tags, "
                             + "position, created_at, updated_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, ?, ?)",
-                    itemId, code, projectId, stageId, title, type, status, ownerId, reviewerId,
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, ?, ?)",
+                    itemId, code, projectId, stageId, parentId, title, type, status, ownerId, reviewerId,
                     description, dueDate, blocked ? 1 : 0, blocked ? blockReason : null, tagsJson, now, now);
 
             for (int index = 0; index < acceptance.size(); index++) {
@@ -794,6 +845,11 @@ public class ItemsService {
         if (hasValue(reviewerId)) assertProjectMember(projectId, reviewerId, "验收人");
         String stageId = Json.str(input.get("stageId"));
         if (hasValue(stageId)) assertStageInProject(projectId, stageId);
+        String parentId = Json.str(input.get("parentId"));
+        if (input.containsKey("parentId")) {
+            if (!hasValue(parentId)) parentId = null;
+            else assertValidParent(projectId, itemId, parentId);
+        }
 
         Map<String, Object> before = itemState(item);
         List<String> sets = new ArrayList<>();
@@ -842,6 +898,10 @@ public class ItemsService {
         if (input.containsKey("stageId")) {
             sets.add("stage_id = ?");
             params.add(input.get("stageId"));
+        }
+        if (input.containsKey("parentId")) {
+            sets.add("parent_id = ?");
+            params.add(parentId);
         }
         if (input.containsKey("ownerId")) {
             sets.add("owner_id = ?");

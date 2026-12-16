@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
@@ -81,6 +81,7 @@ const create = reactive({
     status: 'todo',
     ownerId: '',
     stageId: '',
+    parentId: '',
     dueDate: '',
     acceptance: '完成并通过验收',
   },
@@ -158,12 +159,15 @@ watch(
   [() => route.query.new, canWrite, () => state.loading],
   ([flag, writable, loading]) => {
     if (!flag || loading || create.open) return
-    if (writable) openCreate('todo')
+    const parent = typeof route.query.parent === 'string' ? route.query.parent : ''
+    if (writable) openCreate('todo', parent)
     else notifyError('只读成员不能新建事项')
-    setQuery({ new: null })
+    setQuery({ new: null, parent: null })
   },
   { immediate: true },
 )
+
+const parentOptions = ref([])
 
 const workItems = computed(() =>
   state.items.filter((item) => item.type !== 'milestone'),
@@ -228,7 +232,7 @@ function clearFilters() {
   })
 }
 
-function openCreate(status) {
+async function openCreate(status, parentId = '') {
   if (!canWrite.value) return
   create.open = true
   create.error = ''
@@ -242,8 +246,16 @@ function openCreate(status) {
     ''
   create.form.stageId =
     state.project?.currentStage?.id || state.project?.stages?.[0]?.id || ''
+  create.form.parentId = parentId || ''
   create.form.dueDate = ''
   create.form.acceptance = '完成并通过验收'
+  // 看板筛选后 state.items 可能不完整；打开弹层时取全量项目事项供选择上级。
+  parentOptions.value = state.items.filter((it) => it.projectId === projectId.value || it.projectId == null)
+  try {
+    parentOptions.value = await fetchAllItems({ project: projectId.value })
+  } catch {
+    // 取不到全量时沿用当前列表，不阻断新建。
+  }
 }
 
 function closeCreate() {
@@ -281,6 +293,7 @@ async function submitCreate() {
       status: create.form.status,
       ownerId: create.form.ownerId,
       stageId: create.form.stageId,
+      parentId: create.form.parentId || null,
       dueDate: create.form.dueDate || null,
       acceptance: [{ text: acceptance }],
     })
@@ -577,6 +590,19 @@ async function submitCreate() {
                 placeholder="至少一条"
               />
             </div>
+          </div>
+
+          <div>
+            <label class="label" for="np-parent">上级事项（可选）</label>
+            <select id="np-parent" v-model="create.form.parentId" class="field">
+              <option value="">无上级（顶层事项）</option>
+              <option v-for="p in parentOptions" :key="p.id" :value="p.id">
+                {{ p.code }} · {{ p.title }}
+              </option>
+            </select>
+            <p v-if="create.form.parentId" class="parent-hint">
+              将创建为所选事项的子事项，可在事项详情查看层级关系。
+            </p>
           </div>
 
           <div v-if="create.error" class="note note--warn">{{ create.error }}</div>
@@ -1021,5 +1047,12 @@ async function submitCreate() {
 .modal-foot .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.parent-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--txt-3);
 }
 </style>

@@ -343,6 +343,11 @@ public class ItemsController {
         if (stageId != null) checkLen(v, "stageId", stageId, 1, scoped ? null : "必须指定阶段", 0);
         out.put("stageId", stageId);
 
+        // FR-03：可选的直接上级事项；null 或未传表示顶层。
+        String parentId = str(v, "parentId", raw, "parentId", false, true, true);
+        if (parentId != null) checkLen(v, "parentId", parentId, 1, "上级事项不能为空", 64);
+        out.put("parentId", parentId);
+
         String ownerId = str(v, "ownerId", raw, "ownerId", !scoped, scoped, false);
         if (ownerId != null) checkLen(v, "ownerId", ownerId, 1, scoped ? null : "必须指定负责人", 0);
         out.put("ownerId", ownerId);
@@ -396,6 +401,11 @@ public class ItemsController {
             String sid = str(v, "stageId", raw, "stageId", false, true, false);
             checkLen(v, "stageId", sid, 1, null, 0);
             out.put("stageId", sid);
+        }
+        if (raw.containsKey("parentId")) {
+            String parentId = str(v, "parentId", raw, "parentId", false, true, true);
+            if (parentId != null) checkLen(v, "parentId", parentId, 1, "上级事项不能为空", 64);
+            out.put("parentId", parentId);
         }
         if (raw.containsKey("ownerId")) {
             String oid = str(v, "ownerId", raw, "ownerId", false, false, false);
@@ -533,6 +543,7 @@ public class ItemsController {
         input.put("status", body.get("status"));
         input.put("description", body.get("description"));
         input.put("stageId", body.get("stageId"));
+        input.put("parentId", body.get("parentId"));
         input.put("ownerId", body.get("ownerId"));
         input.put("reviewerId", body.get("reviewerId"));
         input.put("dueDate", body.get("dueDate"));

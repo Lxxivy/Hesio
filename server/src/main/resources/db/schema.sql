@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS items (
   code             VARCHAR(64) NOT NULL,
   project_id       VARCHAR(64) NOT NULL,
   stage_id         VARCHAR(64),
+  -- FR-03 事项分解：直接上级事项（同一项目，单父级；顶层为 NULL）。
+  parent_id        VARCHAR(64),
   title            VARCHAR(500) NOT NULL,
   type             VARCHAR(16) NOT NULL DEFAULT 'task' CHECK (type IN ('task', 'milestone', 'decision')),
   status           VARCHAR(16) NOT NULL DEFAULT 'todo' CHECK (status IN ('draft', 'todo', 'doing', 'review', 'done', 'cancelled')),
@@ -105,12 +107,14 @@ CREATE TABLE IF NOT EXISTS items (
   updated_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
   CONSTRAINT fk_items_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
   CONSTRAINT fk_items_stage FOREIGN KEY (stage_id) REFERENCES stages(id) ON DELETE SET NULL,
+  CONSTRAINT fk_items_parent FOREIGN KEY (parent_id) REFERENCES items(id) ON DELETE SET NULL,
   CONSTRAINT fk_items_owner FOREIGN KEY (owner_id) REFERENCES users(id),
   CONSTRAINT fk_items_reviewer FOREIGN KEY (reviewer_id) REFERENCES users(id),
   UNIQUE KEY uq_items_project_code (project_id, code),
   INDEX idx_items_project_status (project_id, status),
   INDEX idx_items_owner (owner_id),
-  INDEX idx_items_stage (stage_id)
+  INDEX idx_items_stage (stage_id),
+  INDEX idx_items_parent (parent_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS item_dependencies (

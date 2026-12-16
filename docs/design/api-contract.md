@@ -1240,7 +1240,7 @@ interface AuditLogDto {
 
 - 后端：`ItemsService.cancelItem/reopenItem/directDownstream/notifyItemLifecycle`、`ItemsController` 的 `/items/{itemId}/cancel` 与 `/items/{itemId}/reopen` 及参数校验、`NotificationsService.notifyItemLifecycle/notifyItemBlocked`、`schema.sql` 与 `DatabaseInitializer` 列迁移、依赖新增/创建中的已取消上游保护。
 - 前端：`web/src/api/items.js` 的 `cancelItem/reopenItem`、`ItemDetailView.vue` 取消/重开弹层与只读/等待横幅、`StatusPill.vue` 已取消样式、`BoardView.vue` 只读已取消列，以及列表/时间轴/关系图/画布/工作台的状态与入口适配。
-- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 125/125 通过。
+- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 133/133 通过。
 - 真实浏览器：`scripts/e2e/ui-lifecycle-checks.mjs` 独立运行于本地 dev 栈（`HESIO_API` / `HESIO_WEB` 可覆盖），注册隔离临时用户/项目并验证 28 项断言（owner 真实表单登录、空原因拦截、detach 默认/retain、取消后只读与验收不可点、下游等待警示、重开空值拦截/回待开始/重算提示、viewer 无写按钮与运行时零异常），截图输出 `.runtime/shots/lifecycle-*.png`。该 UI 专项不计入 `verify-e2e` 自动计数。
 
 ## 22. 计划变更基线、版本快照与依赖校验（FR-09，`ChangesService`）
@@ -1317,5 +1317,60 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - **API 客户端**：`web/src/api/changes.js` 增加 `rebaseChange(changeId)`（POST rebase、空对象体）与 `listPlanVersions(projectId)`；既有 `getChange/listChanges` DTO 自动带新字段。
 - **页面**：`web/src/views/ChangeRequestView.vue` 详情顶部 `.pv-bar` 展示 `当前计划 vN`、待审批的 `申请基线 vX` 或 `历史申请 · 未记录基线`、已批准 `已应用为 vN`、一致/陈旧提示；`baselineReview.stale` 时 `.baseline-alert[role=alert]` 列出 `.baseline-diffs/.baseline-diff-item`，`canRebase` 为申请人或 owner 时出现 `.btn-rebase`，按钮文案为「按当前计划重新核对」，其余写角色看到 `.baseline-hint`（提示等待申请人或 owner 核对）。rebase 调用成功后以返回 DTO 刷新并把基线条带置为一致；失败内联错误保留详情。版本历史位于详情下部 `<section class="block version-history">` 的 `.pv-history/.pv-entry` 列表（仅已有版本时显示），展示每个版本的 v 号、来源申请编号/标题、创建人与时间、`pv-summary` 摘要；展开 `.pv-details` 可查看 `snapshot` 每个事项的编号/标题/状态/负责人及依赖（`dependsOn` 为空显示无前置）。申请表单对每个目标事项提供依赖选择器 `.dep-builder-row/.dep-builder-item`：勾选事项后先加载其现有前置并显示 `.dep-builder-status`，失败显示 `.dep-builder-error[role=alert]` 且禁用选择器；加载完成后 `.dep-chip.is-original`（带 `.dep-chip-mark`「已有」）列出全部现有前置，可用 `.dep-chip-x` 移除，也可通过 `.create-dep-select` 添加新增前置（带 `+` 标记）；未改动不显示 `.dep-builder-note`，有变动时提示依赖调整将在提交后进入待审批、批准时统一校验并生效。表单提交完整目标集合 `items[].dependsOnItemIds`（包括空数组以清空前置），批准后依赖才真正生效。
 - **路由/权限**：计划版本列表在变更页内展示，无需新路由；只读 viewer 可读版本历史但所有决策、rebase 和创建入口仍受项目写角色约束。归档只读屏障沿用统一服务端规则。
-- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 130 项全 PASS（130/130/0 SKIP）。
+- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 133 项全 PASS（133/133/0 SKIP）。
 - **真实浏览器专项**：`scripts/e2e/ui-plan-version-checks.mjs` 面向本地 dev 栈的隔离临时账号/项目，通过真实登录、页面操作和 API 辅助验证：发起带依赖申请、待审批基线与版本条、审批生成 v1 及历史快照、直接编辑/批准造成基线陈旧差异提示、member 只读/owner rebase、批准生成 v2 后 v1 冻结、退回不升版；并回归「保留已有前置并追加新前置」和「仅移除已有前置」两条增量编辑路径，确认提交完整目标集合、批准后的依赖与版本摘要一致。脚本共 36 条断言全 PASS 并输出 12 张截图到 `.runtime/shots/plan-version-*.png`，不并入 `verify-e2e` 自动计数。运行环境变量、隔离账号与清理方式遵循其他 UI 专项脚本约定。
+
+## 23. 事项层级与分解（FR-03 事项分解与归属关系，`ItemsService`）
+
+事项层级是独立于依赖/阻塞/验收/排期的组织关系：支持单父级分解、整棵子树移动、解除上级与跨模块携带。本节的「上级/下级」不等同于依赖图中的上游/下游。
+
+### 23.1 数据模型与迁移
+
+- `items.parent_id VARCHAR(64) NULL`：`NULL` 表示顶层事项；每条事项至多一个直接上级。`CONSTRAINT fk_items_parent FOREIGN KEY (parent_id) REFERENCES items(id) ON DELETE SET NULL`，`INDEX idx_items_parent (parent_id)`。删除上级不会级联删除下级，直接下级回到顶层。
+- `schema.sql` 为新库直接包含列、外键与索引。旧库由 `DatabaseInitializer.migrateItemColumns()` 幂等补 `parent_id`，`migrateItemParentFk()` 查询 `information_schema.TABLE_CONSTRAINTS` 后补 `fk_items_parent`；既有事项默认为顶层，不重写历史审计。
+- 新表无独立层级关联表；单父级由 `items.parent_id` 唯一承载，因此子事项随父删除仅解绑，不额外产生审计或通知。
+
+### 23.2 创建、更新与校验
+
+- `POST /api/items`：请求体可选 `parentId`（字符串/`null`/省略）。非空值必须为同一项目内已存在事项的 ID；新建后父事项的 `children` 立即包含它。
+- `PATCH /api/items/:itemId`：`parentId` 省略时保持原值；传 `null` 解除上级（变顶层）；传新 ID 将当前事项及其整棵子树移动至新上级下（仅改当前事项的直接父引用，后代父引用不变，也不改写任何状态/负责人/日期）。
+- 结构校验：`parentId` 为空白串、超过 64 字符、非字符串类型返回 `400 validation_error`（`details.path="parentId"`）；指向不存在的事项返回 `400 validation_error`；指向其他项目的上级返回 `400 validation_error`（`上级事项必须属于同一项目`）。
+- 环校验：把当前事项自己、直接子事项或任意跨层后代设为上级返回 `409`，`error.code="hierarchy_cycle"`（自环提示「事项不能成为自己的上级」，后代环提示「不能把事项挂到自己的下级，事项层级不能形成环」）。校验沿候选上级的父链回溯并防御既有脏数据成环。
+- 校验失败（400/409）发生在写入与审计前，原 `parent_id`、下层结构及审计计数均不变；`POST` 失败不创建事项。层级不限制深度，不要求与负责人/阶段相同。
+
+### 23.3 DTO 与读模型
+
+`GET /api/items` 列表、`GET /api/items/:itemId` 详情及其他返回事项 DTO 的读取中，增加：
+
+```json
+{
+  "parentId": "itm_parent02",
+  "parent": { "id": "itm_parent02", "code": "PRJ-0001", "title": "父事项", "status": "review", "type": "decision" },
+  "children": [
+    { "id": "itm_child01", "code": "PRJ-0002", "title": "直接子事项 B", "status": "doing", "type": "milestone" }
+  ]
+}
+```
+
+- 顶层：`parentId=null`、`parent=null`；无子事项：`children=[]`。`children` 只含直接下级，按 `position ASC, code ASC` 排序，不回填孙级；读取 item 不存在/非成员边界沿用原接口。`children` 项不递归嵌套，需要逐项查看时再请求详情。
+- `parent` 是实时摘要而非快照：上级标题/状态等更新后，下级本次读取即得到新值；不因父事项状态变化自动推进或回填子事项状态。仅由层级产生的父子关系不写入依赖边，不改变 `dependenciesMet`、`unmetDependencies`、`blocked`、`downstream` 或影响分析闭包。
+- 搜索/导出等其他已有接口不下钻展开树；它们保留各自原有扁平语义。
+
+### 23.4 权限、归档与审计
+
+- 读：项目成员（含只读 viewer）可读取层级；非成员按既有事项读取返回 `403`。写：项目 `owner`/`member` 可创建带上级的事项、修改/解除上级；`viewer` 写返回 `403`，未登录 `401`；AI 委派/普通事项更新不改变权限模型。
+- 已归档项目上的创建/编辑父级统一返回 `409 project_archived`，不改变层级也不写审计；解档恢复原权限。层级本身不绕过归档冻结。
+- 新事项 `create` 审计的 `detail.after.parentId` 为创建时上级（顶层为 `null`）。移动/解除走事项更新 `update` 审计，`detail.before.parentId` 记录原上级、`detail.after.parentId` 记录新上级/`null`，并沿用事项更新审计的 `itemId/targetType="item"` 等既有结构；被拒的非法挂接不新增审计。
+
+### 23.5 导出、备份与恢复
+
+- `GET /api/projects/:projectId/export?format=csv`：表头末尾追加一列 `上级事项`，数据按事项原顺序（position, code）逐行输出；每个事项末列为直接上级的 `code`，顶层为空字符串。其余列顺序/含义不变。
+- `GET /api/projects/:projectId/export?format=json` 与 `GET /api/projects/:projectId/backup`：由于 `data.items` 直接取 `items` 行，包含原始 `parent_id`（顶层为 `null`）；备份校验和仍覆盖整个响应。
+- `POST /api/projects/restore`：先为新项目重生成事项新主键/新编号，再把父级引用重映射到新主键（跨项目旧 ID 永不保留）。未知父引用或自引用边被丢弃，不阻断恢复；若重映射后的父子边仍存在环，则整份备份以原有无效备份错误拒绝，不留下半恢复项目。恢复结果为新项目，不修改源项目层级。
+
+### 23.6 前端接入与验证
+
+- `web/src/api/items.js` 通过既有 `createItem`/`updateItem` 原样传递 `parentId`；无需新增端点。
+- `web/src/views/ItemDetailView.vue`：右栏新增 `.hier-panel` 展示上级（`.hier-parent`）或顶层空态、直接子事项（`.hier-child`）与已完成子事项计数；只有写权限且非归档时显示 `.hier-add`「新建子事项」，点击跳看板 `?new=1&parent=<id>`；「编辑事项」弹层增加 `#edit-item-parent`，候选取完整项目事项（分页取全，排除当前事项及其全部后代），允许「无上级（顶层事项）」，保存发送 `parentId:null` 或目标 ID；加载候选失败仍保留当前上级显示，不静默清空。修复详情 `ownerId/reviewerId` 从嵌套 `owner/reviewer` 对象回填，否则编辑会丢负责人。事项详情「在事项板查看」和「新建子事项」使用命名路由 `board` with projectId + query，不再跳到旧 `/board` 路径。
+- `web/src/views/BoardView.vue`：`?new=1` 打开新建弹层，`&parent=<id>` 预选上级并显示提示；新建弹层新增 `#np-parent`（「无上级（顶层事项）」+项目事项，取全量项目事项而非当前筛选结果）；提交创建带 `parentId`；从子事项详情跳看板不会跳错路由。
+- **自动化**：`scripts/e2e/hierarchy-checks.mjs` 以组「FR-03 事项层级」注册并接入 `verify-e2e.mjs`：`HI-01`（父子/祖孙 DTO、创建审计 parentId、只读/非成员读取、父引用实时更新）、`HI-02`（自环/后代环 409、跨项目/不存在/空串/超长 400、只读 403、成员建子事项、子树移动、null 解绑、省略字段保持、审计）、`HI-03`（CSV 上级列、JSON/备份 parent_id、恢复重映射与不引用旧 ID、DB 约束/迁移可重复）。全量 `verify-e2e --local` 133/133 PASS；真实 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 PASS（覆盖层级展示/计数、详情→看板新建预选、编辑改挂/解绑、候选排除后代、只读视图与零控制台异常），不并入自动计数。

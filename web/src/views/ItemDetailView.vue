@@ -681,6 +681,165 @@ const canCancel = computed(
 )
 const canReopen = computed(() => canManageLifecycle.value && item.value?.status === 'done')
 const canEditItemResources = computed(() => itemResourcesCanEdit.value && canWrite.value)
+
+/* ---------- FR-03 事项编辑与层级 ---------- */
+const projectItems = ref([])
+const editOpen = ref(false)
+const editSaving = ref(false)
+const editError = ref('')
+const editItemsLoading = ref(false)
+const editForm = ref({
+  title: '',
+  type: 'task',
+  description: '',
+  stageId: '',
+  parentId: '',
+  ownerId: '',
+  reviewerId: '',
+  dueDate: '',
+  tagsText: '',
+})
+const EDIT_TYPES = [
+  { value: 'task', label: '任务' },
+  { value: 'milestone', label: '里程碑' },
+  { value: 'decision', label: '决策' },
+]
+const editMemberRows = computed(() =>
+  (project.value?.members || []).filter((m) => m && m.user),
+)
+const editOwnerCandidates = computed(() => {
+  const list = editMemberRows.value.filter((m) => m.role !== 'viewer')
+  const current = item.value?.ownerId || item.value?.owner?.id
+  if (current && !list.some((m) => m.user.id === current)) {
+    const existing = editMemberRows.value.find((m) => m.user.id === current)
+    if (existing) return [existing, ...list]
+  }
+  return list
+})
+const editDescendantIds = computed(() => {
+  const ids = new Set()
+  if (!item.value?.id) return ids
+  ids.add(item.value.id)
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const row of projectItems.value) {
+      if (row.parentId && ids.has(row.parentId) && !ids.has(row.id)) {
+        ids.add(row.id)
+        changed = true
+      }
+    }
+  }
+  return ids
+})
+const editParentCandidates = computed(() => {
+  const list = projectItems.value.filter((row) => !editDescendantIds.value.has(row.id))
+  // 列表加载异常时仍保留当前上级，避免下拉丢失现值导致误清空。
+  const current = item.value?.parent
+  if (current && !list.some((row) => row.id === current.id)) list.unshift(current)
+  return list
+})
+const childDoneCount = computed(
+  () => (item.value?.children || []).filter((child) => child.status === 'done').length,
+)
+
+async function openEdit() {
+  if (!canWrite.value) return
+  const current = item.value
+  if (!current) return
+  editForm.value = {
+    title: current.title || '',
+    type: ['task', 'milestone', 'decision'].includes(current.type) ? current.type : 'task',
+    description: current.description || '',
+    stageId: current.stageId || '',
+    parentId: current.parentId || '',
+    // 详情 DTO 的负责人/验收人只返回嵌套对象（owner/reviewer），没有扁平的 id 字段。
+    ownerId: current.ownerId || current.owner?.id || '',
+    reviewerId: current.reviewerId || current.reviewer?.id || '',
+    dueDate: current.dueDate ? String(current.dueDate).slice(0, 10) : '',
+    tagsText: (current.tags || []).join(', '),
+  }
+  editError.value = ''
+  editOpen.value = true
+  editItemsLoading.value = true
+  try {
+    // 上级候选需要完整的项目事项树来排除全部后代；列表接口每页上限 200，逐页取全。
+    const collected = []
+    let page = 1
+    let total = Infinity
+    while (collected.length < total && page <= 50) {
+      const data = await itemsApi.listItems({ projectId: current.projectId, page, pageSize: 200 })
+      const batch = Array.isArray(data?.items) ? data.items : []
+      total = Number(data?.total ?? batch.length)
+      collected.push(...batch)
+      if (!batch.length) break
+      page += 1
+    }
+    projectItems.value = collected
+  } catch {
+    // 列表仅用于选择上级；加载失败不阻断其他字段编辑，当前上级仍可保留。
+    projectItems.value = []
+  } finally {
+    editItemsLoading.value = false
+  }
+}
+
+function closeEdit() {
+  if (editSaving.value) return
+  editOpen.value = false
+  editError.value = ''
+}
+
+async function submitEdit() {
+  if (!item.value || editSaving.value) return
+  const form = editForm.value
+  const title = form.title.trim()
+  if (!title) {
+    editError.value = '请填写事项标题'
+    return
+  }
+  if (!form.ownerId) {
+    editError.value = '请选择负责人'
+    return
+  }
+  const tags = [...new Set(
+    String(form.tagsText || '')
+      .split(/[,，\n]+/)
+      .map((tag) => tag.trim())
+      .filter(Boolean),
+  )]
+  if (tags.length > 20) {
+    editError.value = '标签最多 20 个'
+    return
+  }
+  if (tags.some((tag) => tag.length > 50)) {
+    editError.value = '单个标签最多 50 个字符'
+    return
+  }
+  editSaving.value = true
+  editError.value = ''
+  try {
+    const updated = await itemsApi.updateItem(item.value.id, {
+      title,
+      type: form.type,
+      description: form.description.trim(),
+      stageId: form.stageId || null,
+      parentId: form.parentId || null,
+      ownerId: form.ownerId,
+      reviewerId: form.reviewerId || null,
+      dueDate: form.dueDate || null,
+      tags,
+    })
+    item.value = updated
+    editOpen.value = false
+    notifySuccess('事项已更新')
+  } catch (error) {
+    editError.value = error?.message || '保存事项失败'
+  } finally {
+    editSaving.value = false
+  }
+}
+
 const activeDelegation = computed(
   () => itemDelegations.value.find((d) => d.status === 'pending' || d.status === 'accepted') || null,
 )
@@ -935,6 +1094,10 @@ watch(() => route.params.itemId, loadItem)
       </div>
 
       <div v-if="canWrite" class="dh-actions">
+        <button class="btn btn--sm dh-edit-btn" @click="openEdit">
+          <Icon name="edit" :size="13" />
+          编辑事项
+        </button>
         <button v-if="canCancel" class="btn btn--sm dh-lifecycle-btn" @click="openCancel">
           <Icon name="x" :size="13" />
           取消事项
@@ -1312,7 +1475,7 @@ watch(() => route.params.itemId, loadItem)
             <h3 class="panel-title">位置</h3>
             <router-link
               class="btn btn--sm btn--ghost"
-              :to="{ path: '/board', query: { project: item.projectId } }"
+              :to="{ name: 'board', params: { projectId: item.projectId } }"
             >
               在事项板查看
             </router-link>
@@ -1340,6 +1503,65 @@ watch(() => route.params.itemId, loadItem)
                 <span class="kv-v">{{ fmtDateTime(item.createdAt) }}</span>
               </div>
             </div>
+          </div>
+        </section>
+
+        <!-- 事项层级（FR-03） -->
+        <section class="panel hier-panel">
+          <header class="panel-head">
+            <h3 class="panel-title">事项层级</h3>
+            <span v-if="item.children?.length" class="panel-note">
+              {{ childDoneCount }}/{{ item.children.length }} 子事项完成
+            </span>
+          </header>
+          <div class="panel-body">
+            <div class="hier-block">
+              <div class="hier-cap">上级事项</div>
+              <router-link
+                v-if="item.parent"
+                :to="`/item/${item.parent.id}`"
+                class="hier-link hier-parent"
+              >
+                <span class="hier-code num">{{ item.parent.code }}</span>
+                <span class="hier-title">{{ item.parent.title }}</span>
+                <span class="dep-state" :class="'dep-state--' + item.parent.status">
+                  {{ STATE_TEXT[item.parent.status] || item.parent.status }}
+                </span>
+              </router-link>
+              <span v-else class="hier-empty">顶层事项，没有上级</span>
+            </div>
+
+            <div class="hier-block">
+              <div class="hier-cap">直接子事项 · {{ item.children?.length || 0 }}</div>
+              <div v-if="item.children?.length" class="hier-list">
+                <router-link
+                  v-for="child in item.children"
+                  :key="child.id"
+                  :to="`/item/${child.id}`"
+                  class="hier-link hier-child"
+                >
+                  <span class="hier-code num">{{ child.code }}</span>
+                  <span class="hier-title">{{ child.title }}</span>
+                  <span class="dep-state" :class="'dep-state--' + child.status">
+                    {{ STATE_TEXT[child.status] || child.status }}
+                  </span>
+                </router-link>
+              </div>
+              <span v-else class="hier-empty">还没有子事项，可把相关工作拆到这里</span>
+            </div>
+
+            <router-link
+              v-if="canWrite"
+              class="btn btn--sm hier-add"
+              :to="{
+                name: 'board',
+                params: { projectId: item.projectId },
+                query: { new: '1', parent: item.id },
+              }"
+            >
+              <Icon name="plus" :size="12" />
+              新建子事项
+            </router-link>
           </div>
         </section>
 
@@ -1591,6 +1813,110 @@ watch(() => route.params.itemId, loadItem)
           </div>
         </section>
       </aside>
+    </div>
+
+    <!-- 编辑事项弹层（FR-03） -->
+    <div v-if="editOpen" class="modal-mask" @click.self="closeEdit">
+      <div class="modal modal--edit-item" role="dialog" aria-modal="true" aria-label="编辑事项">
+        <header class="mo-head">
+          <h3>编辑事项 {{ item.code }}</h3>
+          <button class="mo-x" aria-label="关闭" :disabled="editSaving" @click="closeEdit">
+            <Icon name="x" :size="16" />
+          </button>
+        </header>
+        <div class="mo-body edit-body">
+          <div>
+            <label class="label" for="edit-item-title">标题 <i class="edit-req">*</i></label>
+            <input
+              id="edit-item-title"
+              v-model="editForm.title"
+              class="field"
+              maxlength="200"
+              placeholder="一句话说明要交付什么"
+            />
+          </div>
+          <div class="edit-grid">
+            <div>
+              <label class="label" for="edit-item-type">类型</label>
+              <select id="edit-item-type" v-model="editForm.type" class="field">
+                <option v-for="t in EDIT_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
+              </select>
+            </div>
+            <div>
+              <label class="label" for="edit-item-owner">负责人 <i class="edit-req">*</i></label>
+              <select id="edit-item-owner" v-model="editForm.ownerId" class="field">
+                <option v-for="m in editOwnerCandidates" :key="m.user.id" :value="m.user.id">
+                  {{ m.user.name }}
+                </option>
+              </select>
+            </div>
+            <div>
+              <label class="label" for="edit-item-reviewer">验收人</label>
+              <select id="edit-item-reviewer" v-model="editForm.reviewerId" class="field">
+                <option value="">未指定</option>
+                <option v-for="m in editMemberRows" :key="m.user.id" :value="m.user.id">
+                  {{ m.user.name }}
+                </option>
+              </select>
+            </div>
+            <div>
+              <label class="label" for="edit-item-stage">阶段</label>
+              <select id="edit-item-stage" v-model="editForm.stageId" class="field">
+                <option value="">未分阶段</option>
+                <option v-for="s in project?.stages || []" :key="s.id" :value="s.id">{{ s.name }}</option>
+              </select>
+            </div>
+            <div>
+              <label class="label" for="edit-item-due">计划完成日期</label>
+              <input id="edit-item-due" v-model="editForm.dueDate" class="field" type="date" />
+            </div>
+            <div>
+              <label class="label" for="edit-item-parent">
+                上级事项
+                <small v-if="editItemsLoading" class="edit-hint">加载中…</small>
+              </label>
+              <select id="edit-item-parent" v-model="editForm.parentId" class="field">
+                <option value="">无上级（顶层事项）</option>
+                <option v-for="p in editParentCandidates" :key="p.id" :value="p.id">
+                  {{ p.code }} · {{ p.title }}
+                </option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="label" for="edit-item-tags">标签</label>
+            <input
+              id="edit-item-tags"
+              v-model="editForm.tagsText"
+              class="field"
+              placeholder="用逗号分隔，例如：前端，性能"
+            />
+            <p class="edit-hint">最多 20 个标签，每个不超过 50 个字符。</p>
+          </div>
+          <div>
+            <label class="label" for="edit-item-desc">目标与背景</label>
+            <textarea
+              id="edit-item-desc"
+              v-model="editForm.description"
+              class="field"
+              rows="5"
+              maxlength="20000"
+              placeholder="补充目标、约束、背景信息或交付标准"
+            />
+          </div>
+          <p v-if="editError" class="form-error" role="alert">{{ editError }}</p>
+          <div class="note note--info">
+            <Icon name="link" :size="14" />
+            <span>只能选择同一项目内的事项作为上级，且不能选择当前事项自己或它的下级。状态请使用页面上的状态操作推进。</span>
+          </div>
+        </div>
+        <footer class="mo-foot">
+          <button class="btn" :disabled="editSaving" @click="closeEdit">取消</button>
+          <button class="btn btn--primary edit-submit" :disabled="editSaving" @click="submitEdit">
+            {{ editSaving ? '保存中…' : '保存修改' }}
+          </button>
+        </footer>
+      </div>
     </div>
 
     <!-- 取消事项弹层 -->
@@ -3401,6 +3727,133 @@ watch(() => route.params.itemId, loadItem)
 
   .ir-unlink-btn {
     margin-left: 50px;
+  }
+}
+
+/* ---------- FR-03 事项层级面板 ---------- */
+.hier-block + .hier-block {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.hier-cap {
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--txt-3);
+}
+
+.hier-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hier-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  color: inherit;
+  text-decoration: none;
+}
+
+.hier-link:hover {
+  border-color: var(--line-2);
+  color: var(--txt);
+}
+
+.hier-code {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--txt-3);
+}
+
+.hier-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--txt-2);
+}
+
+.hier-link:hover .hier-title {
+  color: var(--txt);
+}
+
+.hier-empty {
+  display: block;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--txt-3);
+}
+
+.hier-add {
+  width: 100%;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+/* ---------- FR-03 编辑事项弹层 ---------- */
+.modal.modal--edit-item {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+}
+
+.modal--edit-item .mo-head,
+.modal--edit-item .mo-foot {
+  flex: 0 0 auto;
+}
+
+.edit-body {
+  min-height: 0;
+  overflow-y: auto;
+  gap: 12px;
+}
+
+.edit-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 14px;
+}
+
+.edit-body .label {
+  margin-bottom: 6px;
+}
+
+.edit-req {
+  margin-left: 2px;
+  font-style: normal;
+  color: var(--st-block-fg);
+}
+
+.edit-hint {
+  margin-left: 4px;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--txt-3);
+}
+
+.edit-body p.edit-hint {
+  margin: 5px 0 0;
+}
+
+.edit-body .mo-x:disabled {
+  opacity: 0.5;
+}
+
+@media (max-width: 640px) {
+  .edit-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>
