@@ -1,6 +1,8 @@
-// FR-13 / UC-09 部门承接与部门内指派契约检查（DP-01～DP-05）：真实 Spring Boot + MySQL。
+// FR-13 / UC-09 部门承接与部门内指派契约检查（DP-01～DP-07）：真实 Spring Boot + MySQL。
 // 覆盖：部门配置与校验/权限、owner 承接父事项并改派经理、部门子事项指派与越权拒绝审计、
 // 通知与负责人变更、任职调整后的历史快照与删除保护、归档只读及数据库不变量。
+// DP-06/07 额外覆盖 FR-12：部门四表随项目备份导出、跨库恢复与重复恢复（新主键）、不完整记录跳过报告。
+import { createHash } from 'node:crypto'
 import { addResult, api, ctx, expectError, expectStatus, makeSession, runCheck } from './harness.mjs'
 import { mysqlQuery } from './db-mysql.mjs'
 
@@ -8,6 +10,22 @@ const G = 'FR-13 部门承接与指派'
 const sorted = (list) => [...list].sort()
 const ids = (list) => (Array.isArray(list) ? list.map((x) => x.id) : [])
 const has = (c, value, part, label) => c.ok(String(value ?? '').includes(part), label)
+const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex')
+
+// 与 data-checks.mjs 同款：恢复备份必须提交原始文本，由服务端自行校验 checksum。
+async function postRaw(session, pathname, text) {
+  const headers = { accept: 'application/json', 'content-type': 'application/json' }
+  if (session?.cookie) headers.cookie = session.cookie
+  try {
+    const response = await fetch(`${ctx.apiBase}${pathname}`, { method: 'POST', headers, body: text, redirect: 'manual', signal: AbortSignal.timeout(30000) })
+    const raw = await response.text()
+    let json = null
+    try { json = JSON.parse(raw) } catch {}
+    return { status: response.status, method: 'POST', path: pathname, headers: response.headers, text: raw, json }
+  } catch (error) {
+    return { status: 0, method: 'POST', path: pathname, headers: new Headers(), text: '', json: null, error: String(error) }
+  }
+}
 
 export async function runDepartmentsChecks() {
   const dbName = ctx.opts?.dbName
@@ -565,5 +583,327 @@ export async function runDepartmentsChecks() {
     )[0]?.n
     c.ok(n(dbCheck) >= 10, `部门表外键约束完整（FK ${dbCheck} 条）`)
     c.note(`归档后 6 类写入口均 409 project_archived；不改业务数据/审计；${fx.pid} 保留 2 部门、1 承接、3 指派，不变量 5 项通过`)
+  })
+
+  // ───────────────────────── DP-06：部门四表随项目备份并可完整恢复 ─────────────────────────
+  await runCheck(G, 'DP-06', 'FR-12 数据可携带：部门/成员/承接/指派随 owner 备份导出，恢复为新项目后配置、经理快照、历史指派与事项层级正确，原项目不变', async (c) => {
+    const uid = fx.undertaking?.id
+    if (!uid) return c.fail('DP-02 未创建承接')
+    // 真实历史漂移场景：C1 已指派给 execA1 后，项目解除归档并把它合法改挂到另一个父项 R1。
+    // 指派表是追加式历史，备份/恢复后必须保留这条历史，同时事项层级遵循当前父级 R1。
+    const reopened = await api(owner, 'PATCH', `/projects/${fx.pid}`, { status: 'active' })
+    if (!expectStatus(c, reopened, 200, '临时解除归档以构造指派后改挂父项的历史')) return
+    const reparented = await api(owner, 'PATCH', `/items/${fx.item.C1.id}`, { parentId: fx.item.R1.id })
+    if (!expectStatus(c, reparented, 200, '已指派子项 C1 改挂到 R1')) return
+    c.eq(reparented.json?.parentId, fx.item.R1.id, 'C1 当前父级已改为 R1，不再是承接父项 P1 的直接子项')
+    c.eq(n(q('SELECT COUNT(*) AS n FROM department_assignments WHERE child_item_id = ? AND undertaking_id = ?', [fx.item.C1.id, uid])[0]?.n), 1, 'DB：C1 改挂后其历史指派仍在，说明合法历史漂移真实存在')
+    const countWhere = (sql) => n(q(sql, [fx.pid])[0]?.n)
+    // 合法历史漂移的数量以源项目为准，而不是要求“所有指派子项都仍是承接父项直接子项”。
+    const sourceParentMismatch = countWhere('SELECT COUNT(*) AS n FROM department_assignments a JOIN department_undertakings u ON u.id = a.undertaking_id JOIN items i ON i.id = a.child_item_id WHERE a.project_id = ? AND i.parent_id <> u.item_id')
+    c.eq(sourceParentMismatch, 1, '备份前源项目恰有 1 条指派成为父级已漂移的历史（C1 改挂到 R1）')
+    const sourceCounts = {
+      departments: countWhere('SELECT COUNT(*) AS n FROM project_departments WHERE project_id = ?'),
+      departmentMembers: countWhere('SELECT COUNT(*) AS n FROM department_members dm JOIN project_departments d ON d.id = dm.department_id WHERE d.project_id = ?'),
+      departmentUndertakings: countWhere('SELECT COUNT(*) AS n FROM department_undertakings WHERE project_id = ?'),
+      departmentAssignments: countWhere('SELECT COUNT(*) AS n FROM department_assignments WHERE project_id = ?'),
+    }
+    c.ok(sourceCounts.departments >= 2 && sourceCounts.departmentMembers >= 1 && sourceCounts.departmentUndertakings === 1 && sourceCounts.departmentAssignments === 3,
+      '备份前原项目部门数据齐备（部门/成员/1 承接/3 指派）')
+    const sourceList = await listUndertakings(owner)
+    if (!expectStatus(c, sourceList, 200, '备份前读取原项目承接历史')) return
+    const sourceU = (sourceList.json?.items ?? []).find((x) => x.id === uid)
+    if (!c.ok(Boolean(sourceU) && sourceU.assignments?.length === 3, '定位原承接与其 3 条历史指派')) return
+
+    const backupRes = await api(owner, 'GET', `/projects/${fx.pid}/backup`)
+    if (!expectStatus(c, backupRes, 200, 'owner 下载包含部门历史的完整备份')) return
+    const b = backupRes.json
+    fx.backupText = backupRes.text
+    fx.sourceDeptCounts = sourceCounts
+    fx.sourceU = sourceU
+    c.eq(b?.format, 'hesio.backup.v1', '部门备份 format=hesio.backup.v1')
+    c.eq(b?.version, 1, '部门备份 version=1')
+    for (const key of Object.keys(sourceCounts)) {
+      c.eq(b?.summary?.[key], sourceCounts[key], `backup.summary.${key} 与库内真实行数一致`)
+      c.eq(b?.data?.[key]?.length, sourceCounts[key], `backup.data.${key} 行数完整`)
+    }
+    const backupDeptA = (b?.data?.departments ?? []).find((d) => d.id === fx.dept.A.id)
+    if (c.ok(Boolean(backupDeptA), '备份含研发部门原始记录')) {
+      c.eq(backupDeptA.name, fx.dept.A.name, '备份部门名称')
+      c.eq(backupDeptA.description, '负责核心交付、联调与发布', '备份部门说明')
+      c.eq(backupDeptA.manager_agent_id, fx.agents.mgrA.id, '备份部门经理快照 id')
+    }
+    const backupU = (b?.data?.departmentUndertakings ?? []).find((u) => u.id === uid)
+    if (c.ok(Boolean(backupU), '备份含承接记录原件')) {
+      c.eq(backupU.manager_agent_id, sourceU.managerAgentId, '备份承接经理为冻结快照 mgrA')
+      c.eq(backupU.note, sourceU.note, '备份承接说明')
+    }
+    c.eq((b?.data?.departmentAssignments ?? []).filter((a) => a.undertaking_id === uid).length, 3, '备份含 3 条指派历史')
+    c.ok((b?.data?.auditLog ?? []).some((a) => a.target_type === 'department'), '备份审计日志含部门操作')
+    c.eq(b?.checksum, `sha256:${sha256(JSON.stringify(b?.data))}`, '备份校验和可由 data 的规范化 JSON 复算')
+
+    const res = await postRaw(outsider, '/projects/restore', backupRes.text)
+    if (!expectStatus(c, res, 201, 'POST /projects/restore 原样恢复含部门历史的备份')) return
+    const pr = res.json?.project
+    const info = res.json?.restore
+    const newId = pr?.id
+    const newKey = pr?.key
+    if (!c.ok(Boolean(newId) && Boolean(newKey), '恢复响应含新项目 id/key')) return
+    c.eq(newKey, `${fx.key}-2`, '首次恢复 key 追加 -2')
+    c.eq(pr?.role, 'owner', '恢复员成为新项目 owner')
+    c.eq(pr?.status, 'active', '恢复出的项目为 active')
+    const roleById = Object.fromEntries((pr?.members ?? []).map((m) => [m?.user?.id, m?.role]))
+    c.eq(roleById[fx.u.outsider.id], 'owner', '恢复员 outsider 在新项目为 owner')
+    c.eq(roleById[fx.u.owner.id], 'member', '原 owner 按用户名映射后为 member')
+    c.eq(info?.sourceProjectId, fx.pid, 'restore.sourceProjectId 指向原项目')
+    c.eq(info?.checksum, b?.checksum, 'restore.checksum 与备份一致')
+    c.eq(info?.aiSettingsRestored, false, 'AI 设置与凭证不随备份恢复')
+    for (const key of ['skippedDepartments', 'skippedDepartmentMembers', 'skippedDepartmentUndertakings', 'skippedDepartmentAssignments']) {
+      c.ok(Array.isArray(info?.[key]) && info[key].length === 0, `${key} 为空（完整备份无跳过）`)
+    }
+    for (const key of Object.keys(sourceCounts)) c.eq(info?.restored?.[key], sourceCounts[key], `restore.restored.${key} 与备份源一致`)
+    c.eq(info?.restored?.members, (b?.summary?.members ?? 0) + 1, 'restored.members=备份成员+恢复员')
+    c.eq(info?.restored?.items, b?.summary?.items, 'restored.items 与其他业务表计数保持')
+    fx.restoredRoundtrip = { pid: newId, key: newKey, deptIds: [], undertakingId: '', assignmentIds: [] }
+
+    // 部门配置与当前经理/执行成员映射。
+    const deptRes = await api(outsider, 'GET', `/projects/${newId}/departments`)
+    if (!expectStatus(c, deptRes, 200, '恢复员读取新项目部门列表')) return
+    const restoredDepts = deptRes.json?.items ?? []
+    c.eq(restoredDepts.length, sourceCounts.departments, '恢复后的部门数量一致')
+    const originalDeptIds = (b?.data?.departments ?? []).map((d) => d.id)
+    c.ok(restoredDepts.every((d) => !originalDeptIds.includes(d.id) && String(d.id).startsWith('dept_')), '恢复后部门全部重新生成 dept_ 主键')
+    for (const od of b?.data?.departments ?? []) {
+      const rd = restoredDepts.find((d) => d.name === od.name)
+      if (!c.ok(Boolean(rd), `恢复部门存在：${od.name}`)) continue
+      const expectedMembers = (b?.data?.departmentMembers ?? []).filter((m) => m.department_id === od.id).map((m) => m.agent_id).sort()
+      c.eq(rd.description ?? '', od.description ?? '', `恢复部门说明：${od.name}`)
+      c.eq(rd.managerAgentId, od.manager_agent_id, `恢复部门经理映射：${od.name}`)
+      c.eq(sorted(rd.memberIds ?? []).join(','), expectedMembers.join(','), `恢复部门执行成员映射：${od.name}`)
+      fx.restoredRoundtrip.deptIds.push(rd.id)
+    }
+    const restoredA = restoredDepts.find((d) => d.name === fx.dept.A.name)
+    if (restoredA) {
+      c.eq(restoredA.managerAgentId, fx.agents.mgrA.id, '恢复后研发部经理仍为 mgrA')
+      c.eq(restoredA.manager?.name, fx.agents.mgrA.name, '恢复后经理姓名展开正确')
+      c.eq(restoredA.manager?.roleTitle, '研发经理', '恢复后经理岗位来自恢复的 AI 成员档案')
+      c.eq(sorted(restoredA.memberIds ?? []).join(','), fx.agents.execA1.id, '恢复后研发部仅保留当前执行成员 execA1')
+      c.eq(restoredA.undertakingCount, 1, '恢复后研发部 undertakingCount=1')
+    }
+
+    // 事项重编号、负责人（含已移出部门的 execA2）与父子层级重映射。
+    const itemRes = await api(outsider, 'GET', `/items?project=${newId}&page=1&pageSize=100`)
+    if (!expectStatus(c, itemRes, 200, '恢复员读取新项目事项列表')) return
+    const rItems = itemRes.json?.items ?? []
+    c.eq(rItems.length, (b?.data?.items ?? []).length, '恢复后事项总数一致')
+    const sourceItemsByTitle = new Map((b?.data?.items ?? []).map((it) => [it.title, it]))
+    const sourceItemsById = new Map((b?.data?.items ?? []).map((it) => [it.id, it]))
+    const restoredByTitle = new Map(rItems.map((it) => [it.title, it]))
+    let comparedItems = 0
+    for (const ri of rItems) {
+      const oi = sourceItemsByTitle.get(ri.title)
+      if (!oi) { c.fail(`恢复事项无法匹配原名：${ri.title}`); continue }
+      comparedItems += 1
+      const detailRes = await api(outsider, 'GET', `/items/${ri.id}`)
+      if (!expectStatus(c, detailRes, 200, `恢复员读取事项详情：${ri.title}`)) continue
+      const it = detailRes.json
+      c.ok(it?.id !== oi.id && String(it?.code ?? '').startsWith(`${newKey.toUpperCase()}-`), `恢复事项 id/编号重新生成：${ri.title}`)
+      c.eq(it?.owner?.id ?? null, oi.owner_id ?? null, `恢复事项负责人保持映射：${ri.title}`)
+      // 原项目事项主键本身是编号（如 DPxxxx-0001），恢复后换成 item_ 随机主键；应按“父事项标题→新项目对应 id”比对。
+      const parentTitle = oi.parent_id ? sourceItemsById.get(oi.parent_id)?.title : null
+      const expectedParent = parentTitle ? restoredByTitle.get(parentTitle)?.id ?? null : null
+      c.eq(it?.parentId ?? null, expectedParent, `恢复事项父级 id 映射：${ri.title}`)
+      c.eq(it?.status, oi.status, `恢复事项状态保持：${ri.title}`)
+    }
+    c.eq(comparedItems, rItems.length, '全部恢复事项都完成原记录比对')
+    const restoredParent = restoredByTitle.get(fx.item.P1.title)
+    const restoredR1 = restoredByTitle.get(fx.item.R1.title)
+    c.ok(Boolean(restoredParent?.id), '恢复后可定位承接父事项 P1')
+    if (restoredParent?.id) {
+      for (const key of ['C1', 'C2', 'C3']) {
+        const child = restoredByTitle.get(fx.item[key].title)
+        const assignment = sourceU.assignments.find((a) => a.childItemId === fx.item[key].id)
+        if (c.ok(Boolean(child?.id) && Boolean(assignment), `恢复后存在 ${key} 及其原指派`)) {
+          c.eq(child.parentId, key === 'C1' ? restoredR1?.id : restoredParent.id,
+            key === 'C1' ? '恢复后 C1 当前父级遵循改挂后的 R1（历史漂移仍保留指派）' : `恢复后 ${key} 父级指向新 P1`)
+          c.eq(child.owner?.id, assignment.assigneeId, `恢复后 ${key} 负责人为原指派执行成员 ${assignment.assignee?.name}`)
+        }
+      }
+    }
+    const c2Detail = await api(outsider, 'GET', `/items/${restoredByTitle.get(fx.item.C2.title)?.id}`)
+    if (expectStatus(c, c2Detail, 200, '恢复员读取 C2 详情')) c.eq(c2Detail.json?.owner?.id, fx.agents.execA2.id, '历史指派给已移出部门的 execA2 在恢复后仍为 C2 负责人')
+
+    // 承接的冻结快照与三条指派历史。
+    const restoredListRes = await api(outsider, 'GET', `/projects/${newId}/department-undertakings`)
+    if (!expectStatus(c, restoredListRes, 200, '恢复员读取新项目承接历史')) return
+    const restoredUs = restoredListRes.json?.items ?? []
+    c.eq(restoredUs.length, 1, '恢复后承接记录 1 条')
+    const ru = restoredUs[0]
+    if (!ru) return
+    c.ok(ru.id !== uid && String(ru.id).startsWith('du_'), '恢复后承接 id 重新生成 du_ 主键')
+    c.eq(ru.itemId, restoredParent?.id, '承接 itemId 指向恢复后的 P1')
+    c.eq(ru.itemTitle, fx.item.P1.title, '承接标题保持')
+    c.eq(ru.departmentId, restoredA?.id, '承接 departmentId 指向恢复后的研发部')
+    c.eq(ru.departmentName, fx.dept.A.name, '承接部门名称快照保持')
+    c.eq(ru.managerAgentId, sourceU.managerAgentId, '承接经理 id 保持冻结快照 mgrA')
+    c.eq(ru.manager?.name, sourceU.manager?.name, '承接经理姓名快照保持')
+    c.eq(ru.manager?.roleTitle, sourceU.manager?.roleTitle, '承接经理岗位快照保持')
+    c.eq(ru.requestedBy?.id, sourceU.requestedBy?.id, '承接登记人 requestedBy 保持')
+    c.eq(ru.status, 'active', '恢复后承接 status=active')
+    c.eq(ru.note ?? null, sourceU.note ?? null, '承接说明保持')
+    c.eq(ru.createdAt, sourceU.createdAt, '承接创建时间保持')
+    c.eq(ru.assignments?.length, 3, '恢复后指派历史仍为 3 条')
+    fx.restoredRoundtrip.undertakingId = ru.id
+    const originalAssignmentIds = sourceU.assignments.map((a) => a.id)
+    for (const sa of sourceU.assignments) {
+      const ra = (ru.assignments ?? []).find((a) => a.childTitle === sa.childTitle)
+      if (!c.ok(Boolean(ra), `恢复后可定位指派历史：${sa.childTitle}`)) continue
+      const expectedChild = restoredByTitle.get(sa.childTitle)
+      fx.restoredRoundtrip.assignmentIds.push(ra.id)
+      c.ok(!originalAssignmentIds.includes(ra.id) && String(ra.id).startsWith('da_'), `恢复指派重新生成 da_ 主键：${sa.childTitle}`)
+      c.eq(ra.undertakingId, ru.id, `恢复指派 undertakingId 指向新承接：${sa.childTitle}`)
+      c.eq(ra.projectId, newId, `恢复指派 projectId 为新项目：${sa.childTitle}`)
+      c.eq(ra.childItemId, expectedChild?.id, `恢复指派 childItemId 指向新子项：${sa.childTitle}`)
+      c.eq(ra.childStatus, sa.childStatus, `恢复指派 childStatus 保持：${sa.childTitle}`)
+      c.eq(ra.assigneeId, sa.assigneeId, `恢复指派 assigneeId 保持：${sa.childTitle}`)
+      c.eq(ra.assignee?.name, sa.assignee?.name, `恢复指派执行成员姓名快照保持：${sa.childTitle}`)
+      c.eq(ra.assignee?.roleTitle, sa.assignee?.roleTitle, `恢复指派执行成员岗位保持：${sa.childTitle}`)
+      c.eq(ra.managerAgentId, sa.managerAgentId, `恢复指派经理快照保持：${sa.childTitle}`)
+      c.eq(ra.manager?.name, sa.manager?.name, `恢复指派经理姓名保持：${sa.childTitle}`)
+      c.eq(ra.assignedBy?.id, sa.assignedBy?.id, `恢复指派操作者保持：${sa.childTitle}`)
+      c.eq(ra.assignedBy?.name, sa.assignedBy?.name, `恢复指派操作者姓名保持：${sa.childTitle}`)
+      c.eq(ra.note ?? null, sa.note ?? null, `恢复指派说明保持：${sa.childTitle}`)
+      c.eq(ra.createdAt, sa.createdAt, `恢复指派创建时间保持：${sa.childTitle}`)
+    }
+    const restoredDmCount = n(q('SELECT COUNT(*) AS n FROM department_members dm JOIN project_departments d ON d.id = dm.department_id WHERE d.project_id = ?', [newId])[0]?.n)
+    c.eq(restoredDmCount, sourceCounts.departmentMembers, 'DB：恢复的部门成员行数一致')
+    const restoredAssignRows = n(q('SELECT COUNT(*) AS n FROM department_assignments WHERE project_id = ?', [newId])[0]?.n)
+    c.eq(restoredAssignRows, 3, 'DB：恢复的指派行数=3')
+    const parentMismatch = n(q('SELECT COUNT(*) AS n FROM department_assignments a JOIN department_undertakings u ON u.id = a.undertaking_id JOIN items i ON i.id = a.child_item_id WHERE a.project_id = ? AND i.parent_id <> u.item_id', [newId])[0]?.n)
+    c.eq(parentMismatch, sourceParentMismatch, 'DB：恢复后保留的历史漂移数量与源项目一致（不因新建指派的父子前置校验丢弃）')
+    const driftRows = q(
+      "SELECT i.title AS child_title, p.title AS parent_title FROM department_assignments a JOIN department_undertakings u ON u.id = a.undertaking_id JOIN items i ON i.id = a.child_item_id LEFT JOIN items p ON p.id = i.parent_id WHERE a.project_id = ? AND i.parent_id <> u.item_id",
+      [newId],
+    )
+    c.eq(driftRows.length, 1, 'DB：恢复后唯一漂移历史是原改挂的 C1')
+    c.eq(driftRows[0]?.child_title, fx.item.C1.title, 'DB：漂移历史的子项仍为 C1')
+    c.eq(driftRows[0]?.parent_title, fx.item.R1.title, 'DB：漂移子项当前父级遵循改挂后的 R1')
+    const ownerMismatch = n(q('SELECT COUNT(*) AS n FROM department_assignments a JOIN items i ON i.id = a.child_item_id WHERE a.project_id = ? AND i.owner_id <> a.assignee_id', [newId])[0]?.n)
+    c.eq(ownerMismatch, 0, 'DB：恢复后每条指派仍满足子项 owner=assignee')
+    const histAudit = n(q("SELECT COUNT(*) AS n FROM audit_log WHERE project_id = ? AND target_type IN ('department','department_undertaking','department_assignment')", [newId])[0]?.n)
+    c.eq(histAudit, 0, '恢复只生成一条项目恢复审计，不复制历史部门审计')
+    const restoreAudit = q("SELECT id, action, target_type, actor_id FROM audit_log WHERE project_id = ?", [newId])
+    c.eq(restoreAudit.length, 1, '恢复副本仅 1 条恢复审计')
+    c.eq(restoreAudit[0]?.action, 'create', '恢复审计 action=create')
+    c.eq(restoreAudit[0]?.actor_id, fx.u.outsider.id, '恢复审计 actor=恢复员')
+    c.note(`恢复副本 ${newId}：${restoredDepts.length} 部门 / ${restoredDmCount} 成员 / 1 承接 / 3 指派，全部重生成主键；经理快照 ${ru.manager?.name}、执行成员与三类历史指派对应关系保持`)
+
+    // 恢复后再次备份源项目，校验和不变说明备份/恢复没有反写原项目。
+    const afterRes = await api(owner, 'GET', `/projects/${fx.pid}/backup`)
+    if (expectStatus(c, afterRes, 200, '恢复后重新下载原项目备份')) c.eq(afterRes.json?.checksum, b?.checksum, '原项目备份校验和未变：源项目未被恢复流程修改')
+    for (const key of Object.keys(sourceCounts)) c.eq(info?.restored?.[key], sourceCounts[key], `原项目计数保持：${key}`)
+  })
+
+  // ───────────────────────── DP-07：重复恢复独立主键、不完整部门引用跳过并报告 ─────────────────────────
+  await runCheck(G, 'DP-07', '重复恢复独立副本与新主键；含不完整部门引用的备份可恢复有效记录，孤立部门/成员/承接/指派按原因跳过并报告，不污染原项目', async (c) => {
+    if (!fx.backupText || !fx.restoredRoundtrip?.pid) return c.fail('DP-06 未完成原始备份与首次恢复')
+    const first = fx.restoredRoundtrip
+    const second = await postRaw(outsider, '/projects/restore', fx.backupText)
+    if (!expectStatus(c, second, 201, '同一备份再次恢复为独立项目')) return
+    const p2 = second.json?.project
+    const info2 = second.json?.restore
+    c.eq(p2?.key, `${fx.key}-3`, '第二次恢复 key 递增为 -3')
+    c.ok(p2?.id !== first.pid && p2?.id !== fx.pid, '重复恢复生成不同新项目 id')
+    c.eq(info2?.restored?.departments, fx.sourceDeptCounts?.departments, '第二副本部门数量一致')
+    c.eq(info2?.restored?.departmentMembers, fx.sourceDeptCounts?.departmentMembers, '第二副本部门成员数量一致')
+    c.eq(info2?.restored?.departmentUndertakings, 1, '第二副本承接数量一致')
+    c.eq(info2?.restored?.departmentAssignments, 3, '第二副本指派数量一致')
+    for (const key of ['skippedDepartments', 'skippedDepartmentMembers', 'skippedDepartmentUndertakings', 'skippedDepartmentAssignments']) c.eq(info2?.[key]?.length, 0, `第二副本 ${key} 为空`)
+    const d2Res = await api(outsider, 'GET', `/projects/${p2?.id}/departments`)
+    if (expectStatus(c, d2Res, 200, '读取第二副本部门列表')) {
+      const ids2 = ids(d2Res.json?.items ?? [])
+      c.eq(ids2.length, fx.sourceDeptCounts?.departments, '第二副本部门数一致')
+      c.ok(ids2.every((id) => !first.deptIds.includes(id)), '重复恢复的部门主键与第一副本互不复用')
+    }
+    const u2Res = await api(outsider, 'GET', `/projects/${p2?.id}/department-undertakings`)
+    if (expectStatus(c, u2Res, 200, '读取第二副本承接历史')) {
+      const u2 = u2Res.json?.items?.[0]
+      c.ok(Boolean(u2?.id) && u2.id !== first.undertakingId, '第二副本承接主键与第一副本不同')
+      const ids2 = (u2?.assignments ?? []).map((a) => a.id)
+      c.ok(ids2.length === 3 && ids2.every((id) => !first.assignmentIds.includes(id)), '第二副本三条指派主键与第一副本完全独立')
+      c.eq((u2?.assignments ?? []).map((a) => a.childTitle).sort().join('|'), [...(fx.sourceU?.assignments ?? [])].map((a) => a.childTitle).sort().join('|'), '第二副本三条指派历史内容齐全')
+    }
+
+    // 构造一份校验和合法、但含不完整部门引用的备份：有效行应恢复，孤立行按原因跳过并形成可见报告。
+    const t = JSON.parse(fx.backupText)
+    const stamp = '2026-01-01T00:00:00.000Z'
+    const missingUser = `u_missing_${token}`
+    const missingItem = `it_missing_${token}`
+    t.data.departments.push(
+      { id: `dept_bad_manager_${token}`, project_id: fx.pid, name: `经理缺失部-${suffix}`, description: '不可恢复', manager_agent_id: missingUser, created_by: fx.u.owner.id, created_at: stamp, updated_at: stamp },
+      { id: `dept_bad_duplicate_${token}`, project_id: fx.pid, name: fx.dept.A.name, description: '同名部门', manager_agent_id: fx.agents.mgrA.id, created_by: fx.u.owner.id, created_at: stamp, updated_at: stamp },
+    )
+    t.data.departmentMembers.push(
+      { department_id: `dept_missing_${token}`, agent_id: fx.agents.execA1.id, created_at: stamp },
+      { department_id: fx.dept.A.id, agent_id: fx.agents.execA1.id, created_at: stamp },
+    )
+    t.data.departmentUndertakings.push(
+      { id: `du_missing_${token}`, project_id: fx.pid, item_id: missingItem, department_id: fx.dept.A.id, manager_agent_id: fx.agents.mgrA.id, requested_by: fx.u.owner.id, status: 'active', note: '不可恢复', created_at: stamp, updated_at: stamp },
+    )
+    // 明确选未有任何指派历史、当前为根事项的 R1；C1 已经改挂到它名下，正是 DP-06 那类合法历史漂移的父级形态。
+    const outside = t.data.items.find((it) => it.id === fx.item.R1.id)
+    if (!outside) return c.fail('原始备份中找不到已改挂 C1 的根事项 R1，无法验证“父级已漂移的历史指派不因新建校验被丢弃”')
+    const baseAssignment = { undertaking_id: fx.undertaking?.id, project_id: fx.pid, assignee_id: fx.agents.execA1.id, manager_agent_id: fx.agents.mgrA.id, assigned_by: fx.u.owner.id, note: '不可恢复的指派', created_at: stamp }
+    t.data.departmentAssignments.push(
+      { id: `da_bad_child_${token}`, ...baseAssignment, child_item_id: missingItem },
+      { id: `da_dup_child_${token}`, ...baseAssignment, child_item_id: fx.item.C1.id, assignee_id: fx.agents.execA2.id },
+      { id: `da_bad_actor_${token}`, ...baseAssignment, child_item_id: fx.item.C4.id, assigned_by: missingUser },
+      { id: `da_outside_${token}`, ...baseAssignment, child_item_id: outside.id },
+    )
+    for (const key of ['departments', 'departmentMembers', 'departmentUndertakings', 'departmentAssignments']) t.summary[key] = t.data[key].length
+    t.checksum = `sha256:${sha256(JSON.stringify(t.data))}`
+
+    const partial = await postRaw(outsider, '/projects/restore', JSON.stringify(t))
+    if (!expectStatus(c, partial, 201, '校验和合法的部分不完整部门备份可恢复（跳过并报告）')) return
+    const p3 = partial.json?.project
+    const info = partial.json?.restore
+    c.eq(p3?.key, `${fx.key}-4`, '部分恢复仍创建第三个独立项目 -4')
+    c.ok(![fx.pid, first.pid, p2?.id].includes(p3?.id), '部分恢复项目 id 不与任何已有项目冲突')
+    for (const key of Object.keys(fx.sourceDeptCounts ?? {})) {
+      if (key === 'departmentAssignments') continue
+      c.eq(info?.restored?.[key], fx.sourceDeptCounts[key], `部分恢复只保留有效记录：${key}`)
+    }
+    // 三条新增异常指派被跳过；父级当前不是承接父项的直接子项不构成历史记录无效：与 DP-06 相同，合法历史漂移也应保留。
+    c.eq(info?.restored?.departmentAssignments, (fx.sourceDeptCounts?.departmentAssignments ?? 0) + 1, '恢复 3 条原历史 + 1 条父级已漂移的合法历史，共 4 条')
+    const reasons = (arr) => (Array.isArray(arr) ? arr.map((x) => x.reason) : [])
+    c.eq(reasons(info?.skippedDepartments).join(','), 'manager_unavailable,duplicate_name', 'skippedDepartments 报告 manager_unavailable + duplicate_name')
+    c.eq((info?.skippedDepartments ?? []).map((x) => x.id).join(','), `dept_bad_manager_${token},dept_bad_duplicate_${token}`, 'skippedDepartments 带来源 id')
+    c.eq(reasons(info?.skippedDepartmentMembers).join(','), 'department_unavailable,duplicate_member', 'skippedDepartmentMembers 报告 department_unavailable + duplicate_member')
+    c.eq(reasons(info?.skippedDepartmentUndertakings).join(','), 'item_unavailable', 'skippedDepartmentUndertakings 报告 item_unavailable')
+    c.eq(reasons(info?.skippedDepartmentAssignments).join(','), 'child_unavailable,child_already_assigned,assigned_by_unavailable', 'skippedDepartmentAssignments 明细原因完整（三个缺失/重复引用）')
+    c.ok((info?.skippedDepartmentAssignments ?? []).every((x) => String(x.id ?? '').length > 0), '每条跳过指派都带来源 id')
+    const p3Depts = await api(outsider, 'GET', `/projects/${p3?.id}/departments`)
+    if (expectStatus(c, p3Depts, 200, '部分恢复副本可读取部门列表')) {
+      c.eq((p3Depts.json?.items ?? []).length, fx.sourceDeptCounts?.departments, '无效部门未写入：数量仍只含有效记录')
+      c.ok(!(p3Depts.json?.items ?? []).some((d) => d.name === `经理缺失部-${suffix}`), '经理缺失的孤立部门未落库')
+    }
+    const p3ItemsRes = await api(outsider, 'GET', `/items?project=${p3?.id}&page=1&pageSize=100`)
+    if (!expectStatus(c, p3ItemsRes, 200, '读取部分恢复副本事项列表')) return
+    const p3U = await api(outsider, 'GET', `/projects/${p3?.id}/department-undertakings`)
+    if (expectStatus(c, p3U, 200, '部分恢复副本可读取承接历史')) {
+      const row = p3U.json?.items?.[0]
+      c.eq(p3U.json?.items?.length, 1, '无效承接未写入，仍只有 1 条有效承接')
+      c.eq(row?.assignments?.length, 4, '3 条异常指派跳过；原历史与父级漂移的历史共 4 条保留')
+      c.eq((row?.assignments ?? []).map((a) => a.childTitle).sort().join('|'), [...(fx.sourceU?.assignments ?? []).map((a) => a.childTitle), fx.item.R1.title].sort().join('|'), '缺失子项/重复子项/坏操作者均未新增指派；新增保留的恰为父级已漂移的 R1 历史')
+      const keptOutside = (row?.assignments ?? []).find((a) => a.childTitle === fx.item.R1.title)
+      c.ok(Boolean(keptOutside) && keptOutside.id !== `da_outside_${token}` && String(keptOutside.id).startsWith('da_'), '漂移历史重新生成主键，不沿用备份中的来源 id')
+      const p3R1 = (p3ItemsRes.json?.items ?? []).find((it) => it.title === fx.item.R1.title)
+      c.ok(Boolean(p3R1?.id) && keptOutside?.childItemId === p3R1.id, '漂移历史 childItemId 指向恢复后的 R1')
+      c.eq(keptOutside?.assigneeId, fx.agents.execA1.id, '漂移历史保留当时 assigneeId 快照')
+      c.eq(keptOutside?.note, '不可恢复的指派', '漂移历史保留原说明')
+    }
+    const p3C4 = (p3ItemsRes.json?.items ?? []).find((it) => it.title === fx.item.C4.title)
+    if (c.ok(Boolean(p3C4?.id), '部分恢复副本中可定位 C4'))
+      c.eq(p3C4?.owner?.id ?? p3C4?.ownerId ?? null, fx.u.owner.id, '被跳过的 C4 异常指派没有改写负责人')
+    c.note(`重复恢复得到 ${p2?.id}；部分不完整备份得到 ${p3?.id}，跳过 ${reasons(info?.skippedDepartments).length} 部门 / ${reasons(info?.skippedDepartmentMembers).length} 成员 / ${reasons(info?.skippedDepartmentUndertakings).length} 承接 / ${reasons(info?.skippedDepartmentAssignments).length} 指派并报告原因；父级已漂移的历史指派照常保留`)
   })
 }

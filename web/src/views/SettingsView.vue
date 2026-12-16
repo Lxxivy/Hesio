@@ -58,7 +58,7 @@ const canBackup = computed(() => selectedDataProject.value?.role === 'owner')
 const dataScopeText = computed(() => {
   const p = selectedDataProject.value
   if (!p) return '当前账号暂无可导出的项目'
-  if (p.role === 'owner') return '负责人：可导出 JSON / CSV，并下载含审计日志与 AI 成员配置的完整备份'
+  if (p.role === 'owner') return '负责人：可导出 JSON / CSV，并下载含审计日志、AI 成员配置与部门承接历史的完整备份'
   if (p.role === 'member') return '成员：可导出 JSON / CSV；JSON 不含审计日志，完整备份仅负责人可下载'
   return '只读成员：可导出 JSON / CSV；JSON 不含审计日志'
 })
@@ -162,10 +162,14 @@ async function handleRestoreFile(event) {
     const data = await restoreProjectBackup(raw)
     const restored = data?.restore?.restored || {}
     const skipped = Array.isArray(data?.restore?.skippedMembers) ? data.restore.skippedMembers.length : 0
+    const skippedDepartmentRows = ['skippedDepartments', 'skippedDepartmentMembers', 'skippedDepartmentUndertakings', 'skippedDepartmentAssignments']
+      .reduce((sum, key) => sum + (Array.isArray(data?.restore?.[key]) ? data.restore[key].length : 0), 0)
     const name = data?.project?.name || preview?.project?.name || '未命名项目'
     notifySuccess(
       `已恢复为新项目「${name}」：${restored.items ?? 0} 个事项、${restored.discussions ?? 0} 条讨论、${restored.canvasNodes ?? 0} 个画布节点` +
-        (skipped ? `；${skipped} 位原成员未匹配已跳过` : ''),
+        ((restored.departments ?? 0) > 0 ? `、${restored.departments} 个部门` : '') +
+        (skipped ? `；${skipped} 位原成员未匹配已跳过` : '') +
+        (skippedDepartmentRows ? `；${skippedDepartmentRows} 条部门或承接记录未匹配已跳过` : ''),
     )
     await loadDataProjects()
     if (data?.project?.id) {
@@ -423,7 +427,7 @@ onMounted(async () => {
 
           <ul class="data-notes">
             <li>
-              <b>项目 JSON</b>：项目、阶段、成员、事项与验收条件、交付物、依赖、讨论与消息、变更申请、贡献记录、自由画布、AI 成员与委派历史。不包含密码、会话、AI 密钥与钱包流水；审计日志仅负责人导出时附带。
+              <b>项目 JSON</b>：项目、阶段、成员、事项与验收条件、交付物、依赖、讨论与消息、变更申请、贡献记录、自由画布、AI 成员与委派历史、部门配置与承接/指派记录。不包含密码、会话、AI 密钥与钱包流水；审计日志仅负责人导出时附带。
             </li>
             <li>
               <b>事项 CSV</b>：仅事项明细（编号、标题、类型、状态、阶段、负责人、验收进度、依赖、截止日期、阻塞情况、创建/更新时间），UTF-8 带 BOM，可直接用表格软件打开。
@@ -432,7 +436,7 @@ onMounted(async () => {
               <b>完整备份</b>：仅项目负责人可下载，在项目 JSON 基础上附带完整审计日志与 SHA-256 校验和；恢复时校验和不匹配会被拒绝。
             </li>
             <li>
-              <b>恢复规则</b>：只接受 <code>hesio.backup.v1</code> 备份文件（上限 8 MB），请在下载后保持文件原样。恢复出的新项目会分配新的项目键与事项编号；原成员按用户名匹配到本系统已有账号，未匹配的成员及其 AI 成员、委派会被跳过；不恢复通知、AI 抽取建议、AI 设置与钱包。
+              <b>恢复规则</b>：只接受 <code>hesio.backup.v1</code> 备份文件（上限 8 MB），请在下载后保持文件原样。恢复出的新项目会分配新的项目键与事项编号；原成员按用户名匹配到本系统已有账号，未匹配的成员及其 AI 成员、委派会被跳过；部门承接与指派记录同样重新映射主键并保留当时的经理/执行成员快照，无法对应的孤立记录会跳过并在恢复结果中报告；不恢复通知、AI 抽取建议、AI 设置与钱包。
             </li>
           </ul>
         </div>

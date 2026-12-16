@@ -13,7 +13,7 @@
 | --- | --- |
 | Base URL | 生产：`https://<host>/api`；本地：`http://127.0.0.1:3001/api` |
 | 编码 | UTF-8，请求/响应均为 `application/json` |
-| 时间 | ISO 8601 字符串；服务端统一输出 UTC（如 `2025-11-19T02:30:00.000Z`） |
+| 时间 | ISO 8601 字符串；服务端统一输出 UTC 且固定 3 位毫秒（如 `2025-11-19T02:30:00.000Z`，整秒也保留 `.000Z`），保证按文本排序与时间顺序一致 |
 | 日期 | `YYYY-MM-DD`（如 `2025-12-01`） |
 | 字段命名 | camelCase |
 | 认证 | HttpOnly Cookie `hesio_session`，详见 §2 |
@@ -778,7 +778,7 @@ interface AuditLogDto {
 - **导出**：项目任意成员（owner / member / viewer）可调用 `export`；非成员 `403 forbidden`，未登录 `401`，项目不存在 `404 project_not_found`。JSON 导出 `hesio.export.v1` 的 `scope` 对 owner 为 `"owner"`（含 `data.auditLog`），对 member/viewer 为 `"read"`（不含审计）；其余业务数据范围相同。CSV 仅事项明细，任何项目成员可导出。
 - **备份**：仅项目 owner 可调用 `backup`（`ProjectAccessService.OWNER_ONLY`，member/viewer `403 forbidden`）；备份恒含审计日志。
 - **恢复**：任意已登录的账号可调用 `restore`（不要求是备份来源项目的成员）；`type=agent` 的 AI 协作成员账号 `403 forbidden`（"AI 协作成员账号不能执行备份恢复"）；未登录 `401`。
-- **不导出的数据**：密码哈希、会话、AI API 密钥（`ai_settings` 整体不导出）、AI 提取建议 `ai_proposals`、AI 运行记录 `ai_runs`、钱包 `ai_wallets` 与额度流水 `ai_credit_ledger`、通知 `notifications`；`users` 快照仅含公开资料字段（用户名、姓名、头像色等，不含密码/邮箱隐私以外的凭证）。`project_agents` 与 `agent_delegations` 属于项目协作数据，随导出与备份返回。
+- **不导出的数据**：密码哈希、会话、AI API 密钥（`ai_settings` 整体不导出）、AI 提取建议 `ai_proposals`、AI 运行记录 `ai_runs`、钱包 `ai_wallets` 与额度流水 `ai_credit_ledger`、通知 `notifications`；`users` 快照仅含公开资料字段（用户名、姓名、头像色等，不含密码/邮箱隐私以外的凭证）。`project_agents` 与 `agent_delegations` 属于项目协作数据，随导出与备份返回；部门四表 `project_departments`、`department_members`、`department_undertakings`、`department_assignments` 同样属于项目协作数据，在 JSON 导出（owner/member/viewer 范围一致，审计仍仅 owner）与完整备份中返回。
 - **大小与响应头**：前端读取备份文件上限 8 MB 并原样提交原始文本；JSON/备份响应 `Content-Type: application/json`，CSV 为 `text/csv; charset=UTF-8`；三个下载端点均带 `Content-Disposition: attachment; filename="…"`。
 
 ### 13.2 端点清单
@@ -787,9 +787,9 @@ interface AuditLogDto {
 | --- | --- | --- |
 | GET | `/api/projects/:projectId/export?format=json\|csv` | `format` 省略或空白按 `json`；不支持的格式 `400`（"不支持的导出格式：…（仅支持 json 或 csv）"）。JSON 文件名 `hesio-export-<key>.json`、CSV 文件名 `hesio-items-<key>.csv`（`<key>` 为项目 key 过滤 `[A-Za-z0-9_-]` 后的值）。JSON 响应顶层 `{format:"hesio.export.v1", exportedAt, exportedBy:{id,name,username?}, scope:"owner"\|"read", project:项目头, summary:各集合计数, data}`。 |
 | GET | `/api/projects/:projectId/backup` | 文件名 `hesio-backup-<key>.json`。响应顶层 `{format:"hesio.backup.v1", version:1, exportedAt, exportedBy, project, summary, checksum, data}`。 |
-| POST | `/api/projects/restore` | 请求体为备份文件**原始文本**（`Content-Type: application/json` 或 `text/plain`，不要求先解析再序列化；校验和基于服务端收到的 `data` 重新计算）。成功 `201`：`{project:<新项目详情>, restore:{sourceProjectId, sourceProjectKey, sourceProjectName, backupExportedAt, checksum, restored:{stages,members,projectAgents,agentDelegations,items,acceptance,deliverables,dependencies,discussions,messages,changeRequests,changeRequestItems,contributionRows,canvasNodes}, skippedMembers:[{userId,username,role}], skippedAgents:[userId…], aiSettingsRestored:false}}`。 |
+| POST | `/api/projects/restore` | 请求体为备份文件**原始文本**（`Content-Type: application/json` 或 `text/plain`，不要求先解析再序列化；校验和基于服务端收到的 `data` 重新计算）。成功 `201`：`{project:<新项目详情>, restore:{sourceProjectId, sourceProjectKey, sourceProjectName, backupExportedAt, checksum, restored:{stages,members,projectAgents,agentDelegations,items,acceptance,deliverables,dependencies,discussions,messages,changeRequests,changeRequestItems,contributionRows,canvasNodes,departments,departmentMembers,departmentUndertakings,departmentAssignments}, skippedMembers:[{userId,username,role}], skippedAgents:[userId…], skippedDepartments:[{id,name,reason}], skippedDepartmentMembers:[{departmentId,agentId,reason}], skippedDepartmentUndertakings:[{id,itemId,reason}], skippedDepartmentAssignments:[{id,childItemId,reason}], aiSettingsRestored:false}}`。 |
 
-`data` 集合：`project`（项目自身字段）、`stages`、`members`（成员 + 用户公开资料）、`projectAgents`、`agentDelegations`、`items`、`acceptance`、`deliverables`、`dependencies`、`discussions`、`messages`、`changeRequests`、`changeRequestItems`、`contributionRows`、`canvasNodes`、`users`（用户快照）、`auditLog`（仅 owner 导出与备份）。`summary` 为这些集合的计数摘要；`checksum` 为 `"sha256:" + 十六进制(SHA-256(服务端 JSON 序列化后的 data))`，对同一份数据连续备份结果稳定。
+`data` 集合：`project`（项目自身字段）、`stages`、`members`（成员 + 用户公开资料）、`projectAgents`、`agentDelegations`、`items`、`acceptance`、`deliverables`、`dependencies`、`discussions`、`messages`、`changeRequests`、`changeRequestItems`、`contributionRows`、`canvasNodes`、`resources`、`resourceLinks`、`departments`、`departmentMembers`、`departmentUndertakings`、`departmentAssignments`、`users`（用户快照）、`auditLog`（仅 owner 导出与备份）。`summary` 为这些集合的计数摘要，checksum 覆盖包含部门四表在内的完整 `data`；`checksum` 为 `"sha256:" + 十六进制(SHA-256(服务端 JSON 序列化后的 data))`，对同一份数据连续备份结果稳定。
 
 ### 13.3 CSV 事项表
 
@@ -801,12 +801,18 @@ interface AuditLogDto {
 - 校验顺序（失败均为 `400 invalid_backup`，不写入任何数据，不消耗或改动原项目）：空体/纯空白 → `备份文件为空，请选择有效的 Hesio 备份 JSON 文件`；非 JSON → `备份文件不是有效的 JSON`；非对象 → `备份文件格式不正确`；`format != hesio.backup.v1` → `不支持的备份格式：仅接受 Hesio 生成的 hesio.backup.v1 备份文件`；`version != 1` → `不支持的备份版本`；缺 `data` 对象 → `备份文件缺少 data 数据`；缺 `checksum` 或不匹配 → `备份校验失败：文件可能已被修改或损坏`；缺 `project` → `备份文件缺少项目信息`。
 - 恢复在单个事务中创建**新项目**，从不覆盖已有项目；`project_key` 与原 key 冲突时追加 `-2`、`-3`…（截断 24 字符以内），项目 `id` 同步唯一化，新事项编号前缀取新 key 大写；恢复者成为新项目 `owner`，原 `owner`（若能按用户名映射到现有账号且不是恢复者）保留为 `member`，其余成员按用户名映射并保留 `member`/`viewer` 角色，无法映射的人类成员跳过并列入 `skippedMembers`；同名用户由当前账号接管。
 - 恢复的项目状态一律为 `active`，`current_stage` 指向映射后的阶段；阶段、成员、AI 成员配置 `project_agents`（角色头衔、职责、能力标签、工具、访问范围，`created_by` 映射不到时归恢复者）、委派历史、事项（标题/类型/状态/负责人/验收人/日期/阻塞/标签/协作人/位置与时间戳）、验收条件、交付物、依赖、讨论与消息、计划变更、贡献确认、画布节点（含浮点坐标与资料卡内容）全部以新主键重建，原内部引用关系保持；各表写入时会话安全地限制取值域（如非法类型/状态回退默认值）。AI 成员无法按用户名映射到既有 `type=agent` 用户时跳过并列入 `skippedAgents`（不新建 AI 用户）。
+- **部门四表映射**：在阶段、成员、AI 成员、委派、事项及资料等恢复之后、统计之前写入；四表全部属于可携带的业务数据，仅在新项目内重建：
+  - `departments`：读取备份 `departments`（`ORDER BY created_at,id`），按源 `id` 生成新的 `dept_` 主键；名称去首尾空白，空则记「未命名部门」，截断至 80；描述截断至 500；`created_by` 按用户名映射，缺失归恢复者。经理 `manager_agent_id` 必须能映射到已有账号（按备份 `users` 快照用户名），否则整条跳过 `manager_unavailable`；源 ID 缺失/重复或部门名（不区分大小写）重复的部门跳过 `duplicate_id` / `duplicate_name`。默认时间戳缺失时用恢复时刻。
+  - `departmentMembers`：仅处理所属部门成功恢复的成员行；按用户名映射 `agent_id`，与恢复后的经理为同一人的跳过 `manager_already_leads`，同一部门同一账号再次出现跳过 `duplicate_member`，缺失为 `department_unavailable` / `agent_unavailable`；不复制账号。
+  - `departmentUndertakings`：按源承接 `id` 生成新的 `du_` 主键；`item_id`、`department_id` 取已恢复的事项/部门新 ID，经理与 `requested_by` 按用户名映射；`status` 固定合法值 `active`，保留说明（≤500）与时间戳。源 ID 缺失/重复 -> `duplicate_id`，事项未恢复 -> `item_unavailable`，部门未恢复 -> `department_unavailable`，经理/发起人未映射 -> `manager_unavailable` / `requester_unavailable`，同一事项第二条承接 -> `item_already_undertaken`（均列入跳过报告，不落库）。承接中的冻结经理/部门快照随行保留。
+  - `departmentAssignments`：只处理能够引用到已恢复承接、子事项、执行成员、经理与 `assigned_by` 的追加式历史；分别生成新的 `da_` 主键并映射引用，经理/执行成员/指派人以备份快照和用户名映射保留当时快照，说明（≤500）与时间戳保留。跳过 `duplicate_id`、`undertaking_unavailable`、`child_unavailable`、`assignee_unavailable`、`manager_unavailable`、`assigned_by_unavailable`、`child_already_assigned`。**不校验子事项当前是否仍为承接父项的直接子项**：上级关系可被合法改挂，而指派历史只追加，原始备份中已经存在的指派即使子项后来改挂也仍恢复并保留；一子项仅允许一条指派历史。
+  - 恢复结果 `restore.restored` 追加 `departments`、`departmentMembers`、`departmentUndertakings`、`departmentAssignments`（均为新项目内 COUNT 实测，不是源记录条数）；四个 `skippedDepartment*` 数组为跳过明细，每条含源标识和 `reason`，无跳过时为空数组。部门名称按不区分大小写去重；跳过不会导致 400，坏 JSON/校验和/不可恢复的事项环等仍按原规则整份拒绝。`project` JSON 导出/完整备份共用同一套部门集合查询与 checksum 覆盖。
 - **不恢复**：通知、AI 提取建议与运行记录、AI 设置（因此页面提示恢复后需重新配置官方/自定义 AI）、钱包与额度流水；恢复本身只在新项目写一条 `create` 审计（`target_type=project`，说明「从备份恢复项目」并附恢复统计 diff）。`ai_settings` 等敏感数据保留在源项目，不受恢复影响。数据约束错误在事务内回滚并转换为 `400 invalid_backup`（"备份数据无法恢复：…"）。
 
 ### 13.5 前端面板与自动化验证对照
 
-- 设置页（任何已登录用户可见）：项目下拉仅列出当前账号有权访问的项目，显示 `名称 · 角色`；`导出项目 JSON`、`导出事项 CSV` 对所有角色可用（浏览器下载对应附件）；`生成并下载完整备份` 仅 owner 可用，非 owner 按钮禁用并提示；`从备份恢复…` 打开本地文件选择，读取上限 8 MB，提交前在前端先判断是否为 JSON 及 `format`，最终以服务端校验为准；成功后提示恢复摘要（事项/讨论/画布节点数）并跳转到新项目看板 `/project/<新 id>/board`。无项目时面板显示空态说明。导出/备份通过 Blob 下载并提示成功；失败显示服务端可读消息。
-- `scripts/e2e/data-checks.mjs`：`DT-01` 导出权限与范围（viewer/member/owner 均可、非成员 403、匿名 401）、JSON 结构/脱敏（无密码、无 aiSettings、无凭证）、CSV 字节级 BOM/表头/转义/公式注入防护；`DT-02` 备份仅 owner、格式/版本/校验和稳定性与摘要、连续两次 checksum 一致、备份附件头；`DT-03` 恢复参数校验（匿名 401、空体/非 JSON/错误 format/错误 version/缺 data/篡改 data/伪造 checksum/直接提交导出文件均 400 且不创建项目）；`DT-04` 同库往返恢复（成员映射、原 owner 降级、引用重建、画布小数坐标与 checksum 保持、审计仅一条、原项目不被修改、再次恢复生成独立副本、项目隔离）。
+- 设置页（任何已登录用户可见）：项目下拉仅列出当前账号有权访问的项目，显示 `名称 · 角色`；`导出项目 JSON`、`导出事项 CSV` 对所有角色可用（浏览器下载对应附件）；`生成并下载完整备份` 仅 owner 可用，非 owner 按钮禁用并提示；`从备份恢复…` 打开本地文件选择，读取上限 8 MB，提交前在前端先判断是否为 JSON 及 `format`，最终以服务端校验为准；成功 toast 显示恢复摘要（事项/讨论/画布节点数；部门数大于 0 时追加「N 个部门」；有跳过时追加「未匹配成员」或「部门或承接记录未匹配已跳过」条数），并跳转到新项目看板 `/project/<新 id>/board`。面板下方「项目 JSON」「恢复规则」说明包含部门配置与承接/指派记录可携带、主键重映射与快照保留、孤立记录跳过报告。无项目时面板显示空态说明。导出/备份通过 Blob 下载并提示成功；失败显示服务端可读消息。
+- `scripts/e2e/data-checks.mjs`：`DT-01` 导出权限与范围（viewer/member/owner 均可、非成员 403、匿名 401）、JSON 结构/脱敏（无密码、无 aiSettings、无凭证）、CSV 字节级 BOM/表头/转义/公式注入防护；`DT-02` 备份仅 owner、格式/版本/校验和稳定性与摘要、连续两次 checksum 一致、备份附件头；`DT-03` 恢复参数校验（匿名 401、空体/非 JSON/错误 format/错误 version/缺 data/篡改 data/伪造 checksum/直接提交导出文件均 400 且不创建项目）；`DT-04` 同库往返恢复（成员映射、原 owner 降级、引用重建、画布小数坐标与 checksum 保持、审计仅一条、原项目不被修改、再次恢复生成独立副本、项目隔离）。部门数据可携带另由 `scripts/e2e/departments-checks.mjs` 的 `DP-06`/`DP-07` 覆盖（见 §24.6）。
 - `scripts/e2e/ui-checks.mjs` 的 `UI-ROUTE-17` 验证 `/settings?section=data` 路由渲染；真实浏览器全流程见 `.runtime/ui-data-check.mjs`（导出下载、owner 生成备份、member 禁用备份、上传损坏备份报错、合法备份恢复跳转新项目并核对事项与审计、截图 `.runtime/shots/data-*.png`）。
 
 ---
@@ -1240,7 +1246,7 @@ interface AuditLogDto {
 
 - 后端：`ItemsService.cancelItem/reopenItem/directDownstream/notifyItemLifecycle`、`ItemsController` 的 `/items/{itemId}/cancel` 与 `/items/{itemId}/reopen` 及参数校验、`NotificationsService.notifyItemLifecycle/notifyItemBlocked`、`schema.sql` 与 `DatabaseInitializer` 列迁移、依赖新增/创建中的已取消上游保护。
 - 前端：`web/src/api/items.js` 的 `cancelItem/reopenItem`、`ItemDetailView.vue` 取消/重开弹层与只读/等待横幅、`StatusPill.vue` 已取消样式、`BoardView.vue` 只读已取消列，以及列表/时间轴/关系图/画布/工作台的状态与入口适配。
-- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 133/133 通过。
+- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 142/142 通过。
 - 真实浏览器：`scripts/e2e/ui-lifecycle-checks.mjs` 独立运行于本地 dev 栈（`HESIO_API` / `HESIO_WEB` 可覆盖），注册隔离临时用户/项目并验证 28 项断言（owner 真实表单登录、空原因拦截、detach 默认/retain、取消后只读与验收不可点、下游等待警示、重开空值拦截/回待开始/重算提示、viewer 无写按钮与运行时零异常），截图输出 `.runtime/shots/lifecycle-*.png`。该 UI 专项不计入 `verify-e2e` 自动计数。
 
 ## 22. 计划变更基线、版本快照与依赖校验（FR-09，`ChangesService`）
@@ -1317,7 +1323,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - **API 客户端**：`web/src/api/changes.js` 增加 `rebaseChange(changeId)`（POST rebase、空对象体）与 `listPlanVersions(projectId)`；既有 `getChange/listChanges` DTO 自动带新字段。
 - **页面**：`web/src/views/ChangeRequestView.vue` 详情顶部 `.pv-bar` 展示 `当前计划 vN`、待审批的 `申请基线 vX` 或 `历史申请 · 未记录基线`、已批准 `已应用为 vN`、一致/陈旧提示；`baselineReview.stale` 时 `.baseline-alert[role=alert]` 列出 `.baseline-diffs/.baseline-diff-item`，`canRebase` 为申请人或 owner 时出现 `.btn-rebase`，按钮文案为「按当前计划重新核对」，其余写角色看到 `.baseline-hint`（提示等待申请人或 owner 核对）。rebase 调用成功后以返回 DTO 刷新并把基线条带置为一致；失败内联错误保留详情。版本历史位于详情下部 `<section class="block version-history">` 的 `.pv-history/.pv-entry` 列表（仅已有版本时显示），展示每个版本的 v 号、来源申请编号/标题、创建人与时间、`pv-summary` 摘要；展开 `.pv-details` 可查看 `snapshot` 每个事项的编号/标题/状态/负责人及依赖（`dependsOn` 为空显示无前置）。申请表单对每个目标事项提供依赖选择器 `.dep-builder-row/.dep-builder-item`：勾选事项后先加载其现有前置并显示 `.dep-builder-status`，失败显示 `.dep-builder-error[role=alert]` 且禁用选择器；加载完成后 `.dep-chip.is-original`（带 `.dep-chip-mark`「已有」）列出全部现有前置，可用 `.dep-chip-x` 移除，也可通过 `.create-dep-select` 添加新增前置（带 `+` 标记）；未改动不显示 `.dep-builder-note`，有变动时提示依赖调整将在提交后进入待审批、批准时统一校验并生效。表单提交完整目标集合 `items[].dependsOnItemIds`（包括空数组以清空前置），批准后依赖才真正生效。
 - **路由/权限**：计划版本列表在变更页内展示，无需新路由；只读 viewer 可读版本历史但所有决策、rebase 和创建入口仍受项目写角色约束。归档只读屏障沿用统一服务端规则。
-- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 133 项全 PASS（133/133/0 SKIP）。
+- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 142 项全 PASS（142/142/0 SKIP）。
 - **真实浏览器专项**：`scripts/e2e/ui-plan-version-checks.mjs` 面向本地 dev 栈的隔离临时账号/项目，通过真实登录、页面操作和 API 辅助验证：发起带依赖申请、待审批基线与版本条、审批生成 v1 及历史快照、直接编辑/批准造成基线陈旧差异提示、member 只读/owner rebase、批准生成 v2 后 v1 冻结、退回不升版；并回归「保留已有前置并追加新前置」和「仅移除已有前置」两条增量编辑路径，确认提交完整目标集合、批准后的依赖与版本摘要一致。脚本共 36 条断言全 PASS 并输出 12 张截图到 `.runtime/shots/plan-version-*.png`，不并入 `verify-e2e` 自动计数。运行环境变量、隔离账号与清理方式遵循其他 UI 专项脚本约定。
 
 ## 23. 事项层级与分解（FR-03 事项分解与归属关系，`ItemsService`）
@@ -1373,7 +1379,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - `web/src/api/items.js` 通过既有 `createItem`/`updateItem` 原样传递 `parentId`；无需新增端点。
 - `web/src/views/ItemDetailView.vue`：右栏新增 `.hier-panel` 展示上级（`.hier-parent`）或顶层空态、直接子事项（`.hier-child`）与已完成子事项计数；只有写权限且非归档时显示 `.hier-add`「新建子事项」，点击跳看板 `?new=1&parent=<id>`；「编辑事项」弹层增加 `#edit-item-parent`，候选取完整项目事项（分页取全，排除当前事项及其全部后代），允许「无上级（顶层事项）」，保存发送 `parentId:null` 或目标 ID；加载候选失败仍保留当前上级显示，不静默清空。修复详情 `ownerId/reviewerId` 从嵌套 `owner/reviewer` 对象回填，否则编辑会丢负责人。事项详情「在事项板查看」和「新建子事项」使用命名路由 `board` with projectId + query，不再跳到旧 `/board` 路径。
 - `web/src/views/BoardView.vue`：`?new=1` 打开新建弹层，`&parent=<id>` 预选上级并显示提示；新建弹层新增 `#np-parent`（「无上级（顶层事项）」+项目事项，取全量项目事项而非当前筛选结果）；提交创建带 `parentId`；从子事项详情跳看板不会跳错路由。
-- **自动化**：`scripts/e2e/hierarchy-checks.mjs` 以组「FR-03 事项层级」注册并接入 `verify-e2e.mjs`：`HI-01`（父子/祖孙 DTO、创建审计 parentId、只读/非成员读取、父引用实时更新）、`HI-02`（自环/后代环 409、跨项目/不存在/空串/超长 400、只读 403、成员建子事项、子树移动、null 解绑、省略字段保持、审计）、`HI-03`（CSV 上级列、JSON/备份 parent_id、恢复重映射与不引用旧 ID、DB 约束/迁移可重复）。全量 `verify-e2e --local` 133/133 PASS；真实 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 PASS（覆盖层级展示/计数、详情→看板新建预选、编辑改挂/解绑、候选排除后代、只读视图与零控制台异常），不并入自动计数。
+- **自动化**：`scripts/e2e/hierarchy-checks.mjs` 以组「FR-03 事项层级」注册并接入 `verify-e2e.mjs`：`HI-01`（父子/祖孙 DTO、创建审计 parentId、只读/非成员读取、父引用实时更新）、`HI-02`（自环/后代环 409、跨项目/不存在/空串/超长 400、只读 403、成员建子事项、子树移动、null 解绑、省略字段保持、审计）、`HI-03`（CSV 上级列、JSON/备份 parent_id、恢复重映射与不引用旧 ID、DB 约束/迁移可重复）。全量 `verify-e2e --local` 142/142 PASS；真实 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 PASS（覆盖层级展示/计数、详情→看板新建预选、编辑改挂/解绑、候选排除后代、只读视图与零控制台异常），不并入自动计数。
 
 ## 24. 部门承接与子事项指派（FR-13 / UC-09，`DepartmentsService`）
 
@@ -1428,10 +1434,10 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 
 - `DepartmentDenialAuditor.record` 使用 `Propagation.REQUIRES_NEW`，因此即使被拒请求随后抛 `ApiException` 回滚，也在独立事务中落一条 `audit_log`：`actor_id/actor_name` 为被拒用户、`action=reject`、`target_type=department_undertaking`、`target_id` 为承接 ID、`project_id` 为项目、`ip` 为请求来源；`target_label` 说明动作（如「拒绝部门指派：非部门经理或项目写角色」「拒绝部门指派：事项不在本部门承接范围内」「拒绝部门指派：执行成员不在本部门」「拒绝部门指派：执行成员缺少项目协作权限」），`detail` 以「授权拒绝：」开头并给出具体原因。触发条件覆盖：无项目写角色且非承接经理、越界子事项、目标非项目 AI、目标权限不足、目标不在当前部门执行名单。普通 `400` 校验失败、`404`、`409` 状态冲突不写拒绝审计。
 - 所有写端点沿用 `ProjectAccessService.requireWritableProjectAccess`/`assertProjectWritable`，归档后部门增改删、承接登记、部门内指派全部 `409 project_archived` 且不改负责人、不写承接/指派、不写业务审计或通知；所有 `GET` 列表/详情与数据库历史快照仍可读。授权不足的请求保持既有 `403` 规则（例如只读成员调用指派不因归档变为成功），不变更既有权限边界。
-- 不新增独立“撤销承接”“完成承接”或“删除指派”接口，`status` 当前只允许 `active`。**已知范围限制**：`ProjectDataService` 当前的项目导出、完整备份与恢复尚未纳入这四张部门表；恢复为新项目时既有事项负责人等字段照常恢复，但不会恢复部门配置、承接或指派历史，后续迭代再补齐数据可携带范围。
+- 不新增独立“撤销承接”“完成承接”或“删除指派”接口，`status` 当前只允许 `active`。**数据可携带已补齐**：`ProjectDataService` 的项目 JSON 导出、完整备份与恢复现已纳入这四张部门表。导出 JSON 的 `data.departments/departmentMembers/departmentUndertakings/departmentAssignments` 与备份中同名字段一致，部门成员以所属部门归属查询，四表都计入 summary 与 checksum；恢复时重新生成 `dept_`/`du_`/`da_` 主键并按用户名映射用户引用，保留承接时经理/部门快照与追加式指派历史，无法映射或重复的孤立记录逐条写入 `restore.skippedDepartment*`（原因和结构见 §13.4）。**历史指派不因后续合法改挂子事项上级而丢弃**（仅追加，不重新要求“当前仍为承接父项的直接子项”），但同一子事项仍只恢复一条指派记录。
 
 ### 24.6 前端接入与验证
 
 - 前端 `web/src/views/DepartmentsView.vue`（路由 `/departments?project=…`，侧栏「部门承接」）：四格统计、部门卡片、负责人可用的新增/编辑/删除弹层、开放事项的承接登记弹层、承接卡上的子事项指派弹层；负责人可管理岗位与登记承接，负责人和普通成员可代办指派，只读成员与已归档项目有只读提示且不提供写入口。`web/src/api/endpoints.js` 注册 `departments/{list,create,detail,update,remove,undertakings,assign}`，`web/src/api/departments.js` 封装 `listDepartments/createDepartment/updateDepartment/deleteDepartment/listDepartmentUndertakings/createDepartmentUndertaking/assignDepartmentChild`。
-- 后端契约测试：`scripts/e2e/departments-checks.mjs` 的组「FR-13 部门承接与指派」含 `DP-A0`（事项夹具）与 `DP-01`～`DP-05`，覆盖部门 CRUD/人类或只读 AI 拒绝/重名/审计、仅 owner 承接及经理改派通知/审计、成员代办与范围/授权拒绝审计、任职调整后历史快照与删除保护、归档只读不变量；已接入 `scripts/verify-e2e.mjs`。全量 `node scripts/verify-e2e.mjs --local` 共 140/140 PASS（含新增主路由检查 `UI-ROUTE-19`），明细见 `docs/design/verification.md`。
-- 真实浏览器：`scripts/e2e/ui-departments-check.mjs`（无头 Chrome/CDP，独立夹具与随机端口，输出 12 张截图到 `.runtime/shots/departments-<STAMP>-*.png`）137 条断言全通过，覆盖 owner 创建/编辑部门、承接及指派流程、成员变更快照、member 代办、viewer 只读与归档只读，浏览器零控制台异常；该脚本不并入 `verify-e2e` 的 140 项计数，独立执行 `node scripts/e2e/ui-departments-check.mjs`。
+- 后端契约测试：`scripts/e2e/departments-checks.mjs` 的组「FR-13 部门承接与指派」含 `DP-A0`（事项夹具）与 `DP-01`～`DP-05`，覆盖部门 CRUD/人类或只读 AI 拒绝/重名/审计、仅 owner 承接及经理改派通知/审计、成员代办与范围/授权拒绝审计、任职调整后历史快照与删除保护、归档只读不变量；另 `DP-06`/`DP-07` 覆盖四表随 JSON 导出/完整备份携带、checksum 变化与稳定性、恢复为独立新项目后的主键重映射、部门/成员/承接/指派快照与真实计数、改挂后保留历史指派、源项目不被修改、无法映射的经理/成员/发起人等记录逐个跳过报告、源重复 ID 或重复部门名/重复承接/重复指派防护、非法备份仍整份拒绝；已接入 `scripts/verify-e2e.mjs`。全量 `node scripts/verify-e2e.mjs --local` 共 142/142 PASS（含新增主路由检查 `UI-ROUTE-19`），明细见 `docs/design/verification.md`。
+- 真实浏览器：`scripts/e2e/ui-departments-check.mjs`（无头 Chrome/CDP，独立夹具与随机端口，输出 12 张截图到 `.runtime/shots/departments-<STAMP>-*.png`）137 条断言全通过，覆盖 owner 创建/编辑部门、承接及指派流程、成员变更快照、member 代办、viewer 只读与归档只读，浏览器零控制台异常；该脚本不并入 `verify-e2e` 的 142 项计数，独立执行 `node scripts/e2e/ui-departments-check.mjs`。设置页恢复摘要与说明文案随部门可携带同步更新（`SettingsView.vue`，实际恢复操作由后端 `restore` 接口验证）。

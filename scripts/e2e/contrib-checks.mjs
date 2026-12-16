@@ -278,7 +278,8 @@ export async function runContribChecks() {
       c.eq(confirm2.json?.history?.at(-1)?.type, 'confirm', 'ct2 历史 submit,confirm')
     }
     // 通知：甲每次被负责人提出异议都会收到通知（两次异议），并收到两次处理结果。
-    const nDispute = notifOf(fx.aId, `贡献异议：${'交付成员甲-' + suffix}`)
+    // 两次异议通知标题相同，created_at 可能落在同一毫秒；用 detail 精确定位第一次通知，避免按标题取最早一条时随机抖动。
+    const nDispute = notifRows(fx.aId).find((n) => n.title === `贡献异议：${'交付成员甲-' + suffix}` && n.detail === `${'贡献负责人-' + suffix} 对「${fx.projectName}」的贡献记录提出异议：证据与交付范围不符`)
     c.ok(Boolean(nDispute), '成员甲收到贡献异议通知')
     c.eq(nDispute?.detail, `${'贡献负责人-' + suffix} 对「${fx.projectName}」的贡献记录提出异议：证据与交付范围不符`, '异议通知 detail')
     c.eq(nDispute?.link_to, `/contribution?project=${fx.pid}`, '异议通知 link_to')

@@ -506,6 +506,139 @@ public class ProjectDataService {
                     toAgent, action, status, str(g.get("note")), nowOr(g.get("created_at"), now), nowOr(g.get("updated_at"), now));
         }
 
+        // ----- FR-13 departments, members, frozen undertakings and append-only assignment history
+        // 只重建四张业务表；同一用户的用户行、项目外历史都由既有恢复流程按用户名匹配，不复制账号或额度。
+        Map<String, String> departmentMap = new LinkedHashMap<>();
+        Map<String, String> departmentManagerByNewId = new LinkedHashMap<>();
+        Set<String> usedDepartmentNames = new HashSet<>();
+        List<Map<String, Object>> skippedDepartments = new ArrayList<>();
+        for (Map<String, Object> d : rowsOf(data, "departments")) {
+            String sourceId = str(d.get("id"));
+            String departmentName = nowOr(d.get("name"), "").trim();
+            if (departmentName.isEmpty()) departmentName = "未命名部门";
+            departmentName = slice(departmentName, 80).trim();
+            if (departmentName.isEmpty()) departmentName = "未命名部门";
+            if (sourceId == null || sourceId.isBlank() || departmentMap.containsKey(sourceId)) {
+                skippedDepartments.add(skippedRow("id", sourceId, "name", departmentName, "reason", "duplicate_id"));
+                continue;
+            }
+            String managerId = mapUser(str(d.get("manager_agent_id")), snapshot, targetIdByUsername, targetUsernameById);
+            if (managerId == null) {
+                skippedDepartments.add(skippedRow("id", sourceId, "name", departmentName, "reason", "manager_unavailable"));
+                continue;
+            }
+            if (!usedDepartmentNames.add(departmentName.toLowerCase(Locale.ROOT))) {
+                skippedDepartments.add(skippedRow("id", sourceId, "name", departmentName, "reason", "duplicate_name"));
+                continue;
+            }
+            String newDepartmentId = Ids.newId("dept");
+            String createdBy = mapUser(str(d.get("created_by")), snapshot, targetIdByUsername, targetUsernameById);
+            if (createdBy == null) createdBy = actor.id;
+            String description = slice(nowOr(d.get("description"), ""), 500);
+            jdbc.update("INSERT INTO project_departments (id, project_id, name, description, manager_agent_id, "
+                            + "created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    newDepartmentId, newId, departmentName, description, managerId, createdBy,
+                    nowOr(d.get("created_at"), now), nowOr(d.get("updated_at"), now));
+            departmentMap.put(sourceId, newDepartmentId);
+            departmentManagerByNewId.put(newDepartmentId, managerId);
+        }
+
+        List<Map<String, Object>> skippedDepartmentMembers = new ArrayList<>();
+        Set<String> restoredDepartmentMembers = new HashSet<>();
+        for (Map<String, Object> m : rowsOf(data, "departmentMembers")) {
+            String sourceDepartmentId = str(m.get("department_id"));
+            String sourceAgentId = str(m.get("agent_id"));
+            String newDepartmentId = departmentMap.get(sourceDepartmentId);
+            String newAgentId = mapUser(sourceAgentId, snapshot, targetIdByUsername, targetUsernameById);
+            String reason = null;
+            if (newDepartmentId == null) reason = "department_unavailable";
+            else if (newAgentId == null) reason = "agent_unavailable";
+            else if (newAgentId.equals(departmentManagerByNewId.get(newDepartmentId))) reason = "manager_already_leads";
+            else if (restoredDepartmentMembers.contains(newDepartmentId + "|" + newAgentId)) reason = "duplicate_member";
+            if (reason != null) {
+                skippedDepartmentMembers.add(skippedRow("departmentId", sourceDepartmentId, "agentId", sourceAgentId,
+                        "reason", reason));
+                continue;
+            }
+            restoredDepartmentMembers.add(newDepartmentId + "|" + newAgentId);
+            jdbc.update("INSERT INTO department_members (department_id, agent_id, created_at) VALUES (?, ?, ?)",
+                    newDepartmentId, newAgentId, nowOr(m.get("created_at"), now));
+        }
+
+        Map<String, String> undertakingMap = new LinkedHashMap<>();
+        Set<String> usedUndertakingItems = new HashSet<>();
+        List<Map<String, Object>> skippedDepartmentUndertakings = new ArrayList<>();
+        for (Map<String, Object> u : rowsOf(data, "departmentUndertakings")) {
+            String sourceId = str(u.get("id"));
+            String sourceItemId = str(u.get("item_id"));
+            if (sourceId == null || sourceId.isBlank() || undertakingMap.containsKey(sourceId)) {
+                skippedDepartmentUndertakings.add(skippedRow("id", sourceId, "itemId", sourceItemId, "reason", "duplicate_id"));
+                continue;
+            }
+            String newItemId = itemMap.get(sourceItemId);
+            String newDepartmentId = departmentMap.get(str(u.get("department_id")));
+            String newManagerId = mapUser(str(u.get("manager_agent_id")), snapshot, targetIdByUsername, targetUsernameById);
+            String newRequesterId = mapUser(str(u.get("requested_by")), snapshot, targetIdByUsername, targetUsernameById);
+            String reason = null;
+            if (newItemId == null) reason = "item_unavailable";
+            else if (newDepartmentId == null) reason = "department_unavailable";
+            else if (newManagerId == null) reason = "manager_unavailable";
+            else if (newRequesterId == null) reason = "requester_unavailable";
+            else if (usedUndertakingItems.contains(newItemId)) reason = "item_already_undertaken";
+            if (reason != null) {
+                skippedDepartmentUndertakings.add(skippedRow("id", sourceId, "itemId", sourceItemId, "reason", reason));
+                continue;
+            }
+            usedUndertakingItems.add(newItemId);
+            String newUndertakingId = Ids.newId("du");
+            String note = str(u.get("note"));
+            if (note != null) note = slice(note, 500);
+            // 与 FR-13 服务一致，status 只有 active；经理/部门字段保留承接时的冻结快照。
+            jdbc.update("INSERT INTO department_undertakings (id, project_id, item_id, department_id, manager_agent_id, "
+                            + "requested_by, status, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                    newUndertakingId, newId, newItemId, newDepartmentId, newManagerId, newRequesterId, note,
+                    nowOr(u.get("created_at"), now), nowOr(u.get("updated_at"), now));
+            undertakingMap.put(sourceId, newUndertakingId);
+        }
+
+        Set<String> usedAssignmentIds = new HashSet<>();
+        Set<String> usedAssignedChildren = new HashSet<>();
+        List<Map<String, Object>> skippedDepartmentAssignments = new ArrayList<>();
+        for (Map<String, Object> a : rowsOf(data, "departmentAssignments")) {
+            String sourceId = str(a.get("id"));
+            String sourceChildId = str(a.get("child_item_id"));
+            if (sourceId == null || sourceId.isBlank() || !usedAssignmentIds.add(sourceId)) {
+                skippedDepartmentAssignments.add(skippedRow("id", sourceId, "childItemId", sourceChildId, "reason", "duplicate_id"));
+                continue;
+            }
+            String newUndertakingId = undertakingMap.get(str(a.get("undertaking_id")));
+            String newChildId = itemMap.get(sourceChildId);
+            String newAssigneeId = mapUser(str(a.get("assignee_id")), snapshot, targetIdByUsername, targetUsernameById);
+            String newManagerId = mapUser(str(a.get("manager_agent_id")), snapshot, targetIdByUsername, targetUsernameById);
+            String newAssignedBy = mapUser(str(a.get("assigned_by")), snapshot, targetIdByUsername, targetUsernameById);
+            String reason = null;
+            if (newUndertakingId == null) reason = "undertaking_unavailable";
+            else if (newChildId == null) reason = "child_unavailable";
+            else if (newAssigneeId == null) reason = "assignee_unavailable";
+            else if (newManagerId == null) reason = "manager_unavailable";
+            else if (newAssignedBy == null) reason = "assigned_by_unavailable";
+            else if (usedAssignedChildren.contains(newChildId)) reason = "child_already_assigned";
+            // 指派表是追加式历史，不要求子事项当前仍挂在承接父项下：指派之后 owner 可以合法地
+            // 移动子事项的上级（ItemsService 不冻结历史）。恢复必须保留这段历史，不能用“当前
+            // 是否仍为直接子项”这一新建指派时的业务前置条件来过滤备份。
+            if (reason != null) {
+                skippedDepartmentAssignments.add(skippedRow("id", sourceId, "childItemId", sourceChildId, "reason", reason));
+                continue;
+            }
+            usedAssignedChildren.add(newChildId);
+            String note = str(a.get("note"));
+            if (note != null) note = slice(note, 500);
+            jdbc.update("INSERT INTO department_assignments (id, undertaking_id, project_id, child_item_id, assignee_id, "
+                            + "manager_agent_id, assigned_by, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    Ids.newId("da"), newUndertakingId, newId, newChildId, newAssigneeId, newManagerId, newAssignedBy,
+                    note, nowOr(a.get("created_at"), now));
+        }
+
         Map<String, Object> restoredCounts = new LinkedHashMap<>();
         restoredCounts.put("stages", count("SELECT COUNT(*) FROM stages WHERE project_id = ?", newId));
         restoredCounts.put("members", count("SELECT COUNT(*) FROM project_members WHERE project_id = ?", newId));
@@ -523,6 +656,11 @@ public class ProjectDataService {
         restoredCounts.put("canvasNodes", count("SELECT COUNT(*) FROM canvas_nodes WHERE project_id = ?", newId));
         restoredCounts.put("resources", count("SELECT COUNT(*) FROM resources WHERE project_id = ?", newId));
         restoredCounts.put("resourceLinks", count("SELECT COUNT(*) FROM resource_links WHERE project_id = ?", newId));
+        restoredCounts.put("departments", count("SELECT COUNT(*) FROM project_departments WHERE project_id = ?", newId));
+        restoredCounts.put("departmentMembers", count("SELECT COUNT(*) FROM department_members dm JOIN project_departments d "
+                + "ON d.id = dm.department_id WHERE d.project_id = ?", newId));
+        restoredCounts.put("departmentUndertakings", count("SELECT COUNT(*) FROM department_undertakings WHERE project_id = ?", newId));
+        restoredCounts.put("departmentAssignments", count("SELECT COUNT(*) FROM department_assignments WHERE project_id = ?", newId));
 
         LinkedHashMap<String, Object> info = new LinkedHashMap<>();
         info.put("sourceProjectId", str(srcProject.get("id")));
@@ -533,6 +671,10 @@ public class ProjectDataService {
         info.put("restored", restoredCounts);
         info.put("skippedMembers", skippedMembers);
         info.put("skippedAgents", skippedAgents);
+        info.put("skippedDepartments", skippedDepartments);
+        info.put("skippedDepartmentMembers", skippedDepartmentMembers);
+        info.put("skippedDepartmentUndertakings", skippedDepartmentUndertakings);
+        info.put("skippedDepartmentAssignments", skippedDepartmentAssignments);
         info.put("aiSettingsRestored", false);
 
         String label = newKey + " · " + name;
@@ -580,6 +722,12 @@ public class ProjectDataService {
         data.put("canvasNodes", jdbc.queryForList("SELECT * FROM canvas_nodes WHERE project_id = ? ORDER BY z_index ASC, id ASC", projectId));
         data.put("resources", jdbc.queryForList("SELECT * FROM resources WHERE project_id = ? ORDER BY updated_at DESC, id ASC", projectId));
         data.put("resourceLinks", jdbc.queryForList("SELECT * FROM resource_links WHERE project_id = ? ORDER BY created_at ASC, id ASC", projectId));
+        data.put("departments", jdbc.queryForList("SELECT * FROM project_departments WHERE project_id = ? ORDER BY created_at ASC, id ASC", projectId));
+        data.put("departmentMembers", jdbc.queryForList(
+                "SELECT dm.* FROM department_members dm JOIN project_departments d ON d.id = dm.department_id "
+                        + "WHERE d.project_id = ? ORDER BY d.created_at ASC, d.id ASC, dm.created_at ASC, dm.agent_id ASC", projectId));
+        data.put("departmentUndertakings", jdbc.queryForList("SELECT * FROM department_undertakings WHERE project_id = ? ORDER BY created_at ASC, id ASC", projectId));
+        data.put("departmentAssignments", jdbc.queryForList("SELECT * FROM department_assignments WHERE project_id = ? ORDER BY created_at ASC, id ASC", projectId));
         data.put("users", referencedUsers(data));
         if (includeAudit) {
             data.put("auditLog", jdbc.queryForList("SELECT * FROM audit_log WHERE project_id = ? ORDER BY created_at ASC, id ASC", projectId));
@@ -607,6 +755,10 @@ public class ProjectDataService {
         addIds(ids, data, "canvasNodes", "created_by");
         addIds(ids, data, "resources", "created_by");
         addIds(ids, data, "resourceLinks", "created_by");
+        addIds(ids, data, "departments", "manager_agent_id", "created_by");
+        addIds(ids, data, "departmentMembers", "agent_id");
+        addIds(ids, data, "departmentUndertakings", "manager_agent_id", "requested_by");
+        addIds(ids, data, "departmentAssignments", "assignee_id", "manager_agent_id", "assigned_by");
         List<Map<String, Object>> out = new ArrayList<>();
         for (String id : ids) {
             out.addAll(jdbc.queryForList(
@@ -705,7 +857,8 @@ public class ProjectDataService {
         LinkedHashMap<String, Object> s = new LinkedHashMap<>();
         for (String key : List.of("stages", "members", "projectAgents", "agentDelegations", "items", "acceptance",
                 "deliverables", "dependencies", "discussions", "messages", "changeRequests", "changeRequestItems",
-                "contributionRows", "canvasNodes", "resources", "resourceLinks", "auditLog")) {
+                "contributionRows", "canvasNodes", "resources", "resourceLinks", "departments", "departmentMembers",
+                "departmentUndertakings", "departmentAssignments", "auditLog")) {
             Object v = data.get(key);
             if (v instanceof List<?> l) s.put(key, l.size());
         }
@@ -786,6 +939,12 @@ public class ProjectDataService {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> castMap(Object o) {
         return o instanceof Map<?, ?> m ? (Map<String, Object>) m : new LinkedHashMap<>();
+    }
+
+    private static Map<String, Object> skippedRow(Object... kv) {
+        LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) m.put(String.valueOf(kv[i]), kv[i + 1]);
+        return m;
     }
 
     private static Map<String, Object> mapOf(Map<String, Object> data, String key) {
