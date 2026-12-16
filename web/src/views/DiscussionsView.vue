@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import {
   convertDiscussion,
   createDiscussion,
@@ -54,7 +55,7 @@ const projectName = computed(() => project.value?.name || '')
 const openCount = computed(() => discussions.value.filter((d) => d.status === 'open').length)
 const members = computed(() => project.value?.members || [])
 const stages = computed(() => project.value?.stages || [])
-const canWrite = computed(() => !project.value || project.value.role !== 'viewer')
+const canWrite = computed(() => !!project.value && project.value.role !== 'viewer' && project.value.status !== 'archived')
 const convertCandidates = computed(() => detail.value?.messages || [])
 
 function personName(person) {
@@ -374,6 +375,7 @@ watch(() => route.params.discussionId, (id) => {
 
 <template>
   <div class="page dpage">
+    <ArchivedNotice :project="project" />
     <div class="page-head">
       <div>
         <h1 class="page-title">讨论</h1>

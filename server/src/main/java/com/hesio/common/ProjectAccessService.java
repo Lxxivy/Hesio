@@ -60,6 +60,37 @@ public class ProjectAccessService {
         return requireProjectAccess(ref, user == null ? null : user.id, roles);
     }
 
+    /** FR-12：归档项目的写入保护。个人通知/订阅开关不属于项目内容，仍可管理。 */
+    public static boolean isArchived(Map<String, Object> project) {
+        return project != null && "archived".equals(String.valueOf(project.get("status")));
+    }
+
+    public static void assertWritable(Map<String, Object> project) {
+        if (isArchived(project)) {
+            throw ApiException.of(409, "project_archived",
+                    "项目已归档，仅支持只读查阅；请由项目负责人先解除归档再修改");
+        }
+    }
+
+    public void assertProjectWritable(Map<String, Object> project) {
+        assertWritable(project);
+    }
+
+    public void assertProjectWritable(String projectId) {
+        assertWritable(requireProject(projectId));
+    }
+
+    /** 与 {@link #requireProjectAccess} 相同，但只允许对未归档项目执行写操作（409 project_archived）。 */
+    public ProjectAccess requireWritableProjectAccess(String ref, String userId, String... roles) {
+        ProjectAccess granted = requireProjectAccess(ref, userId, roles);
+        assertWritable(granted.project());
+        return granted;
+    }
+
+    public ProjectAccess requireWritableProjectAccess(String ref, AuthUser user, String... roles) {
+        return requireWritableProjectAccess(ref, user == null ? null : user.id, roles);
+    }
+
     /** Project ids the user is a member of (used by global search / audit fallbacks). */
     public List<String> listMemberProjectIds(String userId) {
         return jdbc.queryForList("SELECT project_id FROM project_members WHERE user_id = ?", String.class, userId);

@@ -8,6 +8,7 @@ import com.hesio.common.AuthUser;
 import com.hesio.common.Ids;
 import com.hesio.common.Json;
 import com.hesio.common.Maps;
+import com.hesio.common.ProjectAccessService;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -52,11 +53,14 @@ public class ItemsService {
     private final JdbcTemplate jdbc;
     private final AuditService audit;
     private final NotificationsService notifications;
+    private final ProjectAccessService access;
 
-    public ItemsService(JdbcTemplate jdbc, AuditService audit, NotificationsService notifications) {
+    public ItemsService(JdbcTemplate jdbc, AuditService audit, NotificationsService notifications,
+                        ProjectAccessService access) {
         this.jdbc = jdbc;
         this.audit = audit;
         this.notifications = notifications;
+        this.access = access;
     }
 
     // -----------------------------------------------------------------------
@@ -71,8 +75,13 @@ public class ItemsService {
 
     public Map<String, Object> getProjectLike(String projectId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT id, project_key, current_stage FROM projects WHERE id = ?", projectId);
+                "SELECT id, project_key, current_stage, status FROM projects WHERE id = ?", projectId);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** 所有事项写路径（更新、阻塞、验收、成果、依赖、委派）共用 FR-12 归档保护。 */
+    public void assertProjectWritable(String projectId) {
+        access.assertProjectWritable(projectId);
     }
 
     public Map<String, Object> getItemDto(String itemId) {
@@ -100,6 +109,11 @@ public class ItemsService {
         String role = getProjectRole(Json.str(row.get("project_id")), userId);
         if (role == null) throw ApiException.forbidden("你不是该项目成员，无权访问");
         if (!roles.contains(role)) throw ApiException.forbidden("当前项目角色无权执行此操作");
+        // WRITE_ROLES 仅 owner/member；只读调用（含 viewer）不受归档影响。
+        if (!roles.isEmpty() && !roles.contains("viewer")
+                && roles.stream().anyMatch(ProjectAccessService.WRITE_ROLES::contains)) {
+            access.assertProjectWritable(Json.str(row.get("project_id")));
+        }
         return row;
     }
 

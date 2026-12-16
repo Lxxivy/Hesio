@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useAuth } from '@/composables/useAuth'
 import { notifyError, notifySuccess } from '@/composables/useToast'
 import { itemsApi, projectsApi } from '@/api'
@@ -64,7 +65,7 @@ const hasFilters = computed(
     blockedOnly.value,
 )
 
-const canWrite = computed(() => Boolean(state.project) && state.project.role !== 'viewer')
+const canWrite = computed(() => Boolean(state.project) && state.project.role !== 'viewer' && state.project.status !== 'archived')
 const writableMembers = computed(() =>
   (state.project?.members || []).filter((m) => m.role !== 'viewer' && m.user),
 )
@@ -292,6 +293,7 @@ async function submitCreate() {
 
 <template>
   <div class="page">
+    <ArchivedNotice :project="state.project" />
     <div class="page-head">
       <div>
         <div class="crumb-line">

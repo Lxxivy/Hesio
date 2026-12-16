@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import {
   approveChange,
   createChange,
@@ -89,7 +90,7 @@ function stageName(stageId) {
 const projectName = computed(() => project.value?.name || '')
 const projectStages = computed(() => project.value?.stages || [])
 const canDecide = computed(() => {
-  if (!cur.value || cur.value.status !== 'pending' || !user.value) return false
+  if (!cur.value || cur.value.status !== 'pending' || !user.value || project.value?.status === 'archived') return false
   if (project.value?.role === 'owner') return true
   return (cur.value.reviewers || []).some((r) => r.id === user.value.id)
 })
@@ -399,6 +400,7 @@ watch(() => route.params.changeId, (id) => {
 
 <template>
   <div class="page">
+    <ArchivedNotice :project="project" />
     <div class="page-head">
       <div>
         <h1 class="page-title">计划变更</h1>
@@ -413,7 +415,7 @@ watch(() => route.params.changeId, (id) => {
           <Icon name="filter" :size="14" />
           仅看待我审批
         </button>
-        <button class="btn btn--primary" :disabled="!projectId || project?.role === 'viewer'" @click="openCreate">
+        <button class="btn btn--primary" :disabled="!projectId || project?.role === 'viewer' || project?.status === 'archived'" @click="openCreate">
           <Icon name="plus" :size="14" />
           发起变更
         </button>
@@ -621,7 +623,7 @@ watch(() => route.params.changeId, (id) => {
         </div>
         <div v-else-if="cur.status === 'pending' && !canDecide" class="decided decided--info">
           <Icon name="lock" :size="13" />
-          当前账号不是项目 owner 或指定审批人，仅可查看。
+          {{ project?.status === 'archived' ? '项目已归档，变更申请仅可查阅；解除归档后才能发起或审批。' : '当前账号不是项目 owner 或指定审批人，仅可查看。' }}
         </div>
       </section>
 

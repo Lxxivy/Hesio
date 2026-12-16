@@ -5,6 +5,7 @@ import Icon from '@/components/Icon.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { itemsApi, projectsApi } from '@/api'
 import { useAuth } from '@/composables/useAuth'
 
@@ -173,7 +174,7 @@ watch(focusId, () => {
 
 const focusItem = computed(() => itemsById.value.get(focusId.value) || null)
 const projectEmpty = computed(() => !state.loading && !state.error && !state.items.length)
-const canWrite = computed(() => state.project && state.project.role !== 'viewer')
+const canWrite = computed(() => state.project && state.project.role !== 'viewer' && state.project.status !== 'archived')
 const isMyFocus = computed(() => !!me.value && focusItem.value?.owner?.id === me.value.id)
 
 const myFocusTarget = computed(() => {
@@ -416,6 +417,7 @@ function fmtDate(value) {
 
 <template>
   <div class="page">
+    <ArchivedNotice :project="state.project" />
     <div class="page-head">
       <div>
         <div class="crumb-line">

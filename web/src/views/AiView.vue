@@ -12,6 +12,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useToast } from '@/composables/useToast'
 import { getProject, listProjects } from '@/api/projects'
 import { listDiscussions } from '@/api/discussions'
@@ -120,6 +121,9 @@ const extractError = ref('')
 const lastRun = ref(null)
 
 const isOwner = computed(() => project.value?.role === 'owner')
+const archived = computed(() => project.value?.status === 'archived')
+// 归档冻结分析、设置、测试和审核；钱包订阅是账户级能力，不受项目归档影响。
+const canManage = computed(() => isOwner.value && !archived.value)
 const members = computed(() => (Array.isArray(project.value?.members) ? project.value.members : []))
 
 // ---------------- 设置表单 ----------------
@@ -568,6 +572,7 @@ onMounted(async () => {
 
 <template>
   <div class="page page--scroll ai-page">
+    <ArchivedNotice :project="project" />
     <div class="page-head">
       <div>
         <p class="kicker">AI 辅助</p>
@@ -605,7 +610,7 @@ onMounted(async () => {
                 v-model="selectedDiscussionId"
                 class="field extract-pick"
                 aria-label="选择要分析的讨论"
-                :disabled="!discussions.length || extracting || !isOwner"
+                :disabled="!discussions.length || extracting || !canManage"
               >
                 <option v-if="!discussions.length" value="">这个项目还没有讨论</option>
                 <option v-for="d in discussions" :key="d.id" :value="d.id">
@@ -613,7 +618,7 @@ onMounted(async () => {
                 </option>
               </select>
               <button
-                v-if="isOwner"
+                v-if="canManage"
                 class="btn btn--primary extract-btn"
                 :disabled="!selectedDiscussionId || extracting || !!providerBlocked"
                 @click="runExtraction"
@@ -622,7 +627,7 @@ onMounted(async () => {
                 {{ extracting ? 'AI 分析中…' : '立即分析' }}
               </button>
             </div>
-            <p v-if="!isOwner" class="extract-hint">仅项目负责人可以发起 AI 分析与审核建议；你可以在下方查看建议内容和处理结果。</p>
+              <p v-if="!canManage" class="extract-hint">{{ archived ? '项目已归档，AI 分析与设置已冻结；仍可查看历史建议、运行记录与配置。' : '仅项目负责人可以发起 AI 分析与审核建议；你可以在下方查看建议内容和处理结果。' }}</p>
             <p v-else-if="providerBlocked" class="extract-hint is-warn">{{ providerBlocked }}</p>
             <p v-else class="extract-hint">{{ extractHint }}</p>
             <div v-if="!discussions.length" class="extract-hint">
@@ -695,7 +700,7 @@ onMounted(async () => {
             <template v-else>
               <div v-if="!visibleProposals.length" class="empty">
                 {{ emptyHint }}
-                <span v-if="tab === 'pending' && isOwner && discussions.length">AI 提取的内容都只是建议，采纳前不会进入看板。</span>
+          <span v-if="tab === 'pending' && canManage && discussions.length">AI 提取的内容都只是建议，采纳前不会进入看板。</span>
               </div>
 
               <article v-for="p in visibleProposals" :key="p.id" class="prop">
@@ -730,7 +735,7 @@ onMounted(async () => {
                     <span class="ps-k">建议截止</span>
                     <span class="ps-v" :class="{ 'ps-v--none': !p.dueDate }">{{ p.dueDate || '未指定' }}</span>
                   </div>
-                  <div v-if="p.status === 'pending' && isOwner" class="prop-actions">
+                <div v-if="p.status === 'pending' && canManage" class="prop-actions">
                     <button class="btn btn--sm" @click="toggleReject(p)">
                       {{ review.openId === p.id && review.mode === 'reject' ? '收起' : '驳回' }}
                     </button>
@@ -903,10 +908,10 @@ onMounted(async () => {
         <section class="panel">
           <header class="panel-head">
             <h3 class="panel-title">AI 设置</h3>
-            <span class="panel-note">{{ isOwner ? '仅项目负责人可修改' : '只读视图' }}</span>
+            <span class="panel-note">{{ canManage ? '仅项目负责人可修改' : (archived ? '项目已归档 · 设置只读' : '只读视图') }}</span>
           </header>
           <div class="panel-body set-body">
-            <p v-if="!isOwner" class="note note--info">只有项目负责人可以修改 AI 设置、测试连接和发起分析。</p>
+            <p v-if="!canManage" class="note note--info">{{ archived ? '项目已归档：AI 设置、连接测试和手动/自动分析均已冻结；解除归档后恢复。' : '只有项目负责人可以修改 AI 设置、测试连接和发起分析。' }}</p>
 
             <template v-if="settings">
               <div class="set-block">
@@ -915,13 +920,13 @@ onMounted(async () => {
                   <button
                     type="button"
                     :class="{ 'is-active': settingsForm.provider === 'official' }"
-                    :disabled="!isOwner"
+              :disabled="!canManage"
                     @click="settingsForm.provider = 'official'"
                   >官方 AI</button>
                   <button
                     type="button"
                     :class="{ 'is-active': settingsForm.provider === 'custom' }"
-                    :disabled="!isOwner"
+              :disabled="!canManage"
                     @click="settingsForm.provider = 'custom'"
                   >自定义 API</button>
                 </div>
@@ -953,7 +958,7 @@ onMounted(async () => {
                     autocomplete="off"
                     spellcheck="false"
                     placeholder="https://api.example.com/v1"
-                    :disabled="!isOwner"
+                :disabled="!canManage"
                   />
                 </div>
                 <div class="set-field">
@@ -966,7 +971,7 @@ onMounted(async () => {
                     autocomplete="off"
                     spellcheck="false"
                     placeholder="例如 deepseek-chat"
-                    :disabled="!isOwner"
+                :disabled="!canManage"
                   />
                 </div>
                 <div class="set-field">
@@ -979,7 +984,7 @@ onMounted(async () => {
                     autocomplete="new-password"
                     spellcheck="false"
                     :placeholder="settings.hasApiKey ? `已保存（${settings.apiKeyMasked || '****'}），留空保持不变` : 'sk-…'"
-                    :disabled="!isOwner"
+              :disabled="!canManage"
                   />
                   <p class="set-hint">
                     {{ settings.hasApiKey ? '密钥加密存储、保存后不回显；要更换请直接输入新的 Key。' : '密钥加密存储、保存后不回显。支持 OpenAI 兼容的 /chat/completions 接口。' }}
@@ -990,7 +995,7 @@ onMounted(async () => {
               <div class="set-sep"></div>
 
               <label class="switch-row">
-                <input v-model="settingsForm.autoEnabled" type="checkbox" :disabled="!isOwner" />
+                <input v-model="settingsForm.autoEnabled" type="checkbox" :disabled="!canManage" />
                 <span class="switch-ui" aria-hidden="true"></span>
                 <span class="switch-text">
                   自动提取新讨论
@@ -1000,16 +1005,16 @@ onMounted(async () => {
 
               <div class="set-field">
                 <label class="label" for="ai-interval">总结间隔</label>
-                <select id="ai-interval" v-model.number="settingsForm.intervalMinutes" class="field" :disabled="!isOwner">
+                <select id="ai-interval" v-model.number="settingsForm.intervalMinutes" class="field" :disabled="!canManage">
                   <option v-for="o in intervals" :key="o.value" :value="o.value">{{ o.label }}</option>
                 </select>
               </div>
 
               <div class="set-actions">
-                <button class="btn btn--sm" :disabled="!isOwner || testing" @click="testConnection">
+                <button class="btn btn--sm" :disabled="!canManage || testing" @click="testConnection">
                   {{ testing ? '测试中…' : '测试连接' }}
                 </button>
-                <button class="btn btn--sm btn--primary" :disabled="!isOwner || savingSettings" @click="saveSettings">
+                <button class="btn btn--sm btn--primary" :disabled="!canManage || savingSettings" @click="saveSettings">
                   {{ savingSettings ? '保存中…' : '保存设置' }}
                 </button>
               </div>

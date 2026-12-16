@@ -40,6 +40,7 @@ import { runContribChecks } from './e2e/contrib-checks.mjs';
 import { runNotifChecks } from './e2e/notif-checks.mjs';
 import { runResourcesChecks } from './e2e/resources-checks.mjs';
 import { runImpactChecks } from './e2e/impact-checks.mjs';
+import { runArchiveChecks } from './e2e/archive-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 
@@ -390,17 +391,19 @@ async function main() {
     await runResourcesChecks();
     // --- FR-07 影响视野（只读闭包 / 最长路径 / 等待传导 / 瓶颈证据 / 排期状态 / waitingOn 持久化）
     await runImpactChecks();
+    // --- FR-12 归档只读（真实业务夹具 / 写入屏障 / 通知审计不增 / owner 解除归档与恢复）
+    await runArchiveChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---
     if (opts.skipUi) {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约与主流程已执行）');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 20 路由渲染检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约与主流程已执行）');
     } else if (uiReady) {
       await runUiChecks();
       // --- FR-10 贡献证据真实浏览器界面全流程（提交/生成/确认/异议/补充/更正/只读/筛选/CSV/通知） ---
       await runContribUiChecks();
     } else {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 20 路由渲染检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }
   } catch (error) {
     if (error instanceof StopRun) {

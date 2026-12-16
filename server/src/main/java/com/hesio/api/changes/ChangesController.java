@@ -72,7 +72,7 @@ public class ChangesController {
                                                       HttpServletRequest req) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> input = parseCreateBody(body);
-        ProjectAccess pa = access.requireProjectAccess((String) input.get("projectRef"), actor, WRITE_ROLES);
+        ProjectAccess pa = access.requireWritableProjectAccess((String) input.get("projectRef"), actor, WRITE_ROLES);
         Map<String, Object> change = changes.createChangeRequest(actor, pa.project(), input, Web.ip(req));
         return ResponseEntity.status(HttpStatus.CREATED).body(change);
     }
@@ -102,7 +102,7 @@ public class ChangesController {
                                        HttpServletRequest req) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = changes.getChangeRow(changeId);
-        ProjectAccess pa = access.requireProjectAccess(Json.str(row.get("project_id")), actor, READ_ROLES);
+        ProjectAccess pa = access.requireWritableProjectAccess(Json.str(row.get("project_id")), actor, READ_ROLES);
         Map<String, Object> body = parseDecisionBody(rawBody);
 
         Map<String, Object> input = new LinkedHashMap<>();

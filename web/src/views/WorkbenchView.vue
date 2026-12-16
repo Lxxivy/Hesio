@@ -5,6 +5,7 @@ import Icon from '@/components/Icon.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import PanelBox from '@/components/PanelBox.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useAuth } from '@/composables/useAuth'
 import { auditApi, contributionsApi, itemsApi, projectsApi } from '@/api'
 
@@ -332,13 +333,16 @@ const canWrite = computed(() => {
     ? state.projects.find((project) => project.id === projectFilter.value)
     : null
   return scope
-    ? scope.role !== 'viewer'
-    : state.projects.some((project) => project.role !== 'viewer')
+    ? scope.role !== 'viewer' && scope.status !== 'archived'
+    : state.projects.some((project) => project.role !== 'viewer' && project.status !== 'archived')
 })
+const archivedScopeProject = computed(() =>
+  projectFilter.value ? state.projects.find((project) => project.id === projectFilter.value) || null : null,
+)
 const createTarget = computed(() => {
   const target =
     projectFilter.value ||
-    state.projects.find((project) => project.role !== 'viewer')?.id ||
+    state.projects.find((project) => project.role !== 'viewer' && project.status !== 'archived')?.id ||
     state.projects[0]?.id
   return target ? `/project/${target}/board?new=1` : null
 })
@@ -440,6 +444,7 @@ function feedLink(entry) {
 
 <template>
   <div class="page">
+    <ArchivedNotice :project="archivedScopeProject" />
     <div class="page-head">
       <div>
         <p class="kicker">{{ todayLabel() }}</p>

@@ -5,6 +5,7 @@ import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useAuth } from '@/composables/useAuth'
 import { itemsApi, projectsApi } from '@/api'
 
@@ -203,7 +204,7 @@ watch(
 loadConfig()
 
 /* ---------- 数据加载 ---------- */
-const canWrite = computed(() => Boolean(project.value) && project.value.role !== 'viewer')
+const canWrite = computed(() => Boolean(project.value) && project.value.role !== 'viewer' && project.value.status !== 'archived')
 
 function serverQuery() {
   const query = { project: projectId.value }
@@ -495,6 +496,7 @@ function goCreate() {
 
 <template>
   <div class="page lv-page">
+    <ArchivedNotice :project="project" />
     <header class="page-head">
       <div>
         <div class="crumb-line">

@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import * as itemsApi from '@/api/items'
 import * as projectsApi from '@/api/projects'
 import * as discussionsApi from '@/api/discussions'
@@ -232,7 +233,7 @@ async function loadItemResources(itemId) {
 }
 
 async function openResLink() {
-  if (!item.value || !itemResourcesCanEdit.value) return
+  if (!item.value || !itemResourcesCanEdit.value || !canWrite.value) return
   resPickId.value = ''
   resPickContext.value = ''
   resLinkError.value = ''
@@ -256,7 +257,7 @@ function closeResLink() {
 }
 
 async function submitResLink() {
-  if (resLinkSaving.value || !item.value) return
+  if (resLinkSaving.value || !item.value || !canWrite.value) return
   if (!resPickId.value) {
     resLinkError.value = '请选择要引用的资料'
     return
@@ -278,7 +279,7 @@ async function submitResLink() {
 }
 
 async function unlinkItemResource(link) {
-  if (!item.value || resUnlinkSaving.value || !link?.linkId) return
+  if (!item.value || resUnlinkSaving.value || !link?.linkId || !canWrite.value) return
   resUnlinkSaving.value = link.linkId
   try {
     await resourcesApi.unlinkResource(link.linkId)
@@ -306,7 +307,7 @@ async function reloadChanges() {
 const savingAcc = ref('')
 
 async function toggleAcceptance(acc) {
-  if (!item.value || savingAcc.value) return
+  if (!item.value || savingAcc.value || !canWrite.value) return
   const previous = acc.done
   acc.done = !previous
   savingAcc.value = acc.id || acc.text
@@ -334,7 +335,7 @@ const rejectReason = ref('')
 const rejectError = ref('')
 
 async function transition(next, reason) {
-  if (!item.value || statusSaving.value) return false
+  if (!item.value || statusSaving.value || !canWrite.value) return false
   statusSaving.value = true
   try {
     const payload = { status: next }
@@ -361,6 +362,7 @@ async function acceptItem() {
 }
 
 function openReject() {
+  if (!canWrite.value) return
   rejectReason.value = ''
   rejectError.value = ''
   rejectOpen.value = true
@@ -387,7 +389,7 @@ const blockError = ref('')
 const blockSaving = ref(false)
 
 function openBlock() {
-  if (!item.value) return
+  if (!item.value || !canWrite.value) return
   if (item.value.blocked) {
     unblock()
     return
@@ -399,6 +401,7 @@ function openBlock() {
 }
 
 async function submitBlock() {
+  if (!canWrite.value) return
   const reason = blockReason.value.trim()
   if (!reason) {
     blockError.value = '请填写阻塞原因'
@@ -420,7 +423,7 @@ async function submitBlock() {
 }
 
 async function unblock() {
-  if (!item.value || blockSaving.value) return
+  if (!item.value || blockSaving.value || !canWrite.value) return
   blockSaving.value = true
   try {
     await itemsApi.unblockItem(item.value.id)
@@ -438,12 +441,14 @@ const deliverError = ref('')
 const deliverSaving = ref(false)
 
 function openDeliver() {
+  if (!canWrite.value) return
   deliverForm.value = { name: '', size: '', notes: '' }
   deliverError.value = ''
   deliverOpen.value = true
 }
 
 async function submitDeliverable() {
+  if (!canWrite.value) return
   const name = deliverForm.value.name.trim()
   if (!name) {
     deliverError.value = '请填写成果名称'
@@ -475,7 +480,7 @@ const depError = ref('')
 const depSaving = ref(false)
 
 async function openDep() {
-  if (!item.value) return
+  if (!item.value || !canWrite.value) return
   depSelected.value = ''
   depError.value = ''
   depOpen.value = true
@@ -492,6 +497,7 @@ async function openDep() {
 }
 
 async function submitDependency() {
+  if (!canWrite.value) return
   if (!depSelected.value) {
     depError.value = '请选择要依赖的事项'
     return
@@ -511,7 +517,7 @@ async function submitDependency() {
 
 async function removeDependency(ref) {
   const dependsOnItemId = depId(ref)
-  if (!dependsOnItemId || depSaving.value) return
+  if (!dependsOnItemId || depSaving.value || !canWrite.value) return
   depSaving.value = true
   try {
     await itemsApi.removeDependency(item.value.id, { dependsOnItemId })
@@ -529,6 +535,7 @@ const changeError = ref('')
 const changeSaving = ref(false)
 
 function openChange() {
+  if (!canWrite.value) return
   changeForm.value = {
     title: `调整「${item.value?.title || ''}」的计划`,
     reason: '',
@@ -540,6 +547,7 @@ function openChange() {
 }
 
 async function submitChange() {
+  if (!canWrite.value) return
   const reason = changeForm.value.reason.trim()
   if (!reason) {
     changeError.value = '请填写变更原因'
@@ -574,7 +582,8 @@ async function submitChange() {
 /* ---------- AI 协作委派（FR-13） ---------- */
 const itemDelegations = ref([])
 const itemAgents = ref([])
-const canWrite = computed(() => !!project.value && project.value.role !== 'viewer')
+const canWrite = computed(() => !!project.value && project.value.role !== 'viewer' && project.value.status !== 'archived')
+const canEditItemResources = computed(() => itemResourcesCanEdit.value && canWrite.value)
 const activeDelegation = computed(
   () => itemDelegations.value.find((d) => d.status === 'pending' || d.status === 'accepted') || null,
 )
@@ -659,7 +668,7 @@ function workloadOf(agent) {
 }
 
 async function submitDelegate() {
-  if (delegateSaving.value || !item.value?.id) return
+  if (delegateSaving.value || !item.value?.id || !canWrite.value) return
   delegateError.value = ''
   delegateFieldErrors.value = {}
   if (!delegateAgentId.value) {
@@ -735,7 +744,7 @@ function closeDelegAction() {
 
 async function confirmDelegAction() {
   const act = delegAction.value
-  if (!act || act.saving) return
+  if (!act || act.saving || !canWrite.value) return
   const note = String(act.note || '').trim()
   if (note.length > 500) {
     act.error = '说明不能超过 500 个字符'
@@ -774,6 +783,7 @@ watch(() => route.params.itemId, loadItem)
 
 <template>
   <div class="page detail">
+    <ArchivedNotice :project="project" />
     <div v-if="loading && !item" class="panel state-panel">
       <Icon name="clock" :size="18" />
       正在加载事项…
@@ -827,7 +837,7 @@ watch(() => route.params.itemId, loadItem)
         </div>
       </div>
 
-      <div class="dh-actions">
+      <div v-if="canWrite" class="dh-actions">
         <button class="btn btn--sm" :disabled="blockSaving" @click="openBlock">
           <Icon name="flag" :size="13" />
           {{ item.blocked ? '解除阻塞' : '登记阻塞' }}
@@ -841,6 +851,7 @@ watch(() => route.params.itemId, loadItem)
           提交成果
         </button>
       </div>
+      <span v-else class="dh-readonly"><Icon name="lock" :size="12" />只读视图</span>
     </header>
 
     <div class="d-cols">
@@ -889,9 +900,9 @@ watch(() => route.params.itemId, loadItem)
                 <li
                   v-for="a in item.acceptance"
                   :key="a.id || a.text"
-                  :class="{ 'is-done': a.done, 'is-saving': savingAcc === (a.id || a.text) }"
-                  role="button"
-                  tabindex="0"
+                  :class="{ 'is-done': a.done, 'is-saving': savingAcc === (a.id || a.text), 'is-readonly': !canWrite }"
+                  :role="canWrite ? 'button' : undefined"
+                  :tabindex="canWrite ? 0 : undefined"
                   @click="toggleAcceptance(a)"
                   @keydown.enter.prevent="toggleAcceptance(a)"
                   @keydown.space.prevent="toggleAcceptance(a)"
@@ -903,7 +914,8 @@ watch(() => route.params.itemId, loadItem)
               </ul>
               <div class="note note--info acc-note">
                 <Icon name="lock" :size="14" />
-                <span>点击验收条件即可勾选/取消；勾选会记录验收人并写入审计。</span>
+                <span v-if="canWrite">点击验收条件即可勾选/取消；勾选会记录验收人并写入审计。</span>
+                <span v-else>当前为只读视图，验收结果仅可查看，不能勾选或取消。</span>
               </div>
             </div>
           </section>
@@ -944,7 +956,7 @@ watch(() => route.params.itemId, loadItem)
           <section class="panel">
           <header class="panel-head">
             <h3 class="panel-title">关联资料</h3>
-            <button class="btn btn--sm btn--ghost" @click="openDeliver">
+            <button v-if="canWrite" class="btn btn--sm btn--ghost" @click="openDeliver">
               <Icon name="plus" :size="13" />提交成果
             </button>
           </header>
@@ -977,7 +989,7 @@ watch(() => route.params.itemId, loadItem)
                 <span class="ir-count num">{{ itemResources.length }}</span>
               </h3>
               <button
-                v-if="itemResourcesCanEdit"
+                v-if="canEditItemResources"
                 type="button"
                 class="btn btn--sm btn--ghost ir-add-btn"
                 :disabled="resLinkLoading"
@@ -1078,7 +1090,7 @@ watch(() => route.params.itemId, loadItem)
                     </div>
                   </div>
                   <button
-                    v-if="itemResourcesCanEdit"
+                    v-if="canEditItemResources"
                     type="button"
                     class="btn btn--sm btn--ghost ir-unlink-btn"
                     :disabled="resUnlinkSaving === r.linkId"
@@ -1092,7 +1104,7 @@ watch(() => route.params.itemId, loadItem)
                 <Icon name="link" :size="18" />
                 <span>还没有引用资料。把资料库里的文档、决策记录或成果引用到事项，处理时随手可查。</span>
                 <router-link
-                  v-if="!itemResourcesCanEdit"
+                  v-if="!canEditItemResources"
                   class="ir-library-link"
                   :to="`/project/${item.projectId}/resources`"
                 >
@@ -1107,7 +1119,7 @@ watch(() => route.params.itemId, loadItem)
         <section v-else-if="tab === 'changes'" class="panel">
           <header class="panel-head">
             <h3 class="panel-title">变更记录</h3>
-            <button class="btn btn--sm btn--ghost" @click="openChange">
+            <button v-if="canWrite" class="btn btn--sm btn--ghost" @click="openChange">
               <Icon name="plus" :size="13" />申请变更
             </button>
           </header>
@@ -1328,7 +1340,7 @@ watch(() => route.params.itemId, loadItem)
             <div class="dep-group">
               <div class="dep-cap-row">
                 <span class="dep-cap">我依赖</span>
-                <button class="dep-add" :disabled="depSaving" @click="openDep">
+                <button v-if="canWrite" class="dep-add" :disabled="depSaving" @click="openDep">
                   <Icon name="plus" :size="11" />新增
                 </button>
               </div>
@@ -1339,6 +1351,7 @@ watch(() => route.params.itemId, loadItem)
                   <span class="dep-state" :class="'dep-state--' + depStatus(d)">{{ depLabel(d) }}</span>
                 </router-link>
                 <button
+                  v-if="canWrite"
                   class="dep-del"
                   title="移除依赖"
                   :disabled="depSaving"
@@ -1374,7 +1387,7 @@ watch(() => route.params.itemId, loadItem)
               <p v-if="item.waitingOn" class="bc-waiting">
                 <span>等待</span>{{ item.waitingOn }}
               </p>
-              <button class="btn btn--sm" :disabled="blockSaving" @click="openBlock">解除阻塞</button>
+              <button v-if="canWrite" class="btn btn--sm" :disabled="blockSaving" @click="openBlock">解除阻塞</button>
             </div>
           </div>
         </section>
@@ -1405,7 +1418,7 @@ watch(() => route.params.itemId, loadItem)
               尚未提交成果
             </div>
           </div>
-          <footer class="dl-foot">
+          <footer v-if="canWrite" class="dl-foot">
             <button class="btn btn--sm" :disabled="statusSaving" @click="openDeliver">提交成果</button>
             <template v-if="item.status === 'review'">
               <button class="btn btn--sm" :disabled="statusSaving" @click="openReject">退回</button>
@@ -1796,6 +1809,20 @@ watch(() => route.params.itemId, loadItem)
   display: flex;
   gap: 8px;
   flex: 0 0 auto;
+}
+
+.dh-readonly {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--txt-2);
+  background: var(--bg-sunken);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .d-cols {
@@ -2459,6 +2486,15 @@ watch(() => route.params.itemId, loadItem)
 
 .acc-list li:hover .acc-txt {
   color: var(--txt);
+}
+
+.acc-list li.is-readonly {
+  cursor: default;
+  user-select: text;
+}
+
+.acc-list li.is-readonly:hover .acc-txt {
+  color: inherit;
 }
 
 .acc-list li.is-saving {

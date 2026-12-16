@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { itemsApi, projectsApi } from '@/api'
 
 /**
@@ -280,7 +281,7 @@ const footerNote = computed(() => {
 
 const hasVisible = computed(() => rows.value.length > 0 || milestonePins.value.length > 0)
 const projectEmpty = computed(() => !state.loading && !state.items.length)
-const canWrite = computed(() => state.project && state.project.role !== 'viewer')
+const canWrite = computed(() => state.project && state.project.role !== 'viewer' && state.project.status !== 'archived')
 
 const emptyText = computed(() => {
   if (projectEmpty.value) return '项目还没有事项'
@@ -292,6 +293,7 @@ const emptyText = computed(() => {
 
 <template>
   <div class="page">
+    <ArchivedNotice :project="state.project" />
     <div class="page-head">
       <div>
         <div class="crumb-line">

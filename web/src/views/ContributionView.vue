@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import {
   listContributions,
   confirmContribution,
@@ -68,7 +69,7 @@ const resolveState = reactive({ open: false, target: null, outcome: 'confirmed',
 
 const role = computed(() => project.value?.role || null)
 const isOwner = computed(() => role.value === 'owner')
-const canWrite = computed(() => role.value === 'owner' || role.value === 'member')
+const canWrite = computed(() => (role.value === 'owner' || role.value === 'member') && project.value?.status !== 'archived')
 const projectName = computed(() => project.value?.name || '')
 
 function memberUser(m) {
@@ -720,6 +721,7 @@ onMounted(async () => {
 
 <template>
   <div class="page">
+    <ArchivedNotice :project="project" />
     <div class="page-head">
       <div>
         <div class="crumb-line">

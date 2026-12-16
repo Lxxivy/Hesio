@@ -1126,3 +1126,38 @@ interface AuditLogDto {
 - **生命周期**：登记时同时写 `blocked=1, block_reason, waiting_on`；解除 `DELETE /api/items/:itemId/block` 时置 `blocked=0, block_reason=NULL, waiting_on=NULL`（重复解除 `409`）；解除后再次登记可写入新的等待对象。`GET /api/items/:itemId`、列表/看板/图等事项 DTO 增加 `waitingOn`（未阻塞时为 `null`），并进入影响分析的焦点、上下游摘要、等待列表与热点证据。既有阻塞/解除通知文案与去重不变。
 - **审计**：沿用 `action=block` / `action=unblock`（目标 `item`），前后快照新增 `waitingOn` 字段；解除记录 before 中保留旧等待对象、after 为 `null`，重新登记记录新的 after 值。
 - **实现与回归**：`ItemsService.blockItem/unblockItem/toItemDto`、`ItemsController.blockItem` 校验；`graph` 页前端调用 `getImpact(itemId)`（`web/src/api/items.js`、`endpoints.items.impact`）。`scripts/e2e/impact-checks.mjs` 的 `IM-01` 验证角色/匿名/不存在/跨项目闭包过滤；`IM-02` 下游闭包、最长路径、等待前置/下游与等待对象摘要；`IM-03` 三类热点及其证据、非热点排除；`IM-04` 冲突/无序/缺排期/同日/逾期/已完成/下游均完成；`IM-05` `waitingOn` 落库、裁剪、直接驱动影响分析、解除/重阻塞清空与更新、超长/缺原因/viewer 拒绝、审计前后值。真实浏览器脚本 `.runtime/ui-impact-check.mjs` 验证 GraphView 与阻塞表单交互（第 9.10 节）。
+
+## 19. 项目归档只读屏障与解除归档
+
+本节定义 `projects.status = archived` 时的写保护。归档状态是服务端持久化的项目事实，不依赖前端隐藏按钮；正常读权限、搜索结果和 `project_archived` 错误都不会向无权访问者暴露项目内容。
+
+### 19.1 归档、解除归档与错误
+
+- **归档**：`PATCH /api/projects/:projectId`，JSON `{ "status": "archived" }`。仅项目负责人（`owner`）可执行；成功后 `projects.status` 为 `archived`，项目仍在可访问项目列表和只读查询中。审计记录 `action=archive`、`target=project`，带前后快照。
+- **解除归档**：`PATCH /api/projects/:projectId`，JSON 必须**恰好**为 `{ "status": "active" }`（不能同时携带 `name/goal/dueDate` 等其他字段）。仅项目负责人可执行；成功后 `status=active`，写入 `action=update` 的审计，原项目及所有历史记录不丢失。
+- **归档态下其他 PATCH**：包括仅更新标题/日期/负责人等，或解除归档同时夹带修改，统一返回 `409`，错误体 `error.code = "project_archived"`。这防止负责人在一次请求中绕过只读屏障。若请求未通过身份认证、成员/角色或参数校验，则沿用原有 `401/403/400/404` 响应；归档保护不会放宽任何权限。
+- **通用错误**：已归档项目的任何受保护写入返回 HTTP `409`、`error.code = "project_archived"`、消息「项目已归档，仅支持只读查阅；请由项目负责人先解除归档再修改」。请求被拒绝时不得发生业务写入、审计新增或通知副作用。
+- **状态边界**：重复归档（已 `archived` 再提交 `archived`）与其他非法迁移按上述归档态规则拒绝；非负责人尝试归档或解除归档为 `403`；不存在的项目保持 `404`。`status` 仍为既有合法值集合，不新增项目状态类型。
+
+### 19.2 服务端执行范围
+
+- **项目与成员（`ProjectsService`）**：更新项目（除合规解除归档）、添加成员、修改成员角色、负责人转让、移除成员均先做归档检查。`ProjectsController` 与 `ProjectsService` 使用同一 `ProjectAccessService` 判定。
+- **事项（`ItemsService`）**：事项创建、编辑、删除、状态流转/验收/退回、验收条件勾选、交付成果、依赖增删、阻塞/解除阻塞及所有写入辅助路径均通过服务层 `assertProjectWritable`/写角色检查冻结。只读查询（项目/事项列表、详情、影响分析、图、时间线、搜索、审计与通知读取）不冻结。
+- **AI 协作与提取**：`AgentsController` 的 AI 成员创建、编辑、删除、委派与委派动作（接受/完成/退回）在归档时拒绝；`AiController` 的 AI 配置写入及提取入口由 `requireWritableProjectAccess` 冻结；`AiExtractionService` 手动提取与后台自动调度都不得到达模型调用点。`AiExtractionService` 的自动扫描对归档项目 `continue`：不调用模型、不扣额度、不写提案或通知（负责人手动提取则返回 `409 project_archived`）。
+- **变更、贡献与讨论**：`ChangesController` 发起变更与审批；`ContributionsController` 提交贡献、补充/更正、事实草稿生成、确认、提出/处理异议与所有修改；`DiscussionsController` 发起讨论、消息发送、讨论转化事项均要求可写项目。
+- **资料与画布**：资料写入/引用与画布节点增删改继续由既有写权限与归档保护拒绝（回归用例验证）；资料库与画布读取保留。
+- **解除归档后的恢复**：不存在一次性令牌或解冻缓存。每次请求依据数据库最新 `projects.status` 判定；解除归档成功后原角色权限内的写操作立即恢复。自动提取调度在下一次扫描时重新可见该项目。
+
+### 19.3 不冻结的账户级能力与只读能力
+
+- 通知已读/退回未读/全部已读、通知订阅设置属于当前登录用户的个人账户行为，不是项目业务记录写入，归档期间仍可用；它们不改变项目、事项、验收或交付状态。
+- 账户级钱包查询/演示订阅开通不因项目归档被冻结；它不属于项目数据写入。
+- 既有项目/事项/资料的只读查询、各视图/搜索、审计日志查询、项目 JSON/CSV 导出、完整备份导出与恢复能力继续遵守各自原有权限模型；归档项目作为只读项目仍按角色可读、可导出。
+- AI 协作成员等非项目成员主体不能绕过归档冻结；写路径统一检查项目状态。
+
+### 19.4 实现落点与自动化
+
+- **后端**：`ProjectAccessService.isArchived(Map)`、`assertWritable(Map)`（抛 409 `project_archived`）、`assertProjectWritable(Map|String)`、`requireWritableProjectAccess(ref, userId|AuthUser, String... roles)`；`ProjectsService.updateProject` 的归档状态迁移与审计；`ItemsService`/`ItemsController` 的写入口守卫；`AgentsController`、`AiController`、`AiExtractionService`、`ChangesController`、`ContributionsController`、`DiscussionsController`、`ProjectsController` 的归档冻结接入。
+- **前端**：`web/src/components/ArchivedNotice.vue` 只读状态条（`status === 'archived'` 或 `project.status === 'archived'`）；审计页归档管理、二次确认与 toast；各业务视图的 `canWrite/canEdit/canManage` 同时考虑归档，写入口隐藏或禁用，只读内容继续渲染。
+- **自动化入口**：`scripts/verify-e2e.mjs` 已接入 `scripts/e2e/archive-checks.mjs`；`AR-01` 覆盖真实夹具、负责人归档/解除归档权限、无夹带修改与重复操作；`AR-02` 覆盖项目/成员/事项/验收/交付/依赖/阻塞冻结且多角色可读、历史数据与审计/通知不变；`AR-03` 覆盖变更/贡献/讨论/资料引用/画布/AI/委派冻结、账户级钱包与订阅仍可用、被拒写不产生通知/审计；`AR-04` 覆盖仅负责人可合规解除归档、审计、恢复写入。独立真实浏览器回归 `scripts/e2e/ui-archive-checks.mjs` 使用隔离临时账号/项目，验证界面横幅、写入口隐藏与解档恢复、只读审计/详情/资料/看板/成员体验并断言零控制台错误（60 项断言全部通过；该浏览器专项不并入全量 `verify-e2e`，按独立脚本运行）。
+- **未覆盖范围**：强制结项处置清单（未完成事项/待验收成果逐项处置或说明，未满足则拒绝归档）与归档时对未决事项的处理记录尚未实现；当前归档确认弹层只说明风险与冻结影响。

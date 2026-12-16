@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useToast } from '@/composables/useToast'
 import * as projectsApi from '@/api/projects'
 import * as resourcesApi from '@/api/resources'
@@ -212,6 +213,7 @@ watch(
 
 <template>
   <div class="page page--scroll res-page">
+    <ArchivedNotice :status="archived ? 'archived' : (project?.status || '')" />
     <header class="page-head">
       <div>
         <div class="crumb-line">

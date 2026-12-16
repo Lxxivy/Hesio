@@ -138,7 +138,7 @@ public class AiExtractionService {
         if (body == null) body = Map.of();
         Map<String, Object> p = requireProposalRow(proposalId);
         String projectId = Json.str(p.get("project_id"));
-        ProjectAccess pa = access.requireProjectAccess(projectId, actor, "owner");
+        ProjectAccess pa = access.requireWritableProjectAccess(projectId, actor, "owner");
         Map<String, Object> project = pa.project();
 
         if (!"pending".equals(Json.str(p.get("status")))) throw ApiException.conflict("该建议已处理，无法重复采纳");
@@ -220,7 +220,7 @@ public class AiExtractionService {
         if (body == null) body = Map.of();
         Map<String, Object> p = requireProposalRow(proposalId);
         String projectId = Json.str(p.get("project_id"));
-        access.requireProjectAccess(projectId, actor, "owner");
+        access.requireWritableProjectAccess(projectId, actor, "owner");
         if (!"pending".equals(Json.str(p.get("status")))) throw ApiException.conflict("该建议已处理，无法重复驳回");
 
         String reason = trimToNull(body.get("reason"));
@@ -260,6 +260,8 @@ public class AiExtractionService {
             List<Map<String, Object>> pRows = jdbc.queryForList("SELECT * FROM projects WHERE id = ?", projectId);
             if (pRows.isEmpty()) continue;
             Map<String, Object> project = pRows.get(0);
+            // FR-12：归档只读，自动提取也必须冻结（不调用模型、不消耗额度、不生成提案/通知）。
+            if (ProjectAccessService.isArchived(project)) continue;
             if (ownerIdOf(project) == null) continue;
             int budget = 3;
             List<Map<String, Object>> discussions = jdbc.queryForList(

@@ -5,7 +5,7 @@ import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import { listAuditLogs } from '@/api/audit'
-import { listProjects } from '@/api/projects'
+import { listProjects, updateProject } from '@/api/projects'
 import { useToast } from '@/composables/useToast'
 
 const route = useRoute()
@@ -44,11 +44,27 @@ const loading = ref(false)
 const loadError = ref('')
 
 const ownerProjects = computed(() => projects.value.filter((p) => p.role === 'owner'))
+const activeOwnerProjects = computed(
+  () => ownerProjects.value.filter((p) => p.status !== 'archived'),
+)
 const archivedProjects = computed(() => projects.value.filter((p) => p.status === 'archived'))
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const currentProject = computed(
   () => projects.value.find((p) => p.id === projectId.value) || null,
 )
+
+// 项目归档/解除归档是本页唯一的写操作；只有负责人可执行，确认前不改任何状态。
+const archiveTarget = ref(null)
+const archivingId = ref('')
+const archiveError = ref('')
+const archiveBusy = computed(() => !!archivingId.value)
+const archiveDialogTitle = computed(() => {
+  const target = archiveTarget.value
+  if (!target) return ''
+  return target.mode === 'archive'
+    ? `归档项目「${target.project.name}」？`
+    : `解除归档「${target.project.name}」？`
+})
 
 const stats = computed(() => [
   { n: total.value, k: '操作记录' },
@@ -104,6 +120,44 @@ async function loadProjects() {
     }
   } catch (err) {
     notifyError(err)
+  }
+}
+
+function openArchive(project, mode) {
+  if (archiveBusy.value || project?.role !== 'owner') return
+  archiveError.value = ''
+  archiveTarget.value = { project, mode }
+}
+
+function closeArchive() {
+  if (archiveBusy.value) return
+  archiveTarget.value = null
+  archiveError.value = ''
+}
+
+async function confirmArchive() {
+  const target = archiveTarget.value
+  if (!target || archiveBusy.value) return
+  const project = target.project
+  archivingId.value = project.id
+  archiveError.value = ''
+  try {
+    await updateProject(project.id, {
+      status: target.mode === 'archive' ? 'archived' : 'active',
+    })
+    await loadProjects()
+    await loadLogs()
+    archiveTarget.value = null
+    notifySuccess(
+      target.mode === 'archive'
+        ? `项目「${project.name}」已归档，现为只读`
+        : `项目「${project.name}」已解除归档，可继续协作`,
+    )
+  } catch (err) {
+    archiveError.value = err?.message || (target.mode === 'archive' ? '归档失败，请稍后重试' : '解除归档失败，请稍后重试')
+    notifyError(err)
+  } finally {
+    archivingId.value = ''
   }
 }
 
@@ -262,6 +316,40 @@ onMounted(async () => {
       </section>
 
       <aside class="side">
+        <section class="panel archive-manage">
+          <header class="panel-head">
+            <h3 class="panel-title">项目归档</h3>
+            <span class="panel-note">{{ activeOwnerProjects.length }} 个进行中</span>
+          </header>
+          <div class="panel-body panel-body--flush">
+            <div v-for="p in activeOwnerProjects" :key="p.id" class="arc arc--manage">
+              <div class="arc-top">
+                <Icon name="folder" :size="14" class="arc-ico" />
+                <span class="arc-name">{{ p.name }}</span>
+                <button
+                  type="button"
+                  class="btn btn--sm btn--danger archive-action"
+                  :disabled="archiveBusy"
+                  :aria-label="`归档项目 ${p.name}`"
+                  @click="openArchive(p, 'archive')"
+                >
+                  归档
+                </button>
+              </div>
+              <div class="arc-meta">
+                <span>{{ p.memberCount }} 位成员</span>
+                <i class="sep" />
+                <span>{{ p.itemCount }} 个事项</span>
+                <i class="sep" />
+                <span class="arc-state">可写协作</span>
+              </div>
+            </div>
+            <div v-if="!activeOwnerProjects.length" class="state-panel state-panel--sm">
+              暂无可归档的进行中项目
+            </div>
+          </div>
+        </section>
+
         <section class="panel">
           <header class="panel-head">
             <h3 class="panel-title">已归档项目</h3>
@@ -280,6 +368,17 @@ onMounted(async () => {
                 <span>{{ p.itemCount }} 个事项</span>
                 <i class="sep" />
                 <span class="num">更新于 {{ formatAt(p.updatedAt) }}</span>
+              </div>
+              <div v-if="p.role === 'owner'" class="arc-actions">
+                <button
+                  type="button"
+                  class="btn btn--sm btn--primary archive-action"
+                  :disabled="archiveBusy"
+                  :aria-label="`解除归档 ${p.name}`"
+                  @click="openArchive(p, 'restore')"
+                >
+                  {{ archivingId === p.id ? '处理中…' : '解除归档' }}
+                </button>
               </div>
             </div>
             <div v-if="!archivedProjects.length" class="state-panel state-panel--sm">
@@ -302,6 +401,50 @@ onMounted(async () => {
           </div>
         </section>
       </aside>
+    </div>
+
+    <div v-if="archiveTarget" class="modal-mask" @click.self="closeArchive">
+      <div
+        class="modal confirm-modal"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="archiveTarget.mode === 'archive' ? '确认归档项目' : '确认解除归档'"
+      >
+        <header class="mo-head">
+          <h3 class="mo-title">{{ archiveDialogTitle }}</h3>
+          <button class="mo-x" type="button" aria-label="关闭" :disabled="archiveBusy" @click="closeArchive">
+            <Icon name="x" :size="16" />
+          </button>
+        </header>
+        <div class="mo-body">
+          <template v-if="archiveTarget.mode === 'archive'">
+            <p class="confirm-text">
+              归档后项目转为<strong>只读</strong>：事项、看板、图表、时间线、讨论、成果与关系等仍可查阅和检索，但不能再新增、编辑、验收、发起变更或贡献，也无法继续调整成员、AI 协作、画布与资料。
+            </p>
+            <p class="confirm-text">
+              历史数据、审计记录与通知不会删除。项目负责人可随时在此页「已归档项目」中解除归档，恢复协作。
+            </p>
+          </template>
+          <template v-else>
+            <p class="confirm-text">
+              解除归档后项目恢复为进行中，具有写入权限的成员可以继续编辑事项、讨论、成员与 AI 设置；此操作会记入项目审计日志。
+            </p>
+          </template>
+          <p v-if="archiveError" class="form-error" role="alert">{{ archiveError }}</p>
+        </div>
+        <footer class="mo-foot">
+          <button class="btn" type="button" :disabled="archiveBusy" @click="closeArchive">取消</button>
+          <button
+            class="btn"
+            :class="archiveTarget.mode === 'archive' ? 'btn--danger-solid' : 'btn--primary'"
+            type="button"
+            :disabled="archiveBusy"
+            @click="confirmArchive"
+          >
+            {{ archiveBusy ? '处理中…' : archiveTarget.mode === 'archive' ? '确认归档' : '确认解除归档' }}
+          </button>
+        </footer>
+      </div>
     </div>
   </div>
 </template>
@@ -566,6 +709,130 @@ onMounted(async () => {
   font-size: 10.5px;
   color: var(--txt-3);
   flex-wrap: wrap;
+}
+
+.archive-action {
+  flex: 0 0 auto;
+}
+
+.arc-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.arc-state {
+  color: var(--st-doing-fg);
+}
+
+.btn--danger {
+  color: var(--st-block-fg);
+}
+.btn--danger:hover:not(:disabled) {
+  background: var(--st-block-bg);
+}
+.btn--danger-solid {
+  background: var(--st-block-fg);
+  border-color: var(--st-block-fg);
+  color: var(--txt-inverse);
+}
+.btn--danger-solid:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 6vh 20px 24px;
+  background: var(--overlay);
+  overflow-y: auto;
+}
+.modal {
+  width: 100%;
+  max-width: 640px;
+  background: var(--bg-card);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-2xl);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  animation: mo-in 160ms var(--ease);
+}
+.confirm-modal {
+  max-width: 500px;
+}
+@keyframes mo-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.mo-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+}
+.mo-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--txt);
+  line-height: 1.4;
+}
+.mo-x {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--txt-3);
+  cursor: pointer;
+}
+.mo-x:hover:not(:disabled) {
+  background: var(--bg-card-2);
+  color: var(--txt);
+}
+.mo-body {
+  padding: 4px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+.confirm-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--txt-2);
+}
+.confirm-text strong {
+  color: var(--txt);
+  font-weight: 600;
+}
+.mo-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+}
+.form-error {
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-md);
 }
 
 .rules {

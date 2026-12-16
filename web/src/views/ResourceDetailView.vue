@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useToast } from '@/composables/useToast'
 import * as itemsApi from '@/api/items'
 import * as projectsApi from '@/api/projects'
@@ -307,6 +308,7 @@ watch(() => route.params.resourceId, (id, old) => {
 
 <template>
   <div class="page page--scroll rd-page">
+    <ArchivedNotice :status="archived ? 'archived' : (project?.status || '')" />
     <div v-if="loading && !resource" class="rd-state" role="status">
       <Icon name="refresh" :size="18" class="rd-spin" />
       正在读取资料…

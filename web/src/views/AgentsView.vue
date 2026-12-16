@@ -14,6 +14,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { listProjects, getProject, listProjectItems } from '@/api/projects'
 import {
   getAgentCatalog,
@@ -75,9 +76,10 @@ const detailError = ref('')
 const statusFilter = ref('all')
 const delegationsEl = ref(null)
 
-const isOwner = computed(() => project.value?.role === 'owner')
+const archived = computed(() => project.value?.status === 'archived')
+const isOwner = computed(() => project.value?.role === 'owner' && !archived.value)
 // 负责人与普通成员都可以承接/退回本项目的委派（与后端 requireDelegationActor 的 WRITE_ROLES 一致）；查看者只读
-const canOperateDelegation = computed(() => ['owner', 'member'].includes(project.value?.role))
+const canOperateDelegation = computed(() => ['owner', 'member'].includes(project.value?.role) && !archived.value)
 
 const agentCount = computed(() => agents.value.length)
 const configuredCount = computed(() => agents.value.filter((a) => a.configured).length)
@@ -504,6 +506,7 @@ onMounted(async () => {
 
 <template>
   <div class="page page--scroll agents-page">
+    <ArchivedNotice :project="project" />
     <div class="page-head">
       <div>
         <p class="kicker">AI 辅助</p>

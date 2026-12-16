@@ -523,6 +523,7 @@ public class ItemsController {
 
         Map<String, Object> project = items.getProjectLike(projectId);
         if (project == null) throw ApiException.notFound("项目不存在");
+        items.assertProjectWritable(projectId);
 
         LinkedHashMap<String, Object> input = new LinkedHashMap<>();
         input.put("title", body.get("title"));

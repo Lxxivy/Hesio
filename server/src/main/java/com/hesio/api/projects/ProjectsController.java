@@ -4,6 +4,7 @@ import com.hesio.api.items.ItemsService;
 import com.hesio.common.ApiException;
 import com.hesio.common.AuthContext;
 import com.hesio.common.AuthUser;
+import com.hesio.common.ProjectAccessService;
 import com.hesio.common.Web;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
@@ -49,10 +50,12 @@ public class ProjectsController {
 
     private final ProjectsService projects;
     private final ItemsService items;
+    private final ProjectAccessService access;
 
-    public ProjectsController(ProjectsService projects, ItemsService items) {
+    public ProjectsController(ProjectsService projects, ItemsService items, ProjectAccessService access) {
         this.projects = projects;
         this.items = items;
+        this.access = access;
     }
 
     // -----------------------------------------------------------------------
@@ -603,6 +606,7 @@ public class ProjectsController {
         AuthUser actor = AuthContext.require();
         guard(projectId, actor, OWNER_ROLES);
         Map<String, Object> project = projects.requireProjectRow(projectId);
+        access.assertProjectWritable(project);
         Map<String, Object> parsed = parseMemberBody(emptyIfNull(rawBody));
         List<Map<String, Object>> members = projects.addProjectMember(
                 actor, project, (String) parsed.get("userId"), (String) parsed.get("role"), Web.ip(request));
@@ -618,6 +622,7 @@ public class ProjectsController {
         AuthUser actor = AuthContext.require();
         guard(projectId, actor, OWNER_ROLES);
         Map<String, Object> project = projects.requireProjectRow(projectId);
+        access.assertProjectWritable(project);
         String role = parseMemberRoleBody(emptyIfNull(rawBody));
         List<Map<String, Object>> members = projects.updateProjectMemberRole(
                 actor, project, userId, role, Web.ip(request));
@@ -632,6 +637,7 @@ public class ProjectsController {
         AuthUser actor = AuthContext.require();
         String role = guard(projectId, actor, OWNER_ROLES);
         Map<String, Object> project = projects.requireProjectRow(projectId);
+        access.assertProjectWritable(project);
         List<Map<String, Object>> members = projects.removeProjectMember(
                 actor, project, userId, Web.ip(request));
         LinkedHashMap<String, Object> out = new LinkedHashMap<>();
@@ -694,6 +700,7 @@ public class ProjectsController {
         AuthUser actor = AuthContext.require();
         guard(projectId, actor, WRITE_ROLES);
         Map<String, Object> project = projects.requireProjectRow(projectId);
+        access.assertProjectWritable(project);
         Map<String, Object> parsed = parseProjectCreateItemBody(emptyIfNull(rawBody));
 
         LinkedHashMap<String, Object> input = new LinkedHashMap<>();

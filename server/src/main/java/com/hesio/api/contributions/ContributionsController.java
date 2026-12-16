@@ -71,7 +71,7 @@ public class ContributionsController {
                                        @RequestBody(required = false) Map<String, Object> body) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = contributions.getContributionRow(contributionId);
-        ProjectAccess granted = access.requireProjectAccess(
+        ProjectAccess granted = access.requireWritableProjectAccess(
                 String.valueOf(row.get("project_id")), actor.id, READ_ROLES);
         String note = parseDecisionNote(body == null ? Collections.emptyMap() : body);
         return contributions.confirmContribution(actor, row, granted.role(), note);
@@ -83,7 +83,7 @@ public class ContributionsController {
                                        HttpServletRequest request) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = contributions.getContributionRow(contributionId);
-        ProjectAccess granted = access.requireProjectAccess(
+        ProjectAccess granted = access.requireWritableProjectAccess(
                 String.valueOf(row.get("project_id")), actor.id, READ_ROLES);
         // Legacy passes request.body straight to z.object(...) (no `?? {}` fallback), so a
         // missing/null body fails at the object level rather than at the `note` field.
@@ -103,7 +103,7 @@ public class ContributionsController {
     public ResponseEntity<Map<String, Object>> create(@RequestBody(required = false) Map<String, Object> raw) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> body = bodyOrEmpty(raw);
-        ProjectAccess granted = access.requireProjectAccess(requireProjectRef(body), actor.id, WRITE_ROLES);
+        ProjectAccess granted = access.requireWritableProjectAccess(requireProjectRef(body), actor.id, WRITE_ROLES);
         body.put("projectId", String.valueOf(granted.project().get("id")));
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(contributions.createContribution(actor, granted.role(), body));
@@ -114,7 +114,7 @@ public class ContributionsController {
     public Map<String, Object> generate(@RequestBody(required = false) Map<String, Object> raw) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> body = bodyOrEmpty(raw);
-        ProjectAccess granted = access.requireProjectAccess(requireProjectRef(body), actor.id, WRITE_ROLES);
+        ProjectAccess granted = access.requireWritableProjectAccess(requireProjectRef(body), actor.id, WRITE_ROLES);
         String projectId = String.valueOf(granted.project().get("id"));
         return contributions.generateContribution(actor, granted.role(), projectId, body);
     }
@@ -125,7 +125,7 @@ public class ContributionsController {
                                           @RequestBody(required = false) Map<String, Object> raw) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = contributions.getContributionRow(contributionId);
-        ProjectAccess granted = access.requireProjectAccess(
+        ProjectAccess granted = access.requireWritableProjectAccess(
                 String.valueOf(row.get("project_id")), actor.id, READ_ROLES);
         return contributions.supplementContribution(actor, row, granted.role(), bodyOrEmpty(raw));
     }
@@ -136,7 +136,7 @@ public class ContributionsController {
                                        @RequestBody(required = false) Map<String, Object> raw) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = contributions.getContributionRow(contributionId);
-        ProjectAccess granted = access.requireProjectAccess(
+        ProjectAccess granted = access.requireWritableProjectAccess(
                 String.valueOf(row.get("project_id")), actor.id, READ_ROLES);
         return contributions.correctContribution(actor, row, granted.role(), bodyOrEmpty(raw));
     }
@@ -147,7 +147,7 @@ public class ContributionsController {
                                        @RequestBody(required = false) Map<String, Object> raw) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = contributions.getContributionRow(contributionId);
-        ProjectAccess granted = access.requireProjectAccess(
+        ProjectAccess granted = access.requireWritableProjectAccess(
                 String.valueOf(row.get("project_id")), actor.id, READ_ROLES);
         return contributions.resolveContribution(actor, row, granted.role(), bodyOrEmpty(raw));
     }

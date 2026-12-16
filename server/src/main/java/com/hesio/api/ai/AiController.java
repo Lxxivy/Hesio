@@ -59,7 +59,7 @@ public class AiController {
                                @RequestBody(required = false) Map<String, Object> body,
                                HttpServletRequest request) {
         AuthUser actor = AuthContext.require();
-        ProjectAccess pa = access.requireProjectAccess(projectId, actor, "owner");
+        ProjectAccess pa = access.requireWritableProjectAccess(projectId, actor, "owner");
         return settings.saveSettings(pa.project(), actor, body == null ? Map.of() : body, Web.ip(request));
     }
 
@@ -67,7 +67,7 @@ public class AiController {
     public Object testProvider(@PathVariable String projectId,
                                @RequestBody(required = false) Map<String, Object> body) {
         AuthUser actor = AuthContext.require();
-        ProjectAccess pa = access.requireProjectAccess(projectId, actor, "owner");
+        ProjectAccess pa = access.requireWritableProjectAccess(projectId, actor, "owner");
         return settings.testProvider(pa.project(), body == null ? Map.of() : body, actor);
     }
 
@@ -76,7 +76,7 @@ public class AiController {
                           @RequestBody(required = false) Map<String, Object> body,
                           HttpServletRequest request) {
         AuthUser actor = AuthContext.require();
-        ProjectAccess pa = access.requireProjectAccess(projectId, actor, "owner");
+        ProjectAccess pa = access.requireWritableProjectAccess(projectId, actor, "owner");
         Map<String, Object> b = body == null ? Map.of() : body;
         return extraction.extractManual(pa.project(), Json.str(b.get("discussionId")), actor, Web.ip(request));
     }

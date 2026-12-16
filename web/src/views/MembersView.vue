@@ -15,6 +15,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import {
   listProjects,
   getProject,
@@ -63,7 +64,7 @@ const detailLoading = ref(false)
 const detailError = ref('')
 
 const members = computed(() => (Array.isArray(project.value?.members) ? project.value.members : []))
-const isOwner = computed(() => project.value?.role === 'owner')
+const isOwner = computed(() => project.value?.role === 'owner' && project.value?.status !== 'archived')
 const myRole = computed(() => project.value?.role || '')
 const humanMembers = computed(() => members.value.filter((m) => m?.user && m.user.type !== 'agent'))
 const agentMembers = computed(() => members.value.filter((m) => m?.user && m.user.type === 'agent'))
@@ -422,6 +423,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page page--scroll members-page">
+    <ArchivedNotice :project="project" />
     <div class="page-head">
       <div>
         <p class="kicker">团队协作</p>

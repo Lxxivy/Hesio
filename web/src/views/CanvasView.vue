@@ -5,6 +5,7 @@ import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import ProjectViewTabs from '@/components/ProjectViewTabs.vue'
+import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useAuth } from '@/composables/useAuth'
 import { notifyError, notifySuccess } from '@/composables/useToast'
 import { canvasApi, itemsApi, projectsApi } from '@/api'
@@ -789,6 +790,7 @@ watch(
 
 <template>
   <div class="page cv-page">
+    <ArchivedNotice :status="archived ? 'archived' : (project?.status || '')" />
     <header class="page-head">
       <div>
         <div class="crumb-line">

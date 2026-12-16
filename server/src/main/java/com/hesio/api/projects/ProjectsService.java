@@ -7,6 +7,7 @@ import com.hesio.common.AuthUser;
 import com.hesio.common.Ids;
 import com.hesio.common.Json;
 import com.hesio.common.Maps;
+import com.hesio.common.ProjectAccessService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -335,6 +336,15 @@ public class ProjectsService {
     public Map<String, Object> updateProject(AuthUser actor, Map<String, Object> project,
                                              Map<String, Object> input, String ip) {
         String projectId = Json.str(project.get("id"));
+        boolean wasArchived = ProjectAccessService.isArchived(project);
+        if (wasArchived) {
+            // 归档后只读；负责人仅可提交 {"status":"active"} 解除归档，不能借同一请求夹带其他改动。
+            boolean unarchiveOnly = input.size() == 1 && "active".equals(Json.str(input.get("status")));
+            if (!unarchiveOnly) {
+                throw ApiException.of(409, "project_archived",
+                        "项目已归档，仅支持只读查阅；请由项目负责人先解除归档再修改");
+            }
+        }
         Map<String, Object> before = projectState(project);
         List<String> sets = new ArrayList<>();
         List<Object> params = new ArrayList<>();
@@ -382,12 +392,13 @@ public class ProjectsService {
         jdbc.update("UPDATE projects SET " + String.join(", ", sets) + " WHERE id = ?", params.toArray());
 
         Map<String, Object> updated = requireProjectRow(projectId);
-        boolean archived = "archived".equals(Json.str(input.get("status")));
+        boolean archived = "archived".equals(Json.str(updated.get("status")));
         String label = Json.str(project.get("project_key")) + " · " + updated.get("name");
         audit.recordDiff(
                 AuditEntry.of(actor.id, actor.name, archived ? "archive" : "update", label)
                         .target("project", projectId, label).project(projectId).ip(ip),
-                archived ? "归档项目" : "更新项目", before, projectState(updated), null);
+                archived ? "归档项目" : (wasArchived ? "解除项目归档" : "更新项目"),
+                before, projectState(updated), null);
         return toProjectDetail(updated, "owner");
     }
 
@@ -420,6 +431,7 @@ public class ProjectsService {
     @Transactional
     public List<Map<String, Object>> addProjectMember(AuthUser actor, Map<String, Object> project,
                                                       String userId, String role, String ip) {
+        ProjectAccessService.assertWritable(project);
         String projectId = Json.str(project.get("id"));
         assertUserExists(userId);
         assertHumanMemberTarget(userId);
@@ -444,6 +456,7 @@ public class ProjectsService {
     @Transactional
     public List<Map<String, Object>> updateProjectMemberRole(AuthUser actor, Map<String, Object> project,
                                                              String userId, String role, String ip) {
+        ProjectAccessService.assertWritable(project);
         String projectId = Json.str(project.get("id"));
         String existingRole = memberRole(projectId, userId);
         if (existingRole == null) throw ApiException.notFound("该项目中没有此成员");
@@ -481,6 +494,7 @@ public class ProjectsService {
     @Transactional
     public List<Map<String, Object>> removeProjectMember(AuthUser actor, Map<String, Object> project,
                                                          String userId, String ip) {
+        ProjectAccessService.assertWritable(project);
         String projectId = Json.str(project.get("id"));
         String existingRole = memberRole(projectId, userId);
         if (existingRole == null) throw ApiException.notFound("该项目中没有此成员");

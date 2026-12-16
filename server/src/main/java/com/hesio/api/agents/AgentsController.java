@@ -105,7 +105,7 @@ public class AgentsController {
                                                                   @RequestBody(required = false) Map<String, Object> body,
                                                                   HttpServletRequest request) {
         AuthUser actor = AuthContext.require();
-        ProjectAccess granted = access.requireProjectAccess(projectId, actor.id, "owner");
+        ProjectAccess granted = access.requireWritableProjectAccess(projectId, actor.id, "owner");
         Map<String, Object> agent = agents.createAgent(actor, String.valueOf(granted.project().get("id")),
                 body == null ? Map.of() : body, Web.ip(request));
         return ResponseEntity.status(201).body(agent);
@@ -117,7 +117,7 @@ public class AgentsController {
                                                   @RequestBody(required = false) Map<String, Object> body,
                                                   HttpServletRequest request) {
         AuthUser actor = AuthContext.require();
-        ProjectAccess granted = access.requireProjectAccess(projectId, actor.id, "owner");
+        ProjectAccess granted = access.requireWritableProjectAccess(projectId, actor.id, "owner");
         return agents.updateAgent(actor, String.valueOf(granted.project().get("id")), userId,
                 body == null ? Map.of() : body, Web.ip(request));
     }
@@ -127,7 +127,7 @@ public class AgentsController {
     public Map<String, Object> removeProjectAgent(@PathVariable String projectId, @PathVariable String userId,
                                                   HttpServletRequest request) {
         AuthUser actor = AuthContext.require();
-        ProjectAccess granted = access.requireProjectAccess(projectId, actor.id, "owner");
+        ProjectAccess granted = access.requireWritableProjectAccess(projectId, actor.id, "owner");
         return agents.removeAgent(actor, String.valueOf(granted.project().get("id")), userId, Web.ip(request));
     }
 
@@ -139,11 +139,8 @@ public class AgentsController {
 
         Map<String, Object> row = items.getItemRow(itemId);
         if (row == null) throw ApiException.notFound("事项不存在");
-        String role = items.getProjectRole(String.valueOf(row.get("project_id")), actor.id);
-        if (role == null) throw ApiException.forbidden("你不是该项目成员，无权访问");
-        if (!ProjectAccessService.WRITE_ROLES.contains(role)) {
-            throw ApiException.forbidden("当前项目角色无权执行此操作");
-        }
+        access.requireWritableProjectAccess(String.valueOf(row.get("project_id")), actor.id,
+                ProjectAccessService.WRITE_ROLES.toArray(new String[0]));
 
         Map<String, Object> input = body == null ? Map.of() : body;
         List<Map<String, Object>> issues = new ArrayList<>();
@@ -242,8 +239,12 @@ public class AgentsController {
 
     private void requireDelegationActor(String delegationId, AuthUser actor) {
         Map<String, Object> row = agents.getDelegationRow(delegationId);
-        if (actor.id.equals(row.get("to_agent_id"))) return;
-        access.requireProjectAccess(String.valueOf(row.get("project_id")), actor.id, WRITE_ROLES);
+        if (actor.id.equals(row.get("to_agent_id"))) {
+            // AI 协作成员不是项目成员；仍须遵守归档冻结，禁止在已归档项目继续执行委派。
+            access.assertProjectWritable(String.valueOf(row.get("project_id")));
+            return;
+        }
+        access.requireWritableProjectAccess(String.valueOf(row.get("project_id")), actor.id, WRITE_ROLES);
     }
 
     private static String typeName(Object v) {

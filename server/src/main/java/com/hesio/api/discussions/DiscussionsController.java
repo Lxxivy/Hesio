@@ -57,7 +57,7 @@ public class DiscussionsController {
     public ResponseEntity<Map<String, Object>> create(@RequestBody(required = false) Map<String, Object> body) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> input = parseCreateBody(body);
-        ProjectAccess pa = access.requireProjectAccess((String) input.get("projectRef"), actor, WRITE_ROLES);
+        ProjectAccess pa = access.requireWritableProjectAccess((String) input.get("projectRef"), actor, WRITE_ROLES);
         Map<String, Object> dto = discussions.createDiscussion(actor, pa.project(), input);
         return ResponseEntity.status(HttpStatus.CREATED).body(dto);
     }
@@ -75,7 +75,7 @@ public class DiscussionsController {
                                                             @RequestBody(required = false) Map<String, Object> body) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = discussions.getDiscussionRow(discussionId);
-        access.requireProjectAccess(Json.str(row.get("project_id")), actor, WRITE_ROLES);
+        access.requireWritableProjectAccess(Json.str(row.get("project_id")), actor, WRITE_ROLES);
         String messageBody = parseMessageBody(body);
         Map<String, Object> message = discussions.postMessage(actor, row, Maps.of("body", messageBody));
         return ResponseEntity.status(HttpStatus.CREATED).body(message);
@@ -86,7 +86,7 @@ public class DiscussionsController {
                                                         @RequestBody(required = false) Map<String, Object> body) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = discussions.getDiscussionRow(discussionId);
-        ProjectAccess pa = access.requireProjectAccess(Json.str(row.get("project_id")), actor, WRITE_ROLES);
+        ProjectAccess pa = access.requireWritableProjectAccess(Json.str(row.get("project_id")), actor, WRITE_ROLES);
         Map<String, Object> input = parseConvertBody(body);
         Map<String, Object> result = discussions.convertDiscussion(actor, row, pa.project(), input);
         return ResponseEntity.status(HttpStatus.CREATED).body(result);
