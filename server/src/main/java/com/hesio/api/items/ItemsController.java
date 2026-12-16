@@ -34,6 +34,8 @@ public class ItemsController {
     private static final List<String> READ_ROLES = List.of("owner", "member", "viewer");
     private static final List<String> WRITE_ROLES = List.of("owner", "member");
     private static final List<String> ITEM_STATUSES = List.of("draft", "todo", "doing", "review", "done");
+    /** 列表/筛选可读已取消事项；写入变更（PATCH/创建）仍只允许常规状态，取消须走 /cancel。 */
+    private static final List<String> ITEM_QUERY_STATUSES = List.of("draft", "todo", "doing", "review", "done", "cancelled");
     private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
     private static final List<String> DELIVERABLE_STATUSES = List.of("draft", "submitted", "accepted", "rejected");
     private static final Pattern DATE = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
@@ -461,7 +463,7 @@ public class ItemsController {
 
         String projectV = queryStr(v, "project", project, 1, null);
         String projectIdV = queryStr(v, "projectId", projectId, 1, null);
-        String statusV = queryEnum(v, "status", status, ITEM_STATUSES);
+        String statusV = queryEnum(v, "status", status, ITEM_QUERY_STATUSES);
         String typeV = queryEnum(v, "type", type, ITEM_TYPES);
         String ownerV = queryStr(v, "owner", owner, 1, null);
         String ownerIdV = queryStr(v, "ownerId", ownerId, 1, null);
@@ -567,6 +569,38 @@ public class ItemsController {
             notifications.notifyReviewResult(actor, updated, previousStatus, ns, Json.str(body.get("reason")));
         }
         return updated;
+    }
+
+    @PostMapping("/items/{itemId}/cancel")
+    public Object cancel(@PathVariable String itemId,
+                         @RequestBody(required = false) Map<String, Object> rawBody,
+                         HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> raw = emptyIfNull(rawBody);
+        V v = new V();
+        String reason = str(v, "reason", raw, "reason", true, false, true);
+        if (reason != null) checkLen(v, "reason", reason, 1, "必须填写取消原因", 500);
+        String downstream = str(v, "downstreamAction", raw, "downstreamAction", false, false, true);
+        if (downstream != null && !"detach".equals(downstream) && !"retain".equals(downstream)) {
+            v.add("downstreamAction", "下游依赖处置仅支持 detach 或 retain");
+        }
+        v.fail();
+        return items.cancelItem(actor, row, reason, downstream == null ? "detach" : downstream, Web.ip(request));
+    }
+
+    @PostMapping("/items/{itemId}/reopen")
+    public Object reopenItem(@PathVariable String itemId,
+                             @RequestBody(required = false) Map<String, Object> rawBody,
+                             HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> raw = emptyIfNull(rawBody);
+        V v = new V();
+        String reason = str(v, "reason", raw, "reason", true, false, true);
+        if (reason != null) checkLen(v, "reason", reason, 1, "必须填写重开原因", 500);
+        v.fail();
+        return items.reopenItem(actor, row, reason, Web.ip(request));
     }
 
     @PostMapping("/items/{itemId}/block")

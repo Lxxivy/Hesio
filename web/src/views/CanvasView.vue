@@ -269,7 +269,13 @@ const TODAY = todayKey()
 function itemOverdue(node) {
   const status = itemStatus(node)
   const due = dueRaw(node).slice(0, 10)
-  return Boolean(due) && status !== 'done' && status !== 'draft' && due < TODAY
+  return (
+    Boolean(due) &&
+    status !== 'done' &&
+    status !== 'draft' &&
+    status !== 'cancelled' &&
+    due < TODAY
+  )
 }
 function itemBlocked(node) {
   const data = itemData(node)

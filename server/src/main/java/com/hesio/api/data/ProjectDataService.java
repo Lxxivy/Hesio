@@ -43,7 +43,7 @@ public class ProjectDataService {
     public static final int BACKUP_VERSION = 1;
 
     private static final Set<String> ITEM_TYPES = Set.of("task", "milestone", "decision");
-    private static final Set<String> ITEM_STATUSES = Set.of("draft", "todo", "doing", "review", "done");
+    private static final Set<String> ITEM_STATUSES = Set.of("draft", "todo", "doing", "review", "done", "cancelled");
     private static final Set<String> MEMBER_ROLES = Set.of("owner", "member", "viewer");
     private static final Set<String> RESOURCE_KINDS = Set.of("doc", "decision", "outcome");
     private static final Set<String> DELEGATION_ACTIONS = Set.of("delegated", "accepted", "completed", "returned");
@@ -292,14 +292,19 @@ public class ProjectDataService {
             String collab = str(it.get("collaborator_ids"));
             String tags = str(it.get("tags"));
             jdbc.update("INSERT INTO items (id, code, project_id, stage_id, title, type, status, owner_id, reviewer_id, "
-                            + "description, start_day, end_day, due_date, blocked, block_reason, collaborator_ids, tags, "
-                            + "position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            + "description, start_day, end_day, due_date, blocked, block_reason, waiting_on, collaborator_ids, tags, "
+                            + "cancel_reason, cancelled_at, cancelled_by, reopened_at, "
+                            + "position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     itemId, code, newId, stageId, nowOr(it.get("title"), "未命名事项"), type, status,
                     mapUser(str(it.get("owner_id")), snapshot, targetIdByUsername, targetUsernameById),
                     mapUser(str(it.get("reviewer_id")), snapshot, targetIdByUsername, targetUsernameById),
                     str(it.get("description")), intObj(it.get("start_day")), intObj(it.get("end_day")),
                     str(it.get("due_date")), flag(it.get("blocked")), str(it.get("block_reason")),
+                    str(it.get("waiting_on")),
                     collab == null ? "[]" : collab, tags == null ? "[]" : tags,
+                    str(it.get("cancel_reason")), str(it.get("cancelled_at")),
+                    mapUser(str(it.get("cancelled_by")), snapshot, targetIdByUsername, targetUsernameById),
+                    str(it.get("reopened_at")),
                     intVal(it.get("position"), seq - 1), nowOr(it.get("created_at"), now), nowOr(it.get("updated_at"), now));
         }
         for (Map<String, Object> a : rowsOf(data, "acceptance")) {

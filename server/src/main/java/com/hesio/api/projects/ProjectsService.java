@@ -430,7 +430,7 @@ public class ProjectsService {
                         + "u.name AS owner_name, s.name AS stage_name "
                         + "FROM items i LEFT JOIN users u ON u.id = i.owner_id "
                         + "LEFT JOIN stages s ON s.id = i.stage_id "
-                        + "WHERE i.project_id = ? AND i.status <> 'done' "
+                        + "WHERE i.project_id = ? AND i.status NOT IN ('done', 'cancelled') "
                         + "ORDER BY i.position ASC, i.code ASC, i.id ASC",
                 projectId);
         for (Map<String, Object> r : items) {
@@ -494,6 +494,7 @@ public class ProjectsService {
             case "doing" -> "进行中";
             case "review" -> "待验收";
             case "done" -> "已完成";
+            case "cancelled" -> "已取消";
             default -> status;
         };
     }

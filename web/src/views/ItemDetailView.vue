@@ -40,7 +40,14 @@ const tabs = computed(() => [
 const doneCount = computed(() => (item.value?.acceptance || []).filter((a) => a.done).length)
 
 /* 依赖行只用文字标注状态，不再用彩色胶囊 */
-const STATE_TEXT = { draft: '草稿', todo: '待开始', doing: '处理中', review: '待验收', done: '已完成' }
+const STATE_TEXT = {
+  draft: '草稿',
+  todo: '待开始',
+  doing: '处理中',
+  review: '待验收',
+  done: '已完成',
+  cancelled: '已取消',
+}
 const depStatus = (ref) => (typeof ref === 'string' ? 'todo' : ref?.status || 'todo')
 const depLabel = (ref) => STATE_TEXT[depStatus(ref)] || '待开始'
 const depId = (ref) => (typeof ref === 'string' ? ref : ref?.id || '')
@@ -344,6 +351,7 @@ async function transition(next, reason) {
     if (updated?.id) item.value = updated
     return true
   } catch (error) {
+    notifyError(error?.message || '状态更新失败')
     return false
   } finally {
     statusSaving.value = false
@@ -378,6 +386,87 @@ async function confirmReject() {
   if (ok) {
     rejectOpen.value = false
     notifySuccess('已退回，事项回到处理中')
+  }
+}
+
+/* ---------- 取消 / 重开（FR-08 终态治理） ---------- */
+const cancelOpen = ref(false)
+const cancelReason = ref('')
+const cancelDownstream = ref('detach')
+const cancelError = ref('')
+const cancelSaving = ref(false)
+const reopenOpen = ref(false)
+const reopenReason = ref('')
+const reopenError = ref('')
+const reopenSaving = ref(false)
+
+function openCancel() {
+  if (!canCancel.value) return
+  cancelReason.value = ''
+  cancelDownstream.value = 'detach'
+  cancelError.value = ''
+  cancelOpen.value = true
+}
+
+async function submitCancel() {
+  if (!item.value || cancelSaving.value || !canCancel.value) return
+  const reason = cancelReason.value.trim()
+  if (!reason) {
+    cancelError.value = '请填写取消原因，便于相关成员了解计划调整'
+    return
+  }
+  cancelSaving.value = true
+  cancelError.value = ''
+  try {
+    const updated = await itemsApi.cancelItem(item.value.id, {
+      reason,
+      downstreamAction: cancelDownstream.value,
+    })
+    item.value = updated
+    cancelOpen.value = false
+    if (updated?.downstreamAction === 'retain') {
+      notifySuccess('事项已取消；历史依赖已保留，下游开始前仍需处理该依赖')
+    } else {
+      const count = Number(updated?.dependenciesDetached || 0)
+      notifySuccess(count ? `事项已取消，已解除 ${count} 条下游依赖` : '事项已取消，仅保留查看历史')
+    }
+  } catch (error) {
+    cancelError.value = error?.message || '取消事项失败'
+  } finally {
+    cancelSaving.value = false
+  }
+}
+
+function openReopen() {
+  if (!canReopen.value) return
+  reopenReason.value = ''
+  reopenError.value = ''
+  reopenOpen.value = true
+}
+
+async function submitReopen() {
+  if (!item.value || reopenSaving.value || !canReopen.value) return
+  const reason = reopenReason.value.trim()
+  if (!reason) {
+    reopenError.value = '请填写重开原因，记录这次状态恢复'
+    return
+  }
+  reopenSaving.value = true
+  reopenError.value = ''
+  try {
+    const updated = await itemsApi.reopenItem(item.value.id, { reason })
+    item.value = updated
+    reopenOpen.value = false
+    const unmet = Array.isArray(updated?.unmetDependencies) ? updated.unmetDependencies.length : 0
+    if (unmet) {
+      notifySuccess(`事项已重开为待开始；仍有 ${unmet} 项前置依赖未完成，开始前需先满足`)
+    } else {
+      notifySuccess('事项已重开为待开始，可重新安排处理')
+    }
+  } catch (error) {
+    reopenError.value = error?.message || '重开事项失败'
+  } finally {
+    reopenSaving.value = false
   }
 }
 
@@ -582,7 +671,15 @@ async function submitChange() {
 /* ---------- AI 协作委派（FR-13） ---------- */
 const itemDelegations = ref([])
 const itemAgents = ref([])
-const canWrite = computed(() => !!project.value && project.value.role !== 'viewer' && project.value.status !== 'archived')
+const canManageLifecycle = computed(
+  () => !!project.value && project.value.role !== 'viewer' && project.value.status !== 'archived',
+)
+const isCancelled = computed(() => item.value?.status === 'cancelled')
+const canWrite = computed(() => canManageLifecycle.value && !isCancelled.value)
+const canCancel = computed(
+  () => canManageLifecycle.value && ['todo', 'doing'].includes(item.value?.status),
+)
+const canReopen = computed(() => canManageLifecycle.value && item.value?.status === 'done')
 const canEditItemResources = computed(() => itemResourcesCanEdit.value && canWrite.value)
 const activeDelegation = computed(
   () => itemDelegations.value.find((d) => d.status === 'pending' || d.status === 'accepted') || null,
@@ -838,6 +935,14 @@ watch(() => route.params.itemId, loadItem)
       </div>
 
       <div v-if="canWrite" class="dh-actions">
+        <button v-if="canCancel" class="btn btn--sm dh-lifecycle-btn" @click="openCancel">
+          <Icon name="x" :size="13" />
+          取消事项
+        </button>
+        <button v-if="canReopen" class="btn btn--sm dh-reopen-btn" @click="openReopen">
+          <Icon name="refresh" :size="13" />
+          重开事项
+        </button>
         <button class="btn btn--sm" :disabled="blockSaving" @click="openBlock">
           <Icon name="flag" :size="13" />
           {{ item.blocked ? '解除阻塞' : '登记阻塞' }}
@@ -851,8 +956,34 @@ watch(() => route.params.itemId, loadItem)
           提交成果
         </button>
       </div>
+      <span v-else-if="isCancelled" class="dh-readonly dh-readonly--cancelled">
+        <Icon name="lock" :size="12" />已取消 · 只读
+      </span>
       <span v-else class="dh-readonly"><Icon name="lock" :size="12" />只读视图</span>
     </header>
+
+    <div v-if="isCancelled" class="life-banner life-banner--cancelled" role="status">
+      <Icon name="block" :size="15" />
+      <div class="life-copy">
+        <b>事项已取消，仅保留只读历史</b>
+        <span>
+          取消原因：{{ item.cancelReason || '未记录' }} · 由
+          {{ personName(item.cancelledBy, '未知成员') }} 于 {{ fmtDateTime(item.cancelledAt) }} 操作。
+          验收条件、交付成果与贡献记录仍可查看；不能继续推进状态、登记阻塞、勾选验收、追加成果或调整依赖。
+        </span>
+      </div>
+    </div>
+    <div
+      v-else-if="item.status === 'todo' && item.unmetDependencies?.length"
+      class="life-banner life-banner--wait"
+      role="status"
+    >
+      <Icon name="clock" :size="15" />
+      <div class="life-copy">
+        <b>还有 {{ item.unmetDependencies.length }} 项前置依赖未完成</b>
+        <span>事项已恢复为待开始；需要先完成前置事项，才能进入处理中。</span>
+      </div>
+    </div>
 
     <div class="d-cols">
       <!-- 主列 -->
@@ -1462,6 +1593,89 @@ watch(() => route.params.itemId, loadItem)
       </aside>
     </div>
 
+    <!-- 取消事项弹层 -->
+    <div v-if="cancelOpen" class="modal-mask" @click.self="cancelOpen = false">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="取消事项">
+        <header class="mo-head">
+          <h3>取消事项 {{ item.code }}</h3>
+          <button class="mo-x" aria-label="关闭" @click="cancelOpen = false">
+            <Icon name="x" :size="16" />
+          </button>
+        </header>
+        <div class="mo-body">
+          <p class="life-hint">
+            取消是终态：事项转为「已取消」，清空阻塞快照，后续只能查看历史。只有待开始或处理中的事项可以取消。
+          </p>
+          <label class="label" for="cancel-reason">取消原因（必填）</label>
+          <textarea
+            id="cancel-reason"
+            v-model="cancelReason"
+            class="field"
+            rows="3"
+            maxlength="500"
+            placeholder="例如：需求已调整，原方案不再实施"
+          />
+          <fieldset class="life-choice">
+            <legend class="label">对下游依赖的影响</legend>
+            <label class="life-option">
+              <input v-model="cancelDownstream" type="radio" name="cancel-downstream" value="detach" />
+              <span>
+                <b>解除下游依赖（默认）</b>
+                <small>移除直接下游对当前事项的依赖边，避免下游一直等待已取消的事项。</small>
+              </span>
+            </label>
+            <label class="life-option">
+              <input v-model="cancelDownstream" type="radio" name="cancel-downstream" value="retain" />
+              <span>
+                <b>保留历史依赖</b>
+                <small>记录仍然保留；在明确处理该关系前，下游开始处理仍会被这条依赖阻止。</small>
+              </span>
+            </label>
+          </fieldset>
+          <p v-if="cancelError" class="form-error" role="alert">{{ cancelError }}</p>
+        </div>
+        <footer class="mo-foot">
+          <button class="btn" :disabled="cancelSaving" @click="cancelOpen = false">返回</button>
+          <button class="btn btn--primary" :disabled="cancelSaving" @click="submitCancel">
+            {{ cancelSaving ? '取消中…' : '确认取消事项' }}
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- 重开事项弹层 -->
+    <div v-if="reopenOpen" class="modal-mask" @click.self="reopenOpen = false">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="重开事项">
+        <header class="mo-head">
+          <h3>重开事项 {{ item.code }}</h3>
+          <button class="mo-x" aria-label="关闭" @click="reopenOpen = false">
+            <Icon name="x" :size="16" />
+          </button>
+        </header>
+        <div class="mo-body">
+          <p class="life-hint">
+            重开仅适用于已完成的事项。确认后回到「待开始」，清空取消与阻塞快照；如仍有未完成的前置依赖，需先满足后才能开始处理。
+          </p>
+          <label class="label" for="reopen-reason">重开原因（必填）</label>
+          <textarea
+            id="reopen-reason"
+            v-model="reopenReason"
+            class="field"
+            rows="3"
+            maxlength="500"
+            placeholder="例如：验收发现回归问题，需要重新处理"
+          />
+          <p v-if="reopenError" class="form-error" role="alert">{{ reopenError }}</p>
+        </div>
+        <footer class="mo-foot">
+          <button class="btn" :disabled="reopenSaving" @click="reopenOpen = false">返回</button>
+          <button class="btn btn--primary" :disabled="reopenSaving" @click="submitReopen">
+            {{ reopenSaving ? '重开中…' : '确认重开事项' }}
+          </button>
+        </footer>
+      </div>
+    </div>
+
     <!-- 提交成果弹层 -->
     <div v-if="deliverOpen" class="modal-mask" @click.self="deliverOpen = false">
       <div class="modal">
@@ -1807,8 +2021,24 @@ watch(() => route.params.itemId, loadItem)
 
 .dh-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   flex: 0 0 auto;
+}
+
+.dh-lifecycle-btn {
+  color: var(--warn-fg);
+  border-color: var(--warn-line);
+}
+
+.dh-lifecycle-btn:hover:not(:disabled) {
+  background: var(--warn-bg);
+}
+
+.dh-reopen-btn {
+  color: var(--brand);
+  border-color: var(--brand-line, var(--line-2));
 }
 
 .dh-readonly {
@@ -1823,6 +2053,102 @@ watch(() => route.params.itemId, loadItem)
   background: var(--bg-sunken);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.dh-readonly--cancelled {
+  border-style: dashed;
+}
+
+.life-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: 0 0 auto;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  color: var(--txt-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.life-banner :deep(svg) {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.life-banner--cancelled {
+  border-style: dashed;
+  border-color: var(--line-2);
+}
+
+.life-banner--wait {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.life-copy b {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--txt);
+  font-weight: 500;
+}
+
+.life-banner--wait .life-copy b {
+  color: var(--warn-fg);
+}
+
+.life-hint {
+  margin: 0 0 12px;
+  color: var(--txt-2);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.life-choice {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.life-choice legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+.life-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  cursor: pointer;
+}
+
+.life-option input {
+  margin-top: 3px;
+  accent-color: var(--brand);
+}
+
+.life-option b {
+  display: block;
+  color: var(--txt);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.life-option small {
+  display: block;
+  margin-top: 2px;
+  color: var(--txt-3);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .d-cols {

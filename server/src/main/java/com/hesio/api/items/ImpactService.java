@@ -65,6 +65,15 @@ public class ImpactService {
             return "done".equals(status);
         }
 
+        boolean isCancelled() {
+            return "cancelled".equals(status);
+        }
+
+        /** 终态（完成或取消）不再作为待处理前置/下游，也不会阻塞交付时间。 */
+        boolean isClosed() {
+            return isDone() || isCancelled();
+        }
+
         Map<String, Object> summary() {
             LinkedHashMap<String, Object> m = new LinkedHashMap<>();
             m.put("id", id);
@@ -167,13 +176,13 @@ public class ImpactService {
         List<Map<String, Object>> waitingFor = new ArrayList<>();
         for (String id : directUp) {
             Node n = nodes.get(id);
-            if (!n.isDone()) waitingFor.add(n.summary());
+            if (!n.isClosed()) waitingFor.add(n.summary());
         }
         List<Map<String, Object>> waitingBy = new ArrayList<>();
-        if (!focus.isDone()) {
+        if (!focus.isClosed()) {
             for (String id : directDown) {
                 Node n = nodes.get(id);
-                if (!n.isDone()) waitingBy.add(n.summary());
+                if (!n.isClosed()) waitingBy.add(n.summary());
             }
         }
         out.put("waitingFor", waitingFor);
@@ -314,6 +323,7 @@ public class ImpactService {
         List<Map<String, Object>> out = new ArrayList<>();
         for (String id : downReach) {
             Node n = nodes.get(id);
+            if (n.isCancelled()) continue;
             List<String> kinds = new ArrayList<>();
             List<String> evidence = new ArrayList<>();
             int prereqSources = 0;
@@ -357,19 +367,19 @@ public class ImpactService {
         List<Node> pending = new ArrayList<>();
         for (String id : downReach) {
             Node n = nodes.get(id);
-            if (!n.isDone()) pending.add(n);
+            if (!n.isClosed()) pending.add(n);
         }
-        boolean focusOverdue = !focus.isDone() && focus.dueDate != null && focus.dueDate.isBefore(asOf);
+        boolean focusOverdue = !focus.isClosed() && focus.dueDate != null && focus.dueDate.isBefore(asOf);
 
         List<Map<String, Object>> conflicts = new ArrayList<>();
         List<Map<String, Object>> unscheduled = new ArrayList<>();
         int dated = 0;
         for (Node n : pending) {
             if (n.dueDate == null) {
-                if (!focus.isDone()) unscheduled.add(n.summary());
+                if (!focus.isClosed()) unscheduled.add(n.summary());
             } else {
                 dated += 1;
-                if (!focus.isDone() && focus.dueDate != null && n.dueDate.isBefore(focus.dueDate)) {
+                if (!focus.isClosed() && focus.dueDate != null && n.dueDate.isBefore(focus.dueDate)) {
                     LinkedHashMap<String, Object> c = new LinkedHashMap<>();
                     c.put("item", n.summary());
                     c.put("focusDueDate", focus.dueDate.toString());
@@ -382,7 +392,12 @@ public class ImpactService {
 
         String status;
         String summary;
-        if (focus.isDone()) {
+        if (focus.isCancelled()) {
+            status = "cancelled";
+            summary = "当前事项已取消，不再推进，也不占用下游交付时间；如保留了下游依赖，请重开事项或移除相关依赖。";
+            conflicts = List.of();
+            unscheduled = List.of();
+        } else if (focus.isDone()) {
             status = "done";
             summary = "当前事项已完成，不再阻塞下游交付；时间影响已解除。";
             conflicts = List.of();

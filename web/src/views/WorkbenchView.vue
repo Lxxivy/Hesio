@@ -185,7 +185,10 @@ watch(
 )
 
 const myOpen = computed(() =>
-  state.myItems.filter((item) => item.type !== 'milestone' && item.status !== 'done'),
+  state.myItems.filter(
+    (item) =>
+      item.type !== 'milestone' && item.status !== 'done' && item.status !== 'cancelled',
+  ),
 )
 const blockedItems = computed(() =>
   state.myItems.filter((item) => item.type !== 'milestone' && item.blocked),
@@ -410,7 +413,9 @@ const milestoneDone = computed(
   () => state.milestones.filter((item) => item.status === 'done').length,
 )
 const upcomingMilestones = computed(() =>
-  state.milestones.filter((item) => item.status !== 'done').slice(0, 3),
+  state.milestones
+    .filter((item) => item.status !== 'done' && item.status !== 'cancelled')
+    .slice(0, 3),
 )
 const milestoneProgress = computed(() =>
   state.milestones.length

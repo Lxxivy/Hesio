@@ -19,6 +19,7 @@
 .pill--done { color: var(--st-done-fg); background: var(--st-done-bg); }
 .pill--block { color: var(--st-block-fg); background: var(--st-block-bg); }
 .pill--draft { color: var(--st-draft-fg); background: var(--st-draft-bg); }
+.pill--cancelled { color: var(--st-draft-fg); background: var(--st-draft-bg); border: 1px dashed var(--line-2); }
 .pill--ms { color: var(--st-ms-fg); background: var(--st-ms-bg); }
 .pill--dec { color: var(--st-dec-fg); background: var(--st-dec-bg); }
 .pill--open { color: var(--st-doing-fg); background: var(--st-doing-bg); }

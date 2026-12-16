@@ -568,6 +568,7 @@ public class AiExtractionService {
             case "doing" -> "处理中";
             case "review" -> "待验收";
             case "done" -> "已完成";
+            case "cancelled" -> "已取消";
             default -> s;
         };
     }

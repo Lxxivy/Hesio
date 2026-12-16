@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -46,6 +47,7 @@ public class DatabaseInitializer {
         runSchema();
         migrateNotificationColumns();
         migrateItemColumns();
+        migrateItemStatusCheck();
         migrateNotificationKindChecks();
         migrateContributionColumns();
         migrateAgentDelegationChecks();
@@ -74,13 +76,54 @@ public class DatabaseInitializer {
      * 新库 schema.sql 已包含；这里仅对旧库幂等补列，历史阻塞数据保持 NULL。
      */
     private void migrateItemColumns() {
-        Integer exists = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM information_schema.COLUMNS"
-                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'items' AND COLUMN_NAME = 'waiting_on'",
-                Integer.class);
-        if (exists == null || exists == 0) {
-            jdbc.execute("ALTER TABLE items ADD COLUMN waiting_on VARCHAR(200) NULL");
-            log.info("migrated items: added waiting_on column");
+        Map<String, String> columns = new LinkedHashMap<>();
+        columns.put("waiting_on", "VARCHAR(200) NULL");
+        columns.put("cancel_reason", "TEXT NULL");
+        columns.put("cancelled_at", "VARCHAR(32) NULL");
+        columns.put("cancelled_by", "VARCHAR(64) NULL");
+        columns.put("reopened_at", "VARCHAR(32) NULL");
+        for (Map.Entry<String, String> col : columns.entrySet()) {
+            Integer exists = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                            + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'items' AND COLUMN_NAME = ?",
+                    Integer.class, col.getKey());
+            if (exists == null || exists == 0) {
+                jdbc.execute("ALTER TABLE items ADD COLUMN " + col.getKey() + " " + col.getValue());
+                log.info("migrated items: added {} column", col.getKey());
+            }
+        }
+    }
+
+    /**
+     * FR-08：旧库 items.status 的 CHECK 不含 cancelled；核对约束表达式（去除 MySQL 的反斜杠/反引号），
+     * 删除缺少 cancelled 的旧检查并补上具名约束。新库已包含则跳过。
+     */
+    private void migrateItemStatusCheck() {
+        List<Map<String, Object>> checks = jdbc.queryForList(
+                "SELECT tc.CONSTRAINT_NAME AS name, cc.CHECK_CLAUSE AS clause"
+                        + " FROM information_schema.TABLE_CONSTRAINTS tc"
+                        + " JOIN information_schema.CHECK_CONSTRAINTS cc"
+                        + "   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                        + " WHERE tc.TABLE_SCHEMA = DATABASE() AND tc.TABLE_NAME = 'items'"
+                        + "   AND tc.CONSTRAINT_TYPE = 'CHECK'");
+        boolean ok = false;
+        List<String> toDrop = new ArrayList<>();
+        for (Map<String, Object> chk : checks) {
+            String normalized = String.valueOf(chk.get("clause")).replace("\\", "").replace("`", "")
+                    .replaceAll("\\s+", " ").toLowerCase();
+            if (!normalized.contains("status in")) continue;
+            if (normalized.contains("'cancelled'")) ok = true;
+            else toDrop.add(String.valueOf(chk.get("name")));
+        }
+        for (String name : toDrop) {
+            jdbc.execute("ALTER TABLE items DROP CHECK `" + name.replace("`", "``") + "`");
+        }
+        if (!ok) {
+            jdbc.execute("ALTER TABLE items ADD CONSTRAINT chk_items_status"
+                    + " CHECK (status IN ('draft', 'todo', 'doing', 'review', 'done', 'cancelled'))");
+        }
+        if (!ok || !toDrop.isEmpty()) {
+            log.info("migrated items.status CHECK (cancelled ok={}, dropped={})", ok, toDrop);
         }
     }
 
@@ -228,23 +271,30 @@ public class DatabaseInitializer {
                         + " WHERE tc.TABLE_SCHEMA = DATABASE() AND tc.TABLE_NAME = 'audit_log'"
                         + "   AND tc.CONSTRAINT_TYPE = 'CHECK'");
         boolean deleteOk = false;
+        boolean lifecycleOk = false;
         List<String> toDrop = new ArrayList<>();
         for (Map<String, Object> chk : checks) {
             String normalized = String.valueOf(chk.get("clause")).replace("\\", "").replace("`", "")
                     .replaceAll("\\s+", " ").toLowerCase();
             if (!normalized.contains("action in")) continue;
-            if (normalized.contains("'delete'")) deleteOk = true;
-            else toDrop.add(String.valueOf(chk.get("name")));
+            boolean lifecycle = normalized.contains("'delete'") && normalized.contains("'cancel'")
+                    && normalized.contains("'reopen'");
+            if (lifecycle) lifecycleOk = true;
+            else {
+                if (!normalized.contains("'cancel'") || !normalized.contains("'reopen'")) deleteOk = false;
+                toDrop.add(String.valueOf(chk.get("name")));
+            }
+            if (normalized.contains("'delete'") && !lifecycle) deleteOk = true;
         }
         for (String name : toDrop) {
             jdbc.execute("ALTER TABLE audit_log DROP CHECK `" + name.replace("`", "``") + "`");
         }
-        if (!deleteOk) {
+        if (!lifecycleOk) {
             jdbc.execute("ALTER TABLE audit_log ADD CONSTRAINT chk_audit_log_action"
-                    + " CHECK (action IN ('create', 'update', 'delete', 'accept', 'reject', 'approve', 'block', 'archive', 'login', 'logout'))");
+                    + " CHECK (action IN ('create', 'update', 'delete', 'accept', 'reject', 'approve', 'block', 'archive', 'cancel', 'reopen', 'login', 'logout'))");
         }
-        if (!deleteOk || !toDrop.isEmpty()) {
-            log.info("migrated audit_log.action CHECK (delete ok={}, dropped={})", deleteOk, toDrop);
+        if (!lifecycleOk || !toDrop.isEmpty()) {
+            log.info("migrated audit_log.action CHECK (lifecycle ok={}, delete={}, dropped={})", lifecycleOk, deleteOk, toDrop);
         }
     }
 

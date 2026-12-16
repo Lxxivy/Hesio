@@ -42,6 +42,7 @@ import { runResourcesChecks } from './e2e/resources-checks.mjs';
 import { runImpactChecks } from './e2e/impact-checks.mjs';
 import { runArchiveChecks } from './e2e/archive-checks.mjs';
 import { runArchiveCloseoutChecks } from './e2e/archive-closeout-checks.mjs';
+import { runLifecycleChecks } from './e2e/lifecycle-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 
@@ -396,6 +397,8 @@ async function main() {
     await runArchiveChecks();
     // --- FR-12 归档结项处置（只读预检 / 非法清单原子拒绝 / 混合处置快照与审计 / 复档追加记录 / 零阻断归档）
     await runArchiveCloseoutChecks();
+    // --- FR-08 事项取消与重开（detach/retain 下游 / 阻塞清理 / 重开依赖重算 / 取消阻塞通知 / 历史审计）
+    await runLifecycleChecks();
     // --- 四条主流程 ---
     await runFlows();
     // --- 前端渲染 ---

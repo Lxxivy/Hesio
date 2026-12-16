@@ -12,6 +12,7 @@ const TEXT = {
   doing: '处理中',
   review: '待验收',
   done: '已完成',
+  cancelled: '已取消',
   draft: '草稿',
   block: '阻塞',
   ms: '里程碑',

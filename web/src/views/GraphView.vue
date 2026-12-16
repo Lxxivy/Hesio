@@ -47,6 +47,7 @@ const RISK_KIND_LABEL = {
 }
 const SCHEDULE_LABEL = {
   done: '焦点已完成',
+  cancelled: '焦点已取消',
   clear: '下游均已完成',
   conflict: '排期冲突',
   undetermined: '排期待确认',
@@ -181,7 +182,10 @@ const myFocusTarget = computed(() => {
   const userId = me.value?.id
   if (!userId) return null
   const mine = state.items
-    .filter((item) => item.type !== 'milestone' && item.owner?.id === userId)
+    .filter(
+      (item) =>
+        item.type !== 'milestone' && item.status !== 'cancelled' && item.owner?.id === userId,
+    )
     .sort((a, b) => {
       const blocked = Number(!!b.blocked) - Number(!!a.blocked)
       if (blocked) return blocked
@@ -743,6 +747,9 @@ function fmtDate(value) {
                 </h4>
                 <p v-if="focusItem.status === 'done'" class="imp-empty">
                   当前事项已完成，不再阻塞下游推进。
+                </p>
+                <p v-else-if="focusItem.status === 'cancelled'" class="imp-empty">
+                  当前事项已取消，不再计入阻塞与等待传导。
                 </p>
                 <p v-else-if="!impact.waitingBy.length" class="imp-empty">
                   没有尚未完成的直接下游。
@@ -1410,6 +1417,11 @@ function fmtDate(value) {
 }
 
 .sch-pill--undetermined {
+  color: var(--txt-2);
+  border: 1px dashed var(--line-2);
+}
+
+.sch-pill--cancelled {
   color: var(--txt-2);
   border: 1px dashed var(--line-2);
 }

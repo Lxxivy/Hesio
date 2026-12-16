@@ -10,7 +10,7 @@ import { notifyError, notifySuccess } from '@/composables/useToast'
 import { itemsApi, projectsApi } from '@/api'
 
 /**
- * 项目看板（live）：四列直接由 items.status 分组（draft 不进入列），
+ * 项目看板（live）：五列直接由 items.status 分组（draft 不进入列；已取消列只读，不提供新建），
  * 负责人 / 类型 / 阶段 / 阻塞筛选全部写在 URL query 上，刷新与分享都可复现。
  */
 const COLUMNS = [
@@ -18,6 +18,7 @@ const COLUMNS = [
   { status: 'doing', title: '处理中' },
   { status: 'review', title: '待验收' },
   { status: 'done', title: '已完成' },
+  { status: 'cancelled', title: '已取消', readonly: true },
 ]
 const CREATE_STATUS = ['todo', 'doing', 'review', 'done']
 const CREATE_STATUS_LABEL = {
@@ -169,6 +170,9 @@ const workItems = computed(() =>
 )
 const draftCount = computed(
   () => workItems.value.filter((item) => item.status === 'draft').length,
+)
+const cancelledCount = computed(
+  () => workItems.value.filter((item) => item.status === 'cancelled').length,
 )
 const milestoneCount = computed(
   () => state.items.filter((item) => item.type === 'milestone').length,
@@ -389,6 +393,7 @@ async function submitCreate() {
         <span class="toolbar-note num">
           {{ state.loading ? '统计中…' : `${total} 项` }}
           <template v-if="draftCount"> · {{ draftCount }} 草稿</template>
+          <template v-if="cancelledCount"> · {{ cancelledCount }} 已取消</template>
           <template v-if="milestoneCount"> · {{ milestoneCount }} 里程碑</template>
         </span>
         <router-link to="/discussions" class="btn btn--sm btn--ghost">
@@ -441,12 +446,18 @@ async function submitCreate() {
     </div>
 
     <div v-else-if="state.project" class="board">
-      <section v-for="column in columns" :key="column.status" class="col">
+      <section
+        v-for="column in columns"
+        :key="column.status"
+        class="col"
+        :class="{ 'col--readonly': column.readonly }"
+        :data-status="column.status"
+      >
         <header class="col-head">
           <span class="col-title">{{ column.title }}</span>
           <span class="col-count num">{{ column.list.length }}</span>
           <button
-            v-if="canWrite"
+            v-if="canWrite && !column.readonly"
             class="col-add"
             title="在此列新建"
             @click="openCreate(column.status)"
@@ -461,7 +472,7 @@ async function submitCreate() {
             :key="it.id"
             :to="`/item/${it.id}`"
             class="kcard"
-            :class="{ 'is-blocked': it.blocked }"
+            :class="{ 'is-blocked': it.blocked, 'is-cancelled': it.status === 'cancelled' }"
           >
             <div class="kc-top">
               <span class="kc-code num">{{ it.code }}</span>
@@ -483,9 +494,11 @@ async function submitCreate() {
             </div>
           </router-link>
 
-          <div v-if="!column.list.length" class="col-empty">此列暂无事项</div>
+          <div v-if="!column.list.length" class="col-empty">
+            {{ column.readonly ? '取消后的事项在此留存，仅可查看' : '此列暂无事项' }}
+          </div>
 
-          <button v-if="canWrite" class="col-new" @click="openCreate(column.status)">
+          <button v-if="canWrite && !column.readonly" class="col-new" @click="openCreate(column.status)">
             <Icon name="plus" :size="13" />
             添加事项
           </button>
@@ -659,10 +672,19 @@ async function submitCreate() {
 
 .board {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(176px, 0.82fr);
   gap: 12px;
   flex: 1 1 auto;
   min-height: 0;
+}
+
+.col--readonly {
+  background: var(--bg-sunken);
+  border-style: dashed;
+}
+
+.col--readonly .col-title {
+  color: var(--txt-3);
 }
 
 .col {
@@ -756,6 +778,28 @@ async function submitCreate() {
   bottom: 12px;
   width: 2px;
   background: var(--st-block-fg);
+}
+
+.kcard.is-cancelled {
+  border-style: dashed;
+  background: var(--bg-sunken);
+}
+
+.kcard.is-cancelled .kc-title {
+  color: var(--txt-2);
+}
+
+.kcard.is-cancelled .kc-meta,
+.kcard.is-cancelled .kc-due {
+  color: var(--txt-3);
+}
+
+@media (max-width: 1180px) {
+  .board {
+    grid-template-columns: repeat(5, minmax(204px, 1fr));
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
 }
 
 .kc-top {

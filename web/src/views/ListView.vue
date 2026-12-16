@@ -35,9 +35,10 @@ const STATUS_TABS = [
   { value: 'doing', label: '处理中' },
   { value: 'review', label: '待验收' },
   { value: 'done', label: '已完成' },
+  { value: 'cancelled', label: '已取消' },
   { value: 'draft', label: '草稿' },
 ]
-const STATUS_ORDER = { todo: 0, doing: 1, review: 2, done: 3, draft: 4 }
+const STATUS_ORDER = { todo: 0, doing: 1, review: 2, done: 3, cancelled: 4, draft: 5 }
 const SORT_OPTIONS = [
   { value: 'updated_desc', label: '最近更新' },
   { value: 'due_asc', label: '截止日期 近→远' },
@@ -299,7 +300,7 @@ function formatDue(due) {
 }
 
 function isClosedStatus(item) {
-  return item?.status === 'done' || item?.status === 'draft'
+  return item?.status === 'done' || item?.status === 'draft' || item?.status === 'cancelled'
 }
 
 function isOverdue(item) {
@@ -728,7 +729,8 @@ function goCreate() {
               <tr
                 v-for="item in group.items"
                 :key="item.id"
-                class="lv-row"
+              class="lv-row"
+              :class="{ 'is-cancelled': item.status === 'cancelled' }"
                 tabindex="0"
                 :data-item-id="item.id"
                 @click="openItem(item)"
@@ -785,7 +787,7 @@ function goCreate() {
                       :class="{
                         'is-overdue': isOverdue(item),
                         'is-today': isDueToday(item),
-                        'is-done': item.status === 'done',
+                        'is-done': item.status === 'done' || item.status === 'cancelled',
                       }"
                     >{{ formatDue(item.dueDate) }}</span>
                     <span v-if="isOverdue(item)" class="due-flag">逾期</span>
@@ -1358,6 +1360,11 @@ function goCreate() {
 
 .due-date.is-done {
   color: var(--txt-3);
+}
+
+.lv-row.is-cancelled .lv-title,
+.lv-row.is-cancelled .lv-code {
+  color: var(--txt-2);
 }
 
 .due-date.is-overdue {

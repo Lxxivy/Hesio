@@ -13,8 +13,10 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The single write path for notifications (port of modules/notifications/service.ts).
@@ -448,5 +450,48 @@ public class NotificationsService {
         return notify(new NotifyInput(ownerId, "blocked", "阻塞已解除：" + code)
                 .detail(actor.name + " 解除了「" + title + "」的阻塞")
                 .linkTo(linkTo).projectId(projectId));
+    }
+
+    /**
+     * FR-08 生命周期事件：取消/重开事项时，以 change 类型通知负责人、验收人及受影响下游的负责人。
+     * 操作者本人不通知；各接收人仍受项目成员与 change 订阅开关约束，单个失败不影响其它接收人。
+     */
+    public void notifyItemLifecycle(AuthUser actor, Map<String, Object> itemDto, boolean cancelled,
+                                    String reason, List<Map<String, Object>> affectedDownstream) {
+        if (itemDto == null) return;
+        Set<String> recipients = new LinkedHashSet<>();
+        for (String field : List.of("owner", "reviewer")) {
+            Map<String, Object> user = Json.asMap(itemDto.get(field));
+            Object id = user == null ? null : user.get("id");
+            if (id != null && !String.valueOf(id).isEmpty()) recipients.add(String.valueOf(id));
+        }
+        if (affectedDownstream != null) {
+            for (Map<String, Object> d : affectedDownstream) {
+                Object id = d == null ? null : d.get("ownerId");
+                if (id != null && !String.valueOf(id).isEmpty()) recipients.add(String.valueOf(id));
+            }
+        }
+        recipients.remove(actor == null ? null : actor.id);
+        String code = String.valueOf(itemDto.get("code"));
+        String title = String.valueOf(itemDto.get("title"));
+        String linkTo = "/items/" + itemDto.get("id");
+        String projectId = itemDto.get("projectId") == null ? null : String.valueOf(itemDto.get("projectId"));
+        int downstreamCount = affectedDownstream == null ? 0 : affectedDownstream.size();
+        String trimmedReason = reason == null ? "" : reason.trim();
+        for (String userId : recipients) {
+            NotifyInput input;
+            if (cancelled) {
+                String detail = actor.name + " 取消了「" + title + "」：" + trimmedReason
+                        + (downstreamCount > 0 ? "。受影响的下游事项 " + downstreamCount + " 项已按处置方案处理。" : "");
+                input = new NotifyInput(userId, "change", "事项已取消：" + code).detail(detail);
+            } else {
+                String detail = actor.name + " 重开了「" + title + "」：" + trimmedReason
+                        + "。事项回到待开始，需重新满足前置条件"
+                        + (downstreamCount > 0 ? "；受影响下游 " + downstreamCount + " 项。" : "。");
+                input = new NotifyInput(userId, "change", "事项已重开：" + code).detail(detail);
+            }
+            input.linkTo(linkTo).projectId(projectId);
+            notify(input);
+        }
     }
 }

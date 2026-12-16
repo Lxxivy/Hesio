@@ -231,6 +231,20 @@ public class ItemsService {
         out.put("blocked", Json.bool(row.get("blocked")));
         out.put("blockReason", row.get("block_reason"));
         out.put("waitingOn", Json.bool(row.get("blocked")) ? row.get("waiting_on") : null);
+        out.put("cancelReason", row.get("cancel_reason"));
+        out.put("cancelledAt", row.get("cancelled_at"));
+        String cancelledBy = Json.str(row.get("cancelled_by"));
+        Map<String, Object> cancelActor = null;
+        if (hasValue(cancelledBy)) {
+            List<Map<String, Object>> who = jdbc.queryForList(
+                    "SELECT id, name, short_name FROM users WHERE id = ?", cancelledBy);
+            if (!who.isEmpty()) {
+                Map<String, Object> u = who.get(0);
+                cancelActor = userRef(Json.str(u.get("id")), Json.str(u.get("name")), Json.str(u.get("short_name")));
+            }
+        }
+        out.put("cancelledBy", cancelActor);
+        out.put("reopenedAt", row.get("reopened_at"));
         out.put("tags", Json.readList(Json.str(row.get("tags"))));
         out.put("description", row.get("description"));
 
@@ -294,6 +308,9 @@ public class ItemsService {
                 "SELECT i.id, i.code, i.title, i.status, i.type FROM item_dependencies d "
                         + "JOIN items i ON i.id = d.item_id WHERE d.depends_on_item_id = ? ORDER BY i.code ASC",
                 id));
+        List<Map<String, Object>> unmet = unmetUpstream(id);
+        out.put("dependenciesMet", unmet.isEmpty());
+        out.put("unmetDependencies", unmet);
         out.put("createdAt", row.get("created_at"));
         out.put("updatedAt", row.get("updated_at"));
         return out;
@@ -451,6 +468,126 @@ public class ItemsService {
         return "update";
     }
 
+    /** FR-08：取消为终态，已取消事项仅可查看，不能再推进、阻塞、验收、追加交付或调整依赖。 */
+    public void assertNotCancelled(Map<String, Object> item) {
+        if ("cancelled".equals(Json.str(item.get("status")))) {
+            throw new ApiException(409, "invalid_transition", "事项已取消，仅可查看，不能再修改或推进");
+        }
+    }
+
+    /** FR-08：尚未完成的前置事项。已取消且保留的依赖也视为未满足，需由负责人移除或重开。 */
+    public List<Map<String, Object>> unmetUpstream(String itemId) {
+        return itemRefs(
+                "SELECT i.id, i.code, i.title, i.status, i.type FROM item_dependencies d "
+                        + "JOIN items i ON i.id = d.depends_on_item_id "
+                        + "WHERE d.item_id = ? AND i.status <> 'done' ORDER BY i.code ASC, i.id ASC",
+                itemId);
+    }
+
+    /** 直接依赖当前事项的下游（包含负责人 id，便于处置通知）。 */
+    private List<Map<String, Object>> directDownstream(String itemId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT i.id, i.code, i.title, i.status, i.type, i.owner_id FROM item_dependencies d "
+                        + "JOIN items i ON i.id = d.item_id WHERE d.depends_on_item_id = ? "
+                        + "ORDER BY i.code ASC, i.id ASC", itemId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.get("id"));
+            m.put("code", r.get("code"));
+            m.put("title", r.get("title"));
+            m.put("status", r.get("status"));
+            m.put("type", r.get("type"));
+            m.put("ownerId", r.get("owner_id"));
+            out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * FR-08 取消：仅待开始/进行中可取消，必须填写原因。默认解除直接下游对当前事项的依赖边，
+     * 保证下游不会永久等待已取消事项；也可显式 retain 以保留历史关系（此时该依赖仍阻止下游开始）。
+     * 取消会清空阻塞快照，保留验收/交付物历史，整项操作在事务内留痕并通知干系人。
+     */
+    @Transactional
+    public Map<String, Object> cancelItem(AuthUser actor, Map<String, Object> item, String reason,
+                                          String downstreamAction, String ip) {
+        String itemId = Json.str(item.get("id"));
+        String projectId = Json.str(item.get("project_id"));
+        String code = Json.str(item.get("code"));
+        String title = Json.str(item.get("title"));
+        String fromStatus = Json.str(item.get("status"));
+        if (!"todo".equals(fromStatus) && !"doing".equals(fromStatus)) {
+            throw new ApiException(409, "invalid_transition", "仅待开始或进行中的事项可以取消，当前状态：" + fromStatus);
+        }
+        List<Map<String, Object>> affected = directDownstream(itemId);
+        boolean retain = "retain".equals(downstreamAction);
+        int detached = 0;
+        if (!retain) {
+            detached = jdbc.update("DELETE FROM item_dependencies WHERE depends_on_item_id = ?", itemId);
+        }
+        String now = Ids.nowIso();
+        jdbc.update("UPDATE items SET status = 'cancelled', blocked = 0, block_reason = NULL, waiting_on = NULL, "
+                        + "cancel_reason = ?, cancelled_at = ?, cancelled_by = ?, reopened_at = NULL, updated_at = ? "
+                        + "WHERE id = ?", reason, now, actor.id, now, itemId);
+        Map<String, Object> updated = requireItem(itemId);
+        Map<String, Object> after = itemState(updated);
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("reason", reason);
+        extra.put("downstreamAction", retain ? "retain" : "detach");
+        extra.put("dependenciesDetached", detached);
+        extra.put("affectedDownstream", affected);
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, "cancel", code + " · " + title)
+                        .target("item", itemId, code + " · " + title)
+                        .project(projectId).ip(ip),
+                "取消事项（" + fromStatus + " → cancelled）；原因：" + reason, itemState(item), after, extra);
+        Map<String, Object> dto = toItemDto(updated);
+        dto.put("downstreamAction", retain ? "retain" : "detach");
+        dto.put("dependenciesDetached", detached);
+        dto.put("affectedDownstream", affected);
+        notifications.notifyItemLifecycle(actor, dto, true, reason, affected);
+        return dto;
+    }
+
+    /**
+     * FR-08 重开：仅已完成可重开，必须填写原因；回到待开始并清空取消/阻塞快照。
+     * 响应附带最新依赖评估（unmetDependencies / dependenciesMet）与受影响下游，重新开始仍受前置完成约束。
+     */
+    @Transactional
+    public Map<String, Object> reopenItem(AuthUser actor, Map<String, Object> item, String reason, String ip) {
+        String itemId = Json.str(item.get("id"));
+        String projectId = Json.str(item.get("project_id"));
+        String code = Json.str(item.get("code"));
+        String title = Json.str(item.get("title"));
+        String fromStatus = Json.str(item.get("status"));
+        if (!"done".equals(fromStatus)) {
+            throw new ApiException(409, "invalid_transition", "仅已完成的事项可以重开，当前状态：" + fromStatus);
+        }
+        List<Map<String, Object>> affected = directDownstream(itemId);
+        String now = Ids.nowIso();
+        jdbc.update("UPDATE items SET status = 'todo', blocked = 0, block_reason = NULL, waiting_on = NULL, "
+                        + "cancel_reason = NULL, cancelled_at = NULL, cancelled_by = NULL, reopened_at = ?, updated_at = ? "
+                        + "WHERE id = ?", now, now, itemId);
+        Map<String, Object> updated = requireItem(itemId);
+        Map<String, Object> dto = toItemDto(updated);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> unmet = (List<Map<String, Object>>) dto.get("unmetDependencies");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("reason", reason);
+        extra.put("dependenciesMet", unmet == null || unmet.isEmpty());
+        extra.put("unmetDependencies", unmet);
+        extra.put("affectedDownstream", affected);
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, "reopen", code + " · " + title)
+                        .target("item", itemId, code + " · " + title)
+                        .project(projectId).ip(ip),
+                "重开事项（done → todo）；原因：" + reason, itemState(item), itemState(updated), extra);
+        dto.put("affectedDownstream", affected);
+        notifications.notifyItemLifecycle(actor, dto, false, reason, affected);
+        return dto;
+    }
+
     // -----------------------------------------------------------------------
     // Dependency helpers
     // -----------------------------------------------------------------------
@@ -571,10 +708,13 @@ public class ItemsService {
         }
         for (String dependencyId : dependencyIds) {
             List<Map<String, Object>> rows = jdbc.queryForList(
-                    "SELECT id, project_id FROM items WHERE id = ?", dependencyId);
+                    "SELECT id, project_id, status FROM items WHERE id = ?", dependencyId);
             if (rows.isEmpty()) throw ApiException.badRequest("依赖事项不存在：" + dependencyId);
             if (!Objects.equals(Json.str(rows.get(0).get("project_id")), projectId)) {
                 throw ApiException.badRequest("只能依赖同一项目内的事项");
+            }
+            if ("cancelled".equals(Json.str(rows.get(0).get("status")))) {
+                throw new ApiException(409, "invalid_transition", "已取消的事项不能作为新的前置依赖");
             }
         }
 
@@ -644,6 +784,7 @@ public class ItemsService {
     @Transactional
     public Map<String, Object> updateItem(AuthUser actor, Map<String, Object> item,
                                           Map<String, Object> input, String ip) {
+        assertNotCancelled(item);
         String itemId = Json.str(item.get("id"));
         String projectId = Json.str(item.get("project_id"));
 
@@ -668,6 +809,16 @@ public class ItemsService {
             String to = String.valueOf(statusVal);
             String reason = Json.str(input.get("reason"));
             auditAction = assertStatusTransition(currentStatus, to, reason);
+            // FR-08：开始条件——待开始 → 进行中前，所有前置依赖必须已完成（含重开后再次开始）。
+            if ("todo".equals(currentStatus) && "doing".equals(to)) {
+                List<Map<String, Object>> unmet = unmetUpstream(itemId);
+                if (!unmet.isEmpty()) {
+                    List<String> codes = new ArrayList<>();
+                    for (Map<String, Object> u : unmet) codes.add(String.valueOf(u.get("code")));
+                    throw ApiException.of(409, "dependencies_unmet",
+                            "前置事项尚未完成，暂不能开始：" + String.join("、", codes), unmet);
+                }
+            }
             message = "状态流转：" + currentStatus + " → " + to;
             if ("review".equals(currentStatus) && "doing".equals(to) && reason != null && !reason.isEmpty()) {
                 message += "；驳回原因：" + reason;
@@ -736,6 +887,7 @@ public class ItemsService {
     @Transactional
     public Map<String, Object> blockItem(AuthUser actor, Map<String, Object> item,
                                          String reason, String waitingOn, String ip) {
+        assertNotCancelled(item);
         if (Json.bool(item.get("blocked"))) throw ApiException.conflict("事项已处于阻塞状态");
         String itemId = Json.str(item.get("id"));
         String projectId = Json.str(item.get("project_id"));
@@ -766,6 +918,7 @@ public class ItemsService {
     /** Returns null when the item was not blocked (already unblocked). */
     @Transactional
     public Map<String, Object> unblockItem(AuthUser actor, Map<String, Object> item, String ip) {
+        assertNotCancelled(item);
         if (!Json.bool(item.get("blocked"))) return null;
         String itemId = Json.str(item.get("id"));
         String projectId = Json.str(item.get("project_id"));
@@ -791,6 +944,7 @@ public class ItemsService {
     @Transactional
     public Map<String, Object> updateAcceptance(AuthUser actor, Map<String, Object> item,
                                                 String acceptanceId, boolean done, String ip) {
+        assertNotCancelled(item);
         String itemId = Json.str(item.get("id"));
         String projectId = Json.str(item.get("project_id"));
         String code = Json.str(item.get("code"));
@@ -819,6 +973,7 @@ public class ItemsService {
     @Transactional
     public Map<String, Object> appendDeliverable(AuthUser actor, Map<String, Object> item,
                                                  Map<String, Object> input, String ip) {
+        assertNotCancelled(item);
         String itemId = Json.str(item.get("id"));
         String projectId = Json.str(item.get("project_id"));
         String code = Json.str(item.get("code"));
@@ -864,17 +1019,21 @@ public class ItemsService {
     @Transactional
     public Map<String, Object> addDependency(AuthUser actor, Map<String, Object> item,
                                              String dependsOnItemId, String ip) {
+        assertNotCancelled(item);
         String itemId = Json.str(item.get("id"));
         String projectId = Json.str(item.get("project_id"));
         String code = Json.str(item.get("code"));
         if (Objects.equals(dependsOnItemId, itemId)) throw ApiException.badRequest("事项不能依赖自身");
 
         List<Map<String, Object>> targets = jdbc.queryForList(
-                "SELECT id, project_id, code, title FROM items WHERE id = ?", dependsOnItemId);
+                "SELECT id, project_id, code, title, status FROM items WHERE id = ?", dependsOnItemId);
         if (targets.isEmpty()) throw ApiException.notFound("依赖事项不存在");
         Map<String, Object> target = targets.get(0);
         if (!Objects.equals(Json.str(target.get("project_id")), projectId)) {
             throw ApiException.badRequest("只能依赖同一项目内的事项");
+        }
+        if ("cancelled".equals(Json.str(target.get("status")))) {
+            throw new ApiException(409, "invalid_transition", "已取消的事项不能作为新的前置依赖");
         }
         List<Map<String, Object>> exists = jdbc.queryForList(
                 "SELECT 1 FROM item_dependencies WHERE item_id = ? AND depends_on_item_id = ?",
@@ -909,6 +1068,7 @@ public class ItemsService {
     @Transactional
     public void removeDependency(AuthUser actor, Map<String, Object> item,
                                  String dependsOnItemId, String ip) {
+        assertNotCancelled(item);
         String itemId = Json.str(item.get("id"));
         String projectId = Json.str(item.get("project_id"));
         String code = Json.str(item.get("code"));

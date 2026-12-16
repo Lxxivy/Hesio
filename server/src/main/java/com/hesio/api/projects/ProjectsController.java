@@ -42,6 +42,7 @@ public class ProjectsController {
     private static final List<String> PROJECT_STATUSES = List.of("active", "archived");
     private static final List<String> MEMBER_ROLES = List.of("owner", "member", "viewer");
     private static final List<String> ITEM_STATUSES = List.of("draft", "todo", "doing", "review", "done");
+    private static final List<String> ITEM_QUERY_STATUSES = List.of("draft", "todo", "doing", "review", "done", "cancelled");
     private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
     private static final List<String> AUDIT_ACTIONS = List.of(
             "create", "update", "accept", "reject", "approve", "block", "archive", "login", "logout");
@@ -673,7 +674,7 @@ public class ProjectsController {
 
         V v = new V();
 
-        String statusV = queryEnum(v, "status", status, ITEM_STATUSES);
+        String statusV = queryEnum(v, "status", status, ITEM_QUERY_STATUSES);
         String typeV = queryEnum(v, "type", type, ITEM_TYPES);
         String ownerIdV = queryStr(v, "ownerId", ownerId, 1, null);
         String stageIdV = queryStr(v, "stageId", stageId, 1, null);

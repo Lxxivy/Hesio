@@ -26,6 +26,16 @@ export function updateItem(itemId, payload) {
   return http.patch(endpoints.items.update(itemId), payload)
 }
 
+/** POST /api/items/:id/cancel { reason, downstreamAction?: 'detach'|'retain' } */
+export function cancelItem(itemId, payload) {
+  return http.post(endpoints.items.cancel(itemId), payload)
+}
+
+/** POST /api/items/:id/reopen { reason }（仅已完成 → 待开始） */
+export function reopenItem(itemId, payload) {
+  return http.post(endpoints.items.reopen(itemId), payload)
+}
+
 /** POST /api/items/:id/block { reason, waitingOn? } */
 export function blockItem(itemId, payload) {
   return http.post(endpoints.items.block(itemId), payload)

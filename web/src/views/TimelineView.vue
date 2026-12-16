@@ -11,12 +11,13 @@ import { itemsApi, projectsApi } from '@/api'
  * 项目时间轴（live）：按项目 / 阶段的日期窗口 + 里程碑渲染。
  * 切换窗口只改 URL query（window=all|<stageId>），刷新后保持同一窗口。
  */
-const STATUSES = ['todo', 'doing', 'review', 'done']
+const STATUSES = ['todo', 'doing', 'review', 'done', 'cancelled']
 const STATUS_LABEL = {
   todo: '待开始',
   doing: '处理中',
   review: '待验收',
   done: '已完成',
+  cancelled: '已取消',
 }
 
 const route = useRoute()
@@ -455,7 +456,10 @@ const emptyText = computed(() => {
               v-for="pin in milestonePins"
               :key="pin.item.id"
               class="ms-pin"
-              :class="{ 'is-done': pin.item.status === 'done' }"
+              :class="{
+                'is-done': pin.item.status === 'done',
+                'is-cancelled': pin.item.status === 'cancelled',
+              }"
               :style="{ left: pin.left - 6 + 'px' }"
             >
               <i class="ms-dia" />
@@ -470,7 +474,10 @@ const emptyText = computed(() => {
           v-for="row in rows"
           :key="row.item.id"
           class="tl-row"
-          :class="{ 'is-blocked': row.item.blocked }"
+          :class="{
+            'is-blocked': row.item.blocked,
+            'is-cancelled': row.item.status === 'cancelled',
+          }"
         >
           <div class="tl-label-col">
             <span class="rw-code num">{{ row.item.code }}</span>
@@ -790,6 +797,17 @@ const emptyText = computed(() => {
   border-color: var(--line-2);
 }
 
+.bar--cancelled {
+  background: var(--st-draft-bg);
+  color: var(--st-draft-fg);
+  border-color: var(--line-2);
+  border-style: dashed;
+}
+
+.tl-row.is-cancelled .rw-title {
+  color: var(--txt-3);
+}
+
 .tl-bar-txt {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -826,6 +844,16 @@ const emptyText = computed(() => {
 
 .ms-pin.is-done .ms-dia {
   background: var(--st-ms-fg);
+}
+
+.ms-pin.is-cancelled .ms-dia {
+  border-style: dashed;
+  border-color: var(--txt-3);
+  background: transparent;
+}
+
+.ms-pin.is-cancelled .ms-cap {
+  color: var(--txt-3);
 }
 
 .ms-cap {

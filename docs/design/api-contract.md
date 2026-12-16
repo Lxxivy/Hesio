@@ -1197,3 +1197,48 @@ interface AuditLogDto {
 - **后端契约回归**：`scripts/e2e/archive-closeout-checks.mjs` 的 `AC-01`～`AC-04` 已接入 `scripts/verify-e2e.mjs`，覆盖预检与角色/跟进人范围、全部校验错误零落库零审计、混合合法处置含 AI 跟进人及审计/只读、解除后记录保留与再归档追加新记录；全量 e2e 最新 119/119 通过。
 - **真实浏览器回归**：`scripts/e2e/ui-closeout-checks.mjs` 在隔离临时账号/项目上以无头 Chrome 完成逐项处置（含空说明/仅选处置/仅选跟进人的禁用状态、`waived` 隐藏跟进人、进度推进、整体说明）、确认归档、提示与只读记录弹层，49 项断言全过并断言无控制台异常；既有 `scripts/e2e/ui-archive-checks.mjs` 更新为包含交付物阻断项与结项处置（62 项断言全过）。两者为独立专项脚本，不并入 `verify-e2e` 自动计数。
 - **范围**：本轮实现归档前逐项处置与记录留痕；没有自动转派/新建后续事项、催办通知、处置审批或归档记录导出接口。结项处置不替代事项验收流程，负责人仍应先用正常协作流程完成可完成的工作，再对剩余项说明交接或放弃决定。
+
+## 21. 事项取消、重开与只读生命周期（FR-08，`ItemsService`）
+
+事项取消和重开是受权限与状态机约束的独立业务动作，不是删除或通用 `PATCH`。取消后事项成为只读历史；重开使已完成事项回到待开始并保留可再执行的流程与验收资产。所有判断在服务端事务内执行，前端隐藏按钮仅为体验优化。
+
+### 21.1 端点与权限
+
+- **取消** `POST /api/items/{itemId}/cancel` → `200 ItemDto & { downstreamAction, dependenciesDetached, affectedDownstream[] }`。
+  - 请求体必须为 JSON 对象：`{ "reason": string, "downstreamAction"?: "detach" | "retain" }`。`reason` 去除首尾空白后必填、长度 `1..500`；`downstreamAction` 省略等价于 `detach`，其它任何值均非法。
+  - 仅项目写角色 `owner`/`member` 可调用；匿名 `401 unauthorized`，非成员或只读 `viewer` `403 forbidden`，不存在的 `itemId` 同受访问校验保护，不泄露对象内容。已归档项目的写保护先于业务执行，返回 `409 project_archived` 且不改事项、不写审计或通知。
+  - 仅 `todo` / `doing` 可取消，`draft`/`review`/`done`/`cancelled` 均返回 `409 invalid_transition`（消息「仅待开始或进行中的事项可以取消，当前状态：…」）。参数校验（`400 validation_error`）先于状态判断，失败不产生任何持久化副作用。
+  - `downstreamAction=detach`（默认）：在同一事务内 `DELETE FROM item_dependencies WHERE depends_on_item_id = :itemId`，删除所有直接下游指向当前事项的边，`dependenciesDetached` 为实际删除行数；下游其它依赖不变，不强制改写下游状态，其 `dependenciesMet/unmetDependencies` 随关系重算。
+  - `downstreamAction=retain`：不删除任何依赖边，`dependenciesDetached=0`。下游仍以已取消事项为直接前置，`dependenciesMet=false`、`unmetDependencies` 包含该已取消前置（`id/code/title/status=cancelled/type`），下游需要先移除该历史依赖才能开始；之后仍可从下游侧删除该依赖边。
+  - `affectedDownstream` 在删除边之前读取，是该事项取消前的全部直接下游引用（按编号/ID 稳定排序），每项 `{ id, code, title, status, ownerId }`；没有下游为空数组。该数组是响应元数据，不回写下游。
+- **重开** `POST /api/items/{itemId}/reopen` → `200 ItemDto & { affectedDownstream[] }`。
+  - 请求体 `{ "reason": string }`，去除首尾空白后必填、长度 `1..500`；权限与归档保护同取消。
+  - 仅 `done` 可重开，其它状态返回 `409 invalid_transition`（消息「仅已完成的事项可以重开，当前状态：…」）；重开成功为 `done → todo`。
+  - 响应里的 `dependenciesMet` / `unmetDependencies` 来自重开后的实时依赖计算，`affectedDownstream` 为直接下游引用（`status` 是其当前状态），不会自动改变下游状态。重开上游后，依赖它的下游可能仍是 `done`/`doing`/`todo`，但其依赖评估立即反映未满足前置；下游再次开始仍受既有前置必须完成约束（`409 dependencies_unmet`）。
+- **依赖写入保护**：创建事项时的 `dependsOn` 与 `POST /api/items/{itemId}/dependencies` 均拒绝将 `status=cancelled` 的事项作为新前置，返回 `409 invalid_transition`「已取消的事项不能作为新的前置依赖」；这不是把取消视为完成或删除。已存在的依赖（包括 `retain` 保留的边）可从下游侧用 `DELETE /api/items/{itemId}/dependencies/{dependsOnItemId}` 移除。
+
+### 21.2 参数校验
+
+- 校验问题统一收集为 `400 validation_error`，`error.details[] = { path, message }`；涉及字段 `reason` / `downstreamAction`，`reason` 去空白后写入。
+- `reason` 缺省、`null`、非字符串、纯空白、空串、超过 500 字均为 `reason` 错误（空/空白提示「必须填写取消原因」或「必须填写重开原因」）；`downstreamAction=null`/非字符串/未知值均为 `downstreamAction` 错误（提示含「detach」「retain」）。请求体缺省或非对象按空对象处理，因而缺 `reason` 返回 400。
+
+### 21.3 状态、持久化与历史
+
+- **取消成功**：`items.status='cancelled'`、`cancel_reason=<规范化原因>`、`cancelled_at=<UTC ISO>`、`cancelled_by=<实际调用者 id>`、`reopened_at=NULL`；同时清空阻塞快照 `blocked=0`、`block_reason=NULL`、`waiting_on=NULL`。不删除事项、验收条目、交付物、依赖（除 `detach` 删下游指向它的边）、讨论、贡献或通知。`cancelReason`、`cancelledAt`、`cancelledBy`（公开用户引用）以及 `reopenedAt` 通过事项 DTO 返回。
+- **取消后只读**：`cancelled` 为终态，不是可再次流转的进行中状态；`PATCH /api/items/{id}` 修改内容或状态、验收勾选、追加/调整交付物、登记/解除阻塞、增加依赖等其它写入口均被拒绝为 `409 invalid_transition`（权限不足仍按原规则 401/403；归档项目为 `409 project_archived`）。既有验收、交付物和审计通知历史仍可读取/导出；列表状态筛选 `status=cancelled`、搜索、详情、导出均识别此状态，不把它当作 `done` 或删除项。归档预检中已取消事项与已完成事项一样不算未完成事项阻断项；但若其名下仍有待验收/被驳回交付物，该交付物仍按自己的状态独立列为归档阻断项。
+- **重开成功**：`status='todo'`、`reopened_at=<UTC ISO>`，并清空 `cancel_reason/cancelled_at/cancelled_by`、`blocked/block_reason/waiting_on`。不修改验收条目或交付物（保留最近验收状态供返工继续使用）。如果该事项重开后再次完成，`reopened_at` 保留为最近一次重开时间直到下次取消/重开更新；完整每次重开/取消记录由审计保存。
+- **迁移**：`items` 表增加可空列 `cancel_reason TEXT`、`cancelled_at VARCHAR(32)`、`cancelled_by VARCHAR(64)`、`reopened_at VARCHAR(32)`，`status` CHECK 包含 `cancelled`；`schema.sql` 为新库直接建列，`DatabaseInitializer` 对旧库检查 `information_schema.COLUMNS` 幂等补列，不重写既有行。正常/旧事项不会被自动取消或重开。
+
+### 21.4 审计、通知与导出
+
+- **审计**：取消成功追加 `action="cancel"`、`targetType="item"`、`targetId=<itemId>`；重开成功追加 `action="reopen"`。`detail.before/after` 为事项状态快照（含 `status/blocked/blockReason/waitingOn/...`），`detail.message` 分别包含 `doing → cancelled` / `todo → cancelled`（或对应原状态）与 `done → todo` 及原因；`detail.extra` 包含 `reason`；取消含 `downstreamAction`、`dependenciesDetached`、`affectedDownstream`，重开含当时的 `dependenciesMet`、`unmetDependencies`、`affectedDownstream`。校验失败、权限拒绝、状态非法、归档冻结均不写审计；每次成功动作独立追加，重开不删除此前审批/验收/取消记录。
+- **变更通知**：成功取消或重开后 `NotificationsService.notifyItemLifecycle` 以 `kind="change"` 分发给事项当前 `owner`、`reviewer` 以及 `affectedDownstream[].ownerId` 的并集（稳定去重、排除操作者本人；接收人须是项目成员且未关闭该类订阅，项目归属为所属项目）。标题「事项已取消：<code>」/「事项已重开：<code>」；取消详情说明操作者、原因、受影响下游数量及已按处置方案处理（如有），重开详情说明操作者、原因、回到待开始需重新满足前置及受影响下游数量（如有）。链接 `/items/<itemId>`（前端兼容路由进入事项详情），通知随成功业务事务写入，去重沿用默认 60 秒窗；通知不改变事项状态，接收人退订 `change` 只抑制新通知不阻止取消/重开，操作者或无权接收人不会收到。历史取消/重开通知在后续状态变化后保留。
+- **阻塞通知（FR-11 增量）**：登记阻塞 `POST /api/items/{id}/block` 与解除 `DELETE /api/items/{id}/block` 在成功写入后通知当前事项负责人（操作人即负责人时排除），`kind="blocked"`，标题「事项被阻塞：<code>」/「阻塞已解除：<code>」，链接 `/items/<itemId>`；详情带原因/`waitingOn`（解除不含原因）。`blocked` 是第六种通知类型，受项目订阅开关控制。重复同态/校验失败不额外通知；退订仅抑制之后的新通知，登记/解除业务仍成功，恢复后仅送达后续新事件。详见第 16 节。
+- **列表、搜索与导出兼容**：`GET /api/items?status=cancelled` 精确返回已取消状态，可与其他既有筛选合用；`GET /api/search` 的 `matters` 返回匹配已取消事项及最新状态（重开后再次完成返回 `done`）；FR-12 JSON 导出事项行保留 `cancel_reason/cancelled_at/cancelled_by/reopened_at` 与依赖集合的当前真实边，审计集合包含 `cancel/reopen` 历史；CSV 行状态列为 `cancelled`、是否阻塞为「否」或最新重开后的相应状态；导出字段与备份/恢复仍遵守第 13 节的校验、映射与权限。
+
+### 21.5 实现落点与自动化
+
+- 后端：`ItemsService.cancelItem/reopenItem/directDownstream/notifyItemLifecycle`、`ItemsController` 的 `/items/{itemId}/cancel` 与 `/items/{itemId}/reopen` 及参数校验、`NotificationsService.notifyItemLifecycle/notifyItemBlocked`、`schema.sql` 与 `DatabaseInitializer` 列迁移、依赖新增/创建中的已取消上游保护。
+- 前端：`web/src/api/items.js` 的 `cancelItem/reopenItem`、`ItemDetailView.vue` 取消/重开弹层与只读/等待横幅、`StatusPill.vue` 已取消样式、`BoardView.vue` 只读已取消列，以及列表/时间轴/关系图/画布/工作台的状态与入口适配。
+- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 125/125 通过。
+- 真实浏览器：`scripts/e2e/ui-lifecycle-checks.mjs` 独立运行于本地 dev 栈（`HESIO_API` / `HESIO_WEB` 可覆盖），注册隔离临时用户/项目并验证 28 项断言（owner 真实表单登录、空原因拦截、detach 默认/retain、取消后只读与验收不可点、下游等待警示、重开空值拦截/回待开始/重算提示、viewer 无写按钮与运行时零异常），截图输出 `.runtime/shots/lifecycle-*.png`。该 UI 专项不计入 `verify-e2e` 自动计数。
