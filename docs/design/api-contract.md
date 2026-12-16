@@ -1247,7 +1247,7 @@ interface AuditLogDto {
 
 - 后端：`ItemsService.cancelItem/reopenItem/directDownstream/notifyItemLifecycle`、`ItemsController` 的 `/items/{itemId}/cancel` 与 `/items/{itemId}/reopen` 及参数校验、`NotificationsService.notifyItemLifecycle/notifyItemBlocked`、`schema.sql` 与 `DatabaseInitializer` 列迁移、依赖新增/创建中的已取消上游保护。
 - 前端：`web/src/api/items.js` 的 `cancelItem/reopenItem`、`ItemDetailView.vue` 取消/重开弹层与只读/等待横幅、`StatusPill.vue` 已取消样式、`BoardView.vue` 只读已取消列，以及列表/时间轴/关系图/画布/工作台的状态与入口适配。
-- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 149/149 通过。
+- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 152/152 通过。
 - 真实浏览器：`scripts/e2e/ui-lifecycle-checks.mjs` 独立运行于本地 dev 栈（`HESIO_API` / `HESIO_WEB` 可覆盖），注册隔离临时用户/项目并验证 28 项断言（owner 真实表单登录、空原因拦截、detach 默认/retain、取消后只读与验收不可点、下游等待警示、重开空值拦截/回待开始/重算提示、viewer 无写按钮与运行时零异常），截图输出 `.runtime/shots/lifecycle-*.png`。该 UI 专项不计入 `verify-e2e` 自动计数。
 
 ## 22. 计划变更基线、版本快照与依赖校验（FR-09，`ChangesService`）
@@ -1324,7 +1324,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - **API 客户端**：`web/src/api/changes.js` 增加 `rebaseChange(changeId)`（POST rebase、空对象体）与 `listPlanVersions(projectId)`；既有 `getChange/listChanges` DTO 自动带新字段。
 - **页面**：`web/src/views/ChangeRequestView.vue` 详情顶部 `.pv-bar` 展示 `当前计划 vN`、待审批的 `申请基线 vX` 或 `历史申请 · 未记录基线`、已批准 `已应用为 vN`、一致/陈旧提示；`baselineReview.stale` 时 `.baseline-alert[role=alert]` 列出 `.baseline-diffs/.baseline-diff-item`，`canRebase` 为申请人或 owner 时出现 `.btn-rebase`，按钮文案为「按当前计划重新核对」，其余写角色看到 `.baseline-hint`（提示等待申请人或 owner 核对）。rebase 调用成功后以返回 DTO 刷新并把基线条带置为一致；失败内联错误保留详情。版本历史位于详情下部 `<section class="block version-history">` 的 `.pv-history/.pv-entry` 列表（仅已有版本时显示），展示每个版本的 v 号、来源申请编号/标题、创建人与时间、`pv-summary` 摘要；展开 `.pv-details` 可查看 `snapshot` 每个事项的编号/标题/状态/负责人及依赖（`dependsOn` 为空显示无前置）。申请表单对每个目标事项提供依赖选择器 `.dep-builder-row/.dep-builder-item`：勾选事项后先加载其现有前置并显示 `.dep-builder-status`，失败显示 `.dep-builder-error[role=alert]` 且禁用选择器；加载完成后 `.dep-chip.is-original`（带 `.dep-chip-mark`「已有」）列出全部现有前置，可用 `.dep-chip-x` 移除，也可通过 `.create-dep-select` 添加新增前置（带 `+` 标记）；未改动不显示 `.dep-builder-note`，有变动时提示依赖调整将在提交后进入待审批、批准时统一校验并生效。表单提交完整目标集合 `items[].dependsOnItemIds`（包括空数组以清空前置），批准后依赖才真正生效。
 - **路由/权限**：计划版本列表在变更页内展示，无需新路由；只读 viewer 可读版本历史但所有决策、rebase 和创建入口仍受项目写角色约束。归档只读屏障沿用统一服务端规则。
-- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 149 项全 PASS（149/149/0 SKIP）。
+- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 152 项全 PASS（152/152/0 SKIP）。
 - **真实浏览器专项**：`scripts/e2e/ui-plan-version-checks.mjs` 面向本地 dev 栈的隔离临时账号/项目，通过真实登录、页面操作和 API 辅助验证：发起带依赖申请、待审批基线与版本条、审批生成 v1 及历史快照、直接编辑/批准造成基线陈旧差异提示、member 只读/owner rebase、批准生成 v2 后 v1 冻结、退回不升版；并回归「保留已有前置并追加新前置」和「仅移除已有前置」两条增量编辑路径，确认提交完整目标集合、批准后的依赖与版本摘要一致。脚本共 36 条断言全 PASS 并输出 12 张截图到 `.runtime/shots/plan-version-*.png`，不并入 `verify-e2e` 自动计数。运行环境变量、隔离账号与清理方式遵循其他 UI 专项脚本约定。
 
 ## 23. 事项层级与分解（FR-03 事项分解与归属关系，`ItemsService`）
@@ -1380,7 +1380,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - `web/src/api/items.js` 通过既有 `createItem`/`updateItem` 原样传递 `parentId`；无需新增端点。
 - `web/src/views/ItemDetailView.vue`：右栏新增 `.hier-panel` 展示上级（`.hier-parent`）或顶层空态、直接子事项（`.hier-child`）与已完成子事项计数；只有写权限且非归档时显示 `.hier-add`「新建子事项」，点击跳看板 `?new=1&parent=<id>`；「编辑事项」弹层增加 `#edit-item-parent`，候选取完整项目事项（分页取全，排除当前事项及其全部后代），允许「无上级（顶层事项）」，保存发送 `parentId:null` 或目标 ID；加载候选失败仍保留当前上级显示，不静默清空。修复详情 `ownerId/reviewerId` 从嵌套 `owner/reviewer` 对象回填，否则编辑会丢负责人。事项详情「在事项板查看」和「新建子事项」使用命名路由 `board` with projectId + query，不再跳到旧 `/board` 路径。
 - `web/src/views/BoardView.vue`：`?new=1` 打开新建弹层，`&parent=<id>` 预选上级并显示提示；新建弹层新增 `#np-parent`（「无上级（顶层事项）」+项目事项，取全量项目事项而非当前筛选结果）；提交创建带 `parentId`；从子事项详情跳看板不会跳错路由。
-- **自动化**：`scripts/e2e/hierarchy-checks.mjs` 以组「FR-03 事项层级」注册并接入 `verify-e2e.mjs`：`HI-01`（父子/祖孙 DTO、创建审计 parentId、只读/非成员读取、父引用实时更新）、`HI-02`（自环/后代环 409、跨项目/不存在/空串/超长 400、只读 403、成员建子事项、子树移动、null 解绑、省略字段保持、审计）、`HI-03`（CSV 上级列、JSON/备份 parent_id、恢复重映射与不引用旧 ID、DB 约束/迁移可重复）。全量 `verify-e2e --local` 149/149 PASS；真实 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 PASS（覆盖层级展示/计数、详情→看板新建预选、编辑改挂/解绑、候选排除后代、只读视图与零控制台异常），不并入自动计数。
+- **自动化**：`scripts/e2e/hierarchy-checks.mjs` 以组「FR-03 事项层级」注册并接入 `verify-e2e.mjs`：`HI-01`（父子/祖孙 DTO、创建审计 parentId、只读/非成员读取、父引用实时更新）、`HI-02`（自环/后代环 409、跨项目/不存在/空串/超长 400、只读 403、成员建子事项、子树移动、null 解绑、省略字段保持、审计）、`HI-03`（CSV 上级列、JSON/备份 parent_id、恢复重映射与不引用旧 ID、DB 约束/迁移可重复）。全量 `verify-e2e --local` 152/152 PASS；真实 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 PASS（覆盖层级展示/计数、详情→看板新建预选、编辑改挂/解绑、候选排除后代、只读视图与零控制台异常），不并入自动计数。
 
 ## 24. 部门承接与子事项指派（FR-13 / UC-09，`DepartmentsService`）
 
@@ -1451,8 +1451,8 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 ### 24.7 前端接入与验证
 
 - 前端 `web/src/views/DepartmentsView.vue`（路由 `/departments?project=…`，侧栏「部门承接」）：四格统计（子事项指派数仅计生效指派）、部门卡片、负责人可用的新增/编辑/删除弹层、开放事项的承接登记弹层、承接卡上的子事项指派弹层与撤回指派弹层；负责人可管理岗位与登记承接，负责人和普通成员可代办指派与撤回，只读成员与已归档项目有只读提示且不提供写入口。指派历史中生效行显示 `data-action="revoke-assignment"`「撤回指派」，点击打开 `aria-label="撤回部门指派"` 的弹层：显示撤回边界与将恢复的原负责人、必填撤回原因（≤500、实时字数、为空提交时显示「请填写撤回原因」，输入即清除该提示）、取消与 `data-action="submit-revoke"`「确认撤回指派」，保存中禁用。撤回成功后 toast 区分「负责人已恢复为 …」或「负责人已被改派，保留当前负责人」并刷新；已撤回行显示 `data-assignment-status="revoked"`、`is-revoked` 虚线样式、徽标「已撤回」、撤回时间/操作人/原因，不显示撤回按钮；卡片标头 `data-role="active-assignment-count"` 只数生效指派，指派下拉过滤掉当前已有生效指派的行。`web/src/api/endpoints.js` 注册 `departments/{list,create,detail,update,remove,undertakings,assign,revoke}`，`web/src/api/departments.js` 封装 `listDepartments/createDepartment/updateDepartment/deleteDepartment/listDepartmentUndertakings/createDepartmentUndertaking/assignDepartmentChild/revokeDepartmentAssignment`。
-- 后端契约测试：`scripts/e2e/departments-checks.mjs` 的组「FR-13 部门承接与指派」含 `DP-A0`（事项夹具）与 `DP-01`～`DP-05`，覆盖部门 CRUD/人类或只读 AI 拒绝/重名/审计、仅 owner 承接及经理改派通知/审计、成员代办与范围/授权拒绝审计、任职调整后历史快照与删除保护、归档只读不变量；`DP-06`/`DP-07` 覆盖四表随 JSON 导出/完整备份携带、checksum 变化与稳定性、恢复为独立新项目后的主键重映射、部门/成员/承接/指派快照与真实计数、改挂后保留历史指派、源项目不被修改、无法映射的经理/成员/发起人等记录逐个跳过报告、源重复 ID 或重复部门名/重复承接/重复指派防护、非法备份仍整份拒绝；`DP-08` 覆盖撤回权限与拒绝审计、原因校验、不存在/重复撤回/关闭事项/归档拒绝、a→revoked 的历史保留与审计/通知、原负责人仍为成员时的恢复、人工改派后保留现负责人、同子项重新指派及生效唯一性、备份恢复保留撤回人与原因及原负责人并允许在恢复副本重新指派。已接入 `scripts/verify-e2e.mjs`。全量 `node scripts/verify-e2e.mjs --local` 共 149/149 PASS（含主路由检查 `UI-ROUTE-19`），明细见 `docs/design/verification.md`。
-- 真实浏览器：`scripts/e2e/ui-departments-check.mjs`（无头 Chrome/CDP，独立夹具与随机端口，输出 16 张截图到 `.runtime/shots/departments-<STAMP>-*.png`）167 条断言全通过，覆盖 owner 创建/编辑部门、承接及指派流程、成员变更快照、member 代办、viewer 只读、owner 撤回与重新指派（空原因拦截、输入后错误提示消失、已撤回行、生效计数/下拉释放、历史保留与重新指派新行）及归档只读，浏览器零控制台异常；该脚本不并入 `verify-e2e` 的 149 项计数，独立执行 `node scripts/e2e/ui-departments-check.mjs`。设置页恢复摘要与说明文案随部门可携带同步更新（`SettingsView.vue`，实际恢复操作由后端 `restore` 接口验证）。
+- 后端契约测试：`scripts/e2e/departments-checks.mjs` 的组「FR-13 部门承接与指派」含 `DP-A0`（事项夹具）与 `DP-01`～`DP-05`，覆盖部门 CRUD/人类或只读 AI 拒绝/重名/审计、仅 owner 承接及经理改派通知/审计、成员代办与范围/授权拒绝审计、任职调整后历史快照与删除保护、归档只读不变量；`DP-06`/`DP-07` 覆盖四表随 JSON 导出/完整备份携带、checksum 变化与稳定性、恢复为独立新项目后的主键重映射、部门/成员/承接/指派快照与真实计数、改挂后保留历史指派、源项目不被修改、无法映射的经理/成员/发起人等记录逐个跳过报告、源重复 ID 或重复部门名/重复承接/重复指派防护、非法备份仍整份拒绝；`DP-08` 覆盖撤回权限与拒绝审计、原因校验、不存在/重复撤回/关闭事项/归档拒绝、a→revoked 的历史保留与审计/通知、原负责人仍为成员时的恢复、人工改派后保留现负责人、同子项重新指派及生效唯一性、备份恢复保留撤回人与原因及原负责人并允许在恢复副本重新指派。已接入 `scripts/verify-e2e.mjs`。全量 `node scripts/verify-e2e.mjs --local` 共 152/152 PASS（含主路由检查 `UI-ROUTE-19`），明细见 `docs/design/verification.md`。
+- 真实浏览器：`scripts/e2e/ui-departments-check.mjs`（无头 Chrome/CDP，独立夹具与随机端口，输出 16 张截图到 `.runtime/shots/departments-<STAMP>-*.png`）167 条断言全通过，覆盖 owner 创建/编辑部门、承接及指派流程、成员变更快照、member 代办、viewer 只读、owner 撤回与重新指派（空原因拦截、输入后错误提示消失、已撤回行、生效计数/下拉释放、历史保留与重新指派新行）及归档只读，浏览器零控制台异常；该脚本不并入 `verify-e2e` 的 152 项计数，独立执行 `node scripts/e2e/ui-departments-check.mjs`。设置页恢复摘要与说明文案随部门可携带同步更新（`SettingsView.vue`，实际恢复操作由后端 `restore` 接口验证）。
 
 ---
 
@@ -1500,7 +1500,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 
 - **资料页**：事项详情「资料」标签的交付物列表与「关联资料」上方「提交成果」弹层支持真实文件选择（`<input type="file">`）、成果名称、备注、只读自动版本号；选择文件后立即显示真实文件名与精确字节数；弹层明示「不超过 20 MB」与「导出/备份不包含附件文件本体」。带附件行显示原始文件名、字节数、上传人、待验收状态与「下载附件」；旧元数据行标注「仅元数据记录，无附件文件」且不显示下载按钮。下载通过认证 `fetch` 取 Blob，按服务端 `Content-Disposition` 中的 UTF-8 原始名保存并显示成功 toast。`viewer` 无「提交成果」入口但可下载；归档后隐藏上传入口、保留下载入口与全部历史版本。
 - **接口验证 DF-01～DF-04**：`DF-01` multipart 真实上传、落盘字节一致、SHA-256、中文原名、自动版本 `v2`、版本元数据/备注/上传人及旧记录 `hasFile=false`；`DF-02` 旧版本永不被覆盖、显式版本/缺省名、`..`/反斜杠 basename、HTML 强制附件响应头、owner/member/viewer 独立下载 200 与非成员/不存在统一 404、非法上传不追加；`DF-03` 20 MB 上限 JSON 413 且无版本/无磁盘/无记录副作用、空/无文件 400、取消与归档写入屏障、归档后读下载保留；`DF-04` 上传仅一条 `create` 审计且含 SHA-256 不含正文、JSON/完整备份不含存储键与二进制但仍保留交付物元数据行、附件元数据表独立保留。`DF-01`～`DF-04` 已注册到 `scripts/verify-e2e.mjs`。
-- **真实浏览器 UI-DELIVERABLE**：`scripts/e2e/ui-deliverable-checks.mjs` 已并入 `verify-e2e` 前端渲染组，覆盖 owner 真实选文件上传 v2 → 中文原名下载且逐字节一致 → member 追加 v3 → viewer 只读仍可下载 → 归档后只读、无提交入口、历史 3 行/下载保留 → 820px 无横向溢出 → 零控制台异常；截图输出 `.runtime/shots/deliverable-<STAMP>-*.png`（4 张）。全量最新结果 **149/149 PASS（FAIL 0 / SKIP 0）**，见 `docs/design/verification.md`。界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.17。
+- **真实浏览器 UI-DELIVERABLE**：`scripts/e2e/ui-deliverable-checks.mjs` 已并入 `verify-e2e` 前端渲染组，覆盖 owner 真实选文件上传 v2 → 中文原名下载且逐字节一致 → member 追加 v3 → viewer 只读仍可下载 → 归档后只读、无提交入口、历史 3 行/下载保留 → 820px 无横向溢出 → 零控制台异常；截图输出 `.runtime/shots/deliverable-<STAMP>-*.png`（4 张）。全量最新结果 **152/152 PASS（FAIL 0 / SKIP 0）**，见 `docs/design/verification.md`。界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.17。
 
 ## 26. 业务日期合法性校验（可靠性回归）
 
@@ -1522,3 +1522,27 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 
 - 单元测试 `server/src/test/java/com/hesio/common/CalendarDatesTest.java`（2 项，含合法闰年/非法日期边界）；
 - HTTP 端到端 `scripts/e2e/date-checks.mjs` 的 `DATE-01`（已接入 `verify-e2e`）：项目创建/更新、独立事项创建/更新、项目嵌套创建事项、变更申请创建、讨论转事项的非法日期拒绝，逐项核对数据无副作用；合法闰日、`null` 清空与正常更新保持可用。
+
+## 27. 账号安全：登录设备管理、撤销设备与修改密码
+
+实现：`server/src/main/java/com/hesio/api/auth/AuthController.java`（三个账户级端点，复用 `SessionService`、`AuditService`、`AuthContext`）；前端 `web/src/api/auth.js`、`web/src/api/endpoints.js`、`web/src/views/SettingsView.vue`。测试：`scripts/e2e/account-checks.mjs`（`ACCT-01`、`ACCT-02`）与并入 `verify-e2e` 的真实浏览器 `scripts/e2e/ui-account-checks.mjs`（`UI-ACCOUNT`）。
+
+### 27.1 登录设备列表
+
+- **`GET /api/auth/sessions`**（需登录）：返回当前账号自己的、尚未过期的有效会话，按 `created_at DESC, id DESC` 排序，响应 `{ "items": [{ id, createdAt, expiresAt, ip, userAgent, current }] }`。`id` 是会话业务 ID（不是 Cookie 令牌）；`current` 仅当前请求所用会话为 `true`。不返回其他账号的会话，也不返回会话令牌、Cookie 值或令牌哈希。过期会话不会被列出，也不能经撤销端点删除；未登录 `401`。IP/User-Agent 取会话创建时的请求信息（可能为空）。
+
+### 27.2 撤销其他设备
+
+- **`DELETE /api/auth/sessions/:sessionId`**（需登录）：只能删除属于自己的、且 `expires_at > 当前时间` 的其他会话；成功 `204 No Content`，该设备后续携旧 Cookie 的请求认证失败。删除后写 `delete` 审计：`target_type=session`、`target_label=:sessionId`、名称「登录会话」、明细「主动撤销其他登录设备的会话」，不记录令牌。
+- 会话不存在、已过期或属于他人统一 `404 session_not_found`（「登录设备不存在或已失效」），不泄露他人会话存在性。试图在此端点撤销当前请求所用会话返回 `409 current_session`（「不能在此处退出当前设备，请使用『退出登录』」）；结束当前设备仍走既有 `POST /api/auth/logout`。读取列表/撤销是账户级能力，不随项目归档冻结。
+
+### 27.3 修改密码
+
+- **`POST /api/auth/password`**（需登录，请求体 `{ currentPassword, newPassword }`，事务执行）：字段校验失败 `400 validation_error`，`details[{path,message}]`：`currentPassword` 空「请输入当前密码」、超过 100「当前密码过长」；`newPassword` 空「请输入新密码」、少于 6「新密码至少 6 位」、超过 100「新密码过长」。旧密码不匹配 `400 invalid_current_password`（「当前密码不正确」）；新旧明文相同 `400 password_unchanged`（「新密码不能与当前密码相同」）。
+- 成功：将新密码以 BCrypt 哈希写回 `users.password_hash` 并更新 `updated_at`；删除该账号除当前会话外的全部会话（含其他设备的有效/过期会话），保留当前登录；写 `update` 审计：`target_type=user`、`target_label=username`、明细「修改登录密码，撤销其他设备会话 N 个」，不记录密码明文或哈希。响应 `{ "ok": true, "revokedOtherSessions": N }`；被撤销设备的旧 Cookie 立即失效，旧密码不能再登录，新密码可登录。`sessions` 行随用户删除而级联清理，不进入项目导出/备份。
+
+### 27.4 前端交互与验证
+
+- **登录与安全**：`SettingsView.vue` 的 `#settings-security` 面板加载 `GET /api/auth/sessions` 展示 `.sec-device` 卡片（当前设备/其他设备徽标、IP、签发与到期时间、浏览器友好名称）；非当前设备显示 `button[data-action="revoke-session"]`「退出该设备」，成功后 toast、重新拉取列表并移除被撤销设备，已失效设备不再可操作；当前设备不提供该按钮，改由「退出登录」结束。另有刷新设备、加载/错误/空态与内联错误提示；列表明文不含会话令牌。
+- **修改密码弹层**：`data-action="open-password-dialog"` 打开 Teleport 到 body 的 `role="dialog" aria-modal="true"` 弹层（`data-dialog="change-password"`），含当前密码/新密码/确认密码三输入框（对应 `autocomplete`、`aria-invalid` 与字段错误提示），Esc 或背景点击可关闭（提交中禁用）。前端校验空值、100/6～100 长度、与旧密码相同、确认不一致；服务端 `invalid_current_password` / `password_unchanged` 及字段 details 映射到对应字段。成功后 toast 区分「密码已修改」与「密码已修改，已退出其他 N 台设备」，关层清空并刷新设备列表；当前会话保持登录。取消重开会清空字段和错误；390px 移动视口弹层内容可滚动、页面不横向溢出。
+- **自动化**：`ACCT-01` 验证本人设备隔离、只返回有效会话、列表不含令牌、撤销后旧会话即时失效、当前会话受保护 `409`、他人/不存在 `404`、撤销写审计；`ACCT-02` 验证旧密码错误/字段校验/新旧相同、成功后旧密码失效、新密码可登录、其他会话全部撤销、当前会话保留、BCrypt 落库且审计不泄密。`UI-ACCOUNT` 已并入 `verify-e2e` 前端组：真实 Chrome 中由多个独立会话模拟其他设备，执行展示、退出其他设备、改密校验、服务端错误回显、成功改密、旧/新密码登录、刷新与 390px 移动视口，监控控制台/运行时异常，输出 `.runtime/shots/account-<STAMP>-*.png`（6 张）。全量 `node scripts/verify-e2e.mjs --local` 为 **152/152 PASS**，报告见 `docs/design/verification.md`；页面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.19。

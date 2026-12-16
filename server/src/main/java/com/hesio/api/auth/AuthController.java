@@ -17,13 +17,17 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -189,5 +193,95 @@ public class AuthController {
     @GetMapping("/me")
     public Map<String, Object> me() {
         return Maps.of("user", AuthContext.require().toPublic());
+    }
+
+    /** 登录设备：只返回当前账号自己的有效会话，绝不返回令牌或令牌哈希。 */
+    @GetMapping("/sessions")
+    public Map<String, Object> listSessions() {
+        AuthUser me = AuthContext.require();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, created_at, expires_at, ip, user_agent FROM sessions "
+                        + "WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC, id DESC",
+                me.id, Ids.nowIso());
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            String id = Json.str(row.get("id"));
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("id", id);
+            out.put("createdAt", Json.str(row.get("created_at")));
+            out.put("expiresAt", Json.str(row.get("expires_at")));
+            out.put("ip", Json.str(row.get("ip")));
+            out.put("userAgent", Json.str(row.get("user_agent")));
+            out.put("current", id != null && id.equals(me.sessionId));
+            items.add(out);
+        }
+        return Maps.of("items", items);
+    }
+
+    /**
+     * 修改当前账号密码：校验现有密码与新密码规则，成功后保留当前会话并撤销其他会话。
+     * 密码只以 BCrypt 哈希落库，审计中仅记录撤销数量，不记录密码或哈希。
+     */
+    @PostMapping("/password")
+    @Transactional
+    public Map<String, Object> changePassword(@RequestBody(required = false) Map<String, Object> body,
+                                              HttpServletRequest req) {
+        AuthUser me = AuthContext.require();
+        Object rawCurrent = body == null ? null : body.get("currentPassword");
+        Object rawNew = body == null ? null : body.get("newPassword");
+        List<Map<String, Object>> issues = new ArrayList<>();
+        String currentPassword = null;
+        String newPassword = null;
+        if (!(rawCurrent instanceof String c) || c.isEmpty()) {
+            issues.add(Maps.of("path", "currentPassword", "message", "请输入当前密码"));
+        } else {
+            currentPassword = c;
+            if (currentPassword.length() > 100) issues.add(Maps.of("path", "currentPassword", "message", "当前密码过长"));
+        }
+        if (!(rawNew instanceof String n) || n.isEmpty()) {
+            issues.add(Maps.of("path", "newPassword", "message", "请输入新密码"));
+        } else {
+            newPassword = n;
+            if (newPassword.length() < 6) issues.add(Maps.of("path", "newPassword", "message", "新密码至少 6 位"));
+            if (newPassword.length() > 100) issues.add(Maps.of("path", "newPassword", "message", "新密码过长"));
+        }
+        if (!issues.isEmpty()) throw ApiException.validation(issues);
+
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT password_hash FROM users WHERE id = ? AND type = 'human'", me.id);
+        String hash = rows.isEmpty() ? null : Json.str(rows.get(0).get("password_hash"));
+        if (hash == null || !encoder.matches(currentPassword, hash)) {
+            throw new ApiException(400, "invalid_current_password", "当前密码不正确");
+        }
+        if (currentPassword.equals(newPassword)) {
+            throw new ApiException(400, "password_unchanged", "新密码不能与当前密码相同");
+        }
+
+        int revoked = jdbc.update("DELETE FROM sessions WHERE user_id = ? AND id <> ?", me.id, me.sessionId);
+        jdbc.update("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                encoder.encode(newPassword), Ids.nowIso(), me.id);
+        audit.record(AuditEntry.of(me.id, me.name, "update", "修改登录密码")
+                .target("user", me.id, me.username)
+                .ip(Web.ip(req))
+                .detail("修改登录密码，撤销其他设备会话 " + revoked + " 个"));
+        return Maps.of("ok", true, "revokedOtherSessions", revoked);
+    }
+
+    /** 仅允许退出自己的其他登录设备；当前会话请通过 /auth/logout 退出。 */
+    @DeleteMapping("/sessions/{sessionId}")
+    @Transactional
+    public ResponseEntity<Void> revokeSession(@PathVariable String sessionId, HttpServletRequest req) {
+        AuthUser me = AuthContext.require();
+        if (sessionId != null && sessionId.equals(me.sessionId)) {
+            throw new ApiException(409, "current_session", "不能在此处退出当前设备，请使用「退出登录」");
+        }
+        int deleted = jdbc.update("DELETE FROM sessions WHERE id = ? AND user_id = ? AND expires_at > ?",
+                sessionId, me.id, Ids.nowIso());
+        if (deleted == 0) throw new ApiException(404, "session_not_found", "登录设备不存在或已失效");
+        audit.record(AuditEntry.of(me.id, me.name, "delete", "退出登录设备")
+                .target("session", sessionId, "登录会话")
+                .ip(Web.ip(req))
+                .detail("主动撤销其他登录设备的会话"));
+        return ResponseEntity.noContent().build();
     }
 }

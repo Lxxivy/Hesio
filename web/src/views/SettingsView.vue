@@ -1,6 +1,6 @@
 <script setup>
 /**
- * 设置页：外观主题、账号信息、快捷键、帮助与关于。
+ * 设置页：外观主题、账号信息、登录与安全、快捷键、帮助与关于。
  * - 主题：5 套配色（composables/theme.js），点击即生效并写入 localStorage 与 ?theme= 参数。
  * - 账号：只读展示当前登录用户（来自 GET /auth/me）；可退出登录。
  */
@@ -12,6 +12,7 @@ import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 import { listProjects } from '@/api/projects'
 import { downloadProjectBackup, exportProject, restoreProjectBackup } from '@/api/data'
+import { changePassword, listSessions, revokeSession } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -47,6 +48,128 @@ const previewOf = (id) => PREVIEW[id] || PREVIEW.ledger
 
 const projectCount = ref(null)
 const loggingOut = ref(false)
+
+// ----- 登录与安全：登录设备管理 / 修改密码 -----
+const securitySessions = ref([])
+const securityLoading = ref(false)
+const securityError = ref('')
+const revokingId = ref('')
+const passwordOpen = ref(false)
+const passwordBusy = ref(false)
+const passwordError = ref('')
+const passwordForm = ref({ currentPassword: '', newPassword: '', confirmPassword: '' })
+const passwordErrors = ref({})
+
+function deviceLabel(agent) {
+  const raw = String(agent || '').trim()
+  if (!raw) return '未知设备'
+  if (/Edg\//i.test(raw)) return 'Edge 浏览器'
+  if (/Firefox\//i.test(raw)) return 'Firefox 浏览器'
+  if (/Chrome\//i.test(raw)) return 'Chrome 浏览器'
+  if (/Safari\//i.test(raw)) return 'Safari 浏览器'
+  return raw.length > 36 ? `${raw.slice(0, 36)}…` : raw
+}
+
+function formatSessionTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return String(value)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+async function loadSecuritySessions() {
+  securityLoading.value = true
+  securityError.value = ''
+  try {
+    const data = await listSessions()
+    securitySessions.value = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    securityError.value = error?.message || '登录设备加载失败，请稍后重试'
+  } finally {
+    securityLoading.value = false
+  }
+}
+
+async function handleRevokeSession(session) {
+  if (revokingId.value || !session?.id) return
+  revokingId.value = session.id
+  try {
+    await revokeSession(session.id)
+    notifySuccess('已退出该设备的登录')
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    revokingId.value = ''
+    await loadSecuritySessions()
+  }
+}
+
+function resetPasswordDialog() {
+  passwordForm.value = { currentPassword: '', newPassword: '', confirmPassword: '' }
+  passwordErrors.value = {}
+  passwordError.value = ''
+}
+
+function openPasswordDialog() {
+  resetPasswordDialog()
+  passwordOpen.value = true
+  nextTick(() => document.getElementById('password-current')?.focus())
+}
+
+function closePasswordDialog() {
+  if (passwordBusy.value) return
+  passwordOpen.value = false
+  resetPasswordDialog()
+}
+
+function validatePasswordForm() {
+  const { currentPassword, newPassword, confirmPassword } = passwordForm.value
+  const errors = {}
+  if (!currentPassword) errors.currentPassword = '请输入当前密码'
+  else if (currentPassword.length > 100) errors.currentPassword = '当前密码不能超过 100 个字符'
+  if (!newPassword) errors.newPassword = '请输入新密码'
+  else if (newPassword.length < 6 || newPassword.length > 100) errors.newPassword = '新密码长度需为 6–100 个字符'
+  else if (newPassword === currentPassword) errors.newPassword = '新密码不能与当前密码相同'
+  if (!confirmPassword) errors.confirmPassword = '请再次输入新密码'
+  else if (confirmPassword !== newPassword) errors.confirmPassword = '两次输入的新密码不一致'
+  passwordErrors.value = errors
+  return Object.keys(errors).length === 0
+}
+
+async function submitPasswordChange() {
+  if (passwordBusy.value) return
+  passwordError.value = ''
+  if (!validatePasswordForm()) return
+  passwordBusy.value = true
+  try {
+    const { currentPassword, newPassword } = passwordForm.value
+    const result = await changePassword({ currentPassword, newPassword })
+    const revoked = Number(result?.revokedOtherSessions) || 0
+    notifySuccess(revoked > 0 ? `密码已修改，已退出其他 ${revoked} 台设备` : '密码已修改')
+    passwordBusy.value = false
+    passwordOpen.value = false
+    resetPasswordDialog()
+    await loadSecuritySessions()
+  } catch (error) {
+    const next = { ...passwordErrors.value }
+    if (Array.isArray(error?.details)) {
+      for (const detail of error.details) {
+        if (['currentPassword', 'newPassword', 'confirmPassword'].includes(detail?.path) && detail?.message) {
+          next[detail.path] = detail.message
+        }
+      }
+    }
+    if (error?.code === 'invalid_current_password') next.currentPassword = error.message || '当前密码不正确'
+    else if (error?.code === 'password_unchanged') next.newPassword = error.message || '新密码不能与当前密码相同'
+    passwordErrors.value = next
+    if (!next.currentPassword && !next.newPassword && !next.confirmPassword) {
+      passwordError.value = error?.message || '修改密码失败，请稍后重试'
+    }
+  } finally {
+    passwordBusy.value = false
+  }
+}
 
 // ----- FR-12 数据导出 / 备份 / 恢复 -----
 const dataProjects = ref([])
@@ -242,6 +365,7 @@ onMounted(async () => {
     projectCount.value = null
   }
   await loadDataProjects()
+  await loadSecuritySessions()
 })
 </script>
 
@@ -541,7 +665,213 @@ onMounted(async () => {
           </div>
         </section>
       </div>
+
+      <!-- 登录与安全（账户级，不属于某个项目） -->
+      <section id="settings-security" class="panel security-panel" aria-labelledby="security-panel-title">
+        <header class="panel-head sec-head">
+          <div class="sec-heading">
+            <h3 id="security-panel-title" class="panel-title">登录与安全</h3>
+            <p class="sec-sub">管理仍可登录此账号的设备；修改密码后其他设备会立即退出。</p>
+          </div>
+          <div class="sec-head-actions">
+            <button
+              type="button"
+              class="btn btn--sm btn--ghost"
+              data-action="refresh-sessions"
+              :disabled="securityLoading"
+              @click="loadSecuritySessions"
+            >
+              <Icon name="refresh" :size="14" />
+              {{ securityLoading ? '刷新中…' : '刷新设备' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm"
+              data-action="open-password-dialog"
+              @click="openPasswordDialog"
+            >
+              <Icon name="lock" :size="14" />
+              修改密码
+            </button>
+          </div>
+        </header>
+        <div class="panel-body sec-body">
+          <div v-if="securityLoading && !securitySessions.length" class="sec-state" role="status">
+            正在读取登录设备…
+          </div>
+          <div v-else-if="securityError && !securitySessions.length" class="sec-state sec-state--error" role="alert">
+            <span>{{ securityError }}</span>
+            <button type="button" class="btn btn--sm btn--ghost" @click="loadSecuritySessions">重试</button>
+          </div>
+          <div v-else-if="!securitySessions.length" class="sec-state">
+            暂无有效的登录设备。
+          </div>
+          <ul v-else class="sec-devices" aria-label="登录设备">
+            <li
+              v-for="item in securitySessions"
+              :key="item.id"
+              class="sec-device"
+              :class="{ 'is-current': item.current }"
+              :data-session-id="item.id"
+            >
+              <span class="sec-device-icon">
+                <Icon :name="item.current ? 'lock' : 'user'" :size="17" />
+              </span>
+              <div class="sec-device-main">
+                <div class="sec-device-title">
+                  <b :title="item.userAgent || '未知设备'">{{ deviceLabel(item.userAgent) }}</b>
+                  <span v-if="item.current" class="sec-badge sec-badge--current">当前设备</span>
+                  <span v-else class="sec-badge">其他设备</span>
+                </div>
+                <div class="sec-device-meta">
+                  <span>{{ item.ip || 'IP 未记录' }}</span>
+                  <span>签发于 {{ formatSessionTime(item.createdAt) }}</span>
+                  <span>有效至 {{ formatSessionTime(item.expiresAt) }}</span>
+                </div>
+              </div>
+              <button
+                v-if="!item.current"
+                type="button"
+                class="btn btn--sm btn--ghost sec-revoke"
+                data-action="revoke-session"
+                :disabled="Boolean(revokingId)"
+                @click="handleRevokeSession(item)"
+              >
+                <Icon name="logout" :size="14" />
+                {{ revokingId === item.id ? '正在退出…' : '退出该设备' }}
+              </button>
+            </li>
+          </ul>
+          <p v-if="securityError && securitySessions.length" class="sec-inline-error" role="alert">
+            {{ securityError }}
+          </p>
+          <p class="sec-tip">
+            <Icon name="info" :size="13" />
+            <span>列表仅展示当前有效的登录设备，不显示会话令牌。要结束本设备的登录，请使用左侧「账号」卡片中的退出登录。</span>
+          </p>
+        </div>
+      </section>
     </div>
+
+    <Teleport to="body">
+      <div v-if="passwordOpen" class="sec-dialog-backdrop" @click.self="closePasswordDialog">
+        <section
+          class="sec-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="password-dialog-title"
+          data-dialog="change-password"
+          @keydown.esc.stop="closePasswordDialog"
+        >
+          <header class="sec-dialog-head">
+            <div class="sec-dialog-title">
+              <span class="sec-dialog-icon"><Icon name="lock" :size="18" /></span>
+              <div>
+                <h3 id="password-dialog-title">修改登录密码</h3>
+                <p>修改成功后仅保留当前设备，其他设备需用新密码重新登录。</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="sec-dialog-close"
+              aria-label="关闭修改密码"
+              :disabled="passwordBusy"
+              @click="closePasswordDialog"
+            >
+              <Icon name="x" :size="16" />
+            </button>
+          </header>
+          <form class="sec-form" novalidate @submit.prevent="submitPasswordChange">
+            <div class="sec-field">
+              <label class="sec-label" for="password-current">当前密码</label>
+              <input
+                id="password-current"
+                v-model="passwordForm.currentPassword"
+                class="sec-input"
+                :class="{ 'has-error': passwordErrors.currentPassword }"
+                type="password"
+                name="currentPassword"
+                autocomplete="current-password"
+                maxlength="100"
+                placeholder="请输入当前密码"
+                :disabled="passwordBusy"
+                :aria-invalid="passwordErrors.currentPassword ? 'true' : 'false'"
+                aria-describedby="password-current-error"
+              />
+              <p v-if="passwordErrors.currentPassword" id="password-current-error" class="sec-field-error" role="alert">
+                {{ passwordErrors.currentPassword }}
+              </p>
+            </div>
+            <div class="sec-field">
+              <label class="sec-label" for="password-new">新密码</label>
+              <input
+                id="password-new"
+                v-model="passwordForm.newPassword"
+                class="sec-input"
+                :class="{ 'has-error': passwordErrors.newPassword }"
+                type="password"
+                name="newPassword"
+                autocomplete="new-password"
+                maxlength="100"
+                placeholder="6–100 个字符"
+                :disabled="passwordBusy"
+                :aria-invalid="passwordErrors.newPassword ? 'true' : 'false'"
+                aria-describedby="password-new-hint password-new-error"
+              />
+              <p id="password-new-hint" class="sec-hint">建议混合使用字母、数字与符号，且不要与当前密码相同。</p>
+              <p v-if="passwordErrors.newPassword" id="password-new-error" class="sec-field-error" role="alert">
+                {{ passwordErrors.newPassword }}
+              </p>
+            </div>
+            <div class="sec-field">
+              <label class="sec-label" for="password-confirm">确认新密码</label>
+              <input
+                id="password-confirm"
+                v-model="passwordForm.confirmPassword"
+                class="sec-input"
+                :class="{ 'has-error': passwordErrors.confirmPassword }"
+                type="password"
+                name="confirmPassword"
+                autocomplete="new-password"
+                maxlength="100"
+                placeholder="请再次输入新密码"
+                :disabled="passwordBusy"
+                :aria-invalid="passwordErrors.confirmPassword ? 'true' : 'false'"
+                aria-describedby="password-confirm-error"
+              />
+              <p v-if="passwordErrors.confirmPassword" id="password-confirm-error" class="sec-field-error" role="alert">
+                {{ passwordErrors.confirmPassword }}
+              </p>
+            </div>
+            <p v-if="passwordError" class="sec-form-error" role="alert">{{ passwordError }}</p>
+            <div class="sec-dialog-note">
+              <Icon name="info" :size="14" />
+              <span>修改密码后，已登录的其他设备会被立即撤销；当前设备保持登录。</span>
+            </div>
+            <footer class="sec-dialog-foot">
+              <button
+                type="button"
+                class="btn btn--sm btn--ghost"
+                data-action="cancel-password"
+                :disabled="passwordBusy"
+                @click="closePasswordDialog"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                class="btn btn--sm"
+                data-action="submit-password"
+                :disabled="passwordBusy"
+              >
+                <Icon name="lock" :size="14" />
+                {{ passwordBusy ? '正在保存…' : '确认修改密码' }}
+              </button>
+            </footer>
+          </form>
+        </section>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -1074,6 +1404,390 @@ kbd {
   color: var(--txt-2, var(--txt-3));
 }
 
+/* ----- 登录与安全：设备列表 ----- */
+.security-panel {
+  width: 100%;
+  overflow: hidden;
+}
+
+.sec-head {
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+.sec-heading {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.sec-heading .panel-title {
+  margin: 0 0 4px;
+}
+
+.sec-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--txt-3);
+}
+
+.sec-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sec-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sec-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 26px 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-lg);
+  color: var(--txt-3);
+  font-size: 12.5px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.sec-state--error {
+  color: var(--warn-fg);
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+}
+
+.sec-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sec-device {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-sunken);
+}
+
+.sec-device.is-current {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.sec-device-icon {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.sec-device.is-current .sec-device-icon {
+  background: var(--bg-card);
+}
+
+.sec-device-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sec-device-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+}
+
+.sec-device-title b {
+  color: var(--txt);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.sec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-card-2);
+  color: var(--txt-3);
+  font-size: 10.5px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.sec-badge--current {
+  border-color: var(--brand);
+  background: var(--bg-card);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.sec-device-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  color: var(--txt-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.sec-revoke {
+  flex: 0 0 auto;
+  color: var(--warn-fg);
+}
+
+.sec-revoke:hover:not(:disabled) {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+}
+
+.sec-inline-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sec-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--txt-3);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.sec-tip > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+/* ----- 登录与安全：修改密码弹层（Teleport 到 body） ----- */
+.sec-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow-y: auto;
+  background: rgba(4, 8, 14, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+.sec-dialog {
+  width: min(480px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg-card);
+  color: var(--txt);
+  box-shadow: var(--shadow-pop);
+}
+
+.sec-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 22px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.sec-dialog-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+
+.sec-dialog-icon {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.sec-dialog-title h3 {
+  margin: 0 0 4px;
+  color: var(--txt);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sec-dialog-title p {
+  margin: 0;
+  color: var(--txt-3);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.sec-dialog-close {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--txt-3);
+  cursor: pointer;
+}
+
+.sec-dialog-close:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--bg-card-2);
+  color: var(--txt);
+}
+
+.sec-dialog-close:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sec-form {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 16px 22px 20px;
+}
+
+.sec-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sec-label {
+  color: var(--txt);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sec-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  color: var(--txt);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sec-input::placeholder {
+  color: var(--txt-3);
+  opacity: 0.8;
+}
+
+.sec-input:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+
+.sec-input.has-error {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+}
+
+.sec-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.sec-hint {
+  margin: 0;
+  color: var(--txt-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.sec-field-error {
+  margin: 0;
+  color: var(--warn-fg);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.sec-form-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sec-dialog-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--txt-3);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.sec-dialog-note > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.sec-dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
 @media (max-width: 640px) {
   .data-select {
     min-width: 0;
@@ -1081,6 +1795,35 @@ kbd {
   }
   .data-divider {
     display: none;
+  }
+  .sec-head-actions {
+    width: 100%;
+  }
+  .sec-head-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .sec-device {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .sec-device-main {
+    flex: 1 1 calc(100% - 46px);
+  }
+  .sec-revoke {
+    margin-left: 46px;
+  }
+  .sec-dialog-backdrop {
+    align-items: flex-start;
+    padding: 12px;
+  }
+  .sec-dialog {
+    max-height: calc(100vh - 24px);
+  }
+  .sec-dialog-head,
+  .sec-form {
+    padding-left: 16px;
+    padding-right: 16px;
   }
 }
 </style>

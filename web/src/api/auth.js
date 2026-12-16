@@ -47,3 +47,31 @@ export function me(options = {}) {
     ...options,
   })
 }
+
+/**
+ * 当前账号仍有效的登录设备（不含令牌与哈希）。
+ * @returns {Promise<{ items: Array<{ id: string, createdAt: string, expiresAt: string, ip?: string|null, userAgent?: string|null, current: boolean }> }>}
+ */
+export function listSessions() {
+  return http.get(endpoints.auth.sessions())
+}
+
+/**
+ * 撤销指定“其他设备”的会话。当前会话只能通过退出登录结束。
+ * @param {string} sessionId 会话业务 id（不是令牌）
+ */
+export function revokeSession(sessionId) {
+  return http.delete(endpoints.auth.revokeSession(sessionId))
+}
+
+/**
+ * 修改当前账号密码：成功后服务端保留当前会话并撤销其他设备。
+ * @param {{ currentPassword: string, newPassword: string }} payload
+ * @returns {Promise<{ ok: boolean, revokedOtherSessions: number }>}
+ */
+export function changePassword(payload) {
+  return http.post(endpoints.auth.changePassword(), {
+    currentPassword: payload?.currentPassword,
+    newPassword: payload?.newPassword,
+  })
+}

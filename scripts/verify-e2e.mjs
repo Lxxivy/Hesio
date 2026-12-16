@@ -49,9 +49,11 @@ import { runPlanVersionChecks } from './e2e/plan-version-checks.mjs';
 import { runDepartmentsChecks } from './e2e/departments-checks.mjs';
 import { runDeliverableFileChecks } from './e2e/deliverable-file-checks.mjs';
 import { runDateChecks } from './e2e/date-checks.mjs';
+import { runAccountChecks } from './e2e/account-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 import { runDeliverableUiChecks } from './e2e/ui-deliverable-checks.mjs';
+import { runAccountUiChecks } from './e2e/ui-account-checks.mjs';
 
 const USAGE = [
   'Hesio 端到端验证脚本（Spring Boot + MySQL 8）',
@@ -419,6 +421,8 @@ async function main() {
     await runDeliverableFileChecks();
     // --- 日期输入可靠性（项目/事项/规划变更：拒绝不存在的日历日，真实闰日与 null 保持可用） ---
     await runDateChecks();
+    // --- 账户安全（登录设备列表与隔离 / 撤销其他设备 / 修改密码校验、会话撤销与旧密码失效） ---
+    await runAccountChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
@@ -430,6 +434,8 @@ async function main() {
       await runContribUiChecks();
       // --- FR-17 成果附件真实浏览器全流程（上传/校验/版本/下载/只读/归档） ---
       await runDeliverableUiChecks();
+      // --- 第 4 轮 账户安全真实浏览器全流程（登录设备列表 / 撤销设备 / 改密校验与会话撤销） ---
+      await runAccountUiChecks();
     } else {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }
