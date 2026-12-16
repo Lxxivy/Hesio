@@ -22,6 +22,7 @@ export const endpoints = {
     register: () => '/auth/register',
     logout: () => '/auth/logout',
     me: () => '/auth/me',
+    updateProfile: () => '/auth/me',
     sessions: () => '/auth/sessions',
     revokeSession: (sessionId) => `/auth/sessions/${seg(sessionId)}`,
     changePassword: () => '/auth/password',

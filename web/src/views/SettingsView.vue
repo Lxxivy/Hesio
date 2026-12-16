@@ -2,7 +2,7 @@
 /**
  * 设置页：外观主题、账号信息、登录与安全、快捷键、帮助与关于。
  * - 主题：5 套配色（composables/theme.js），点击即生效并写入 localStorage 与 ?theme= 参数。
- * - 账号：只读展示当前登录用户（来自 GET /auth/me）；可退出登录。
+ * - 账号：展示当前登录用户（来自 GET /auth/me）；可编辑显示姓名/邮箱、退出登录。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -16,7 +16,7 @@ import { changePassword, listSessions, revokeSession } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
-const { user, logout } = useAuth()
+const { user, logout, updateProfile } = useAuth()
 const { notifySuccess, notifyError } = useToast()
 
 /** 每套主题的预览色，与 styles/tokens.css 中对应主题的令牌保持一致。 */
@@ -168,6 +168,76 @@ async function submitPasswordChange() {
     }
   } finally {
     passwordBusy.value = false
+  }
+}
+
+// ----- 个人资料：显示姓名 / 邮箱自助修改 -----
+const profileOpen = ref(false)
+const profileBusy = ref(false)
+const profileError = ref('')
+const profileForm = ref({ name: '', email: '' })
+const profileErrors = ref({})
+
+function resetProfileDialog() {
+  profileForm.value = { name: '', email: '' }
+  profileErrors.value = {}
+  profileError.value = ''
+}
+
+function openProfileDialog() {
+  resetProfileDialog()
+  profileForm.value = { name: user.value?.name || '', email: user.value?.email || '' }
+  profileOpen.value = true
+  nextTick(() => document.getElementById('profile-name')?.focus())
+}
+
+function closeProfileDialog() {
+  if (profileBusy.value) return
+  profileOpen.value = false
+  resetProfileDialog()
+}
+
+function validateProfileForm() {
+  const name = profileForm.value.name.trim()
+  const email = profileForm.value.email.trim()
+  const errors = {}
+  if (!name) errors.name = '请输入姓名'
+  else if (name.length > 40) errors.name = '姓名不能超过 40 个字符'
+  if (email && (email.length > 255 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
+    errors.email = '邮箱格式不正确（留空表示不填写邮箱）'
+  }
+  profileErrors.value = errors
+  return Object.keys(errors).length === 0
+}
+
+async function submitProfileChange() {
+  if (profileBusy.value) return
+  profileError.value = ''
+  if (!validateProfileForm()) return
+  profileBusy.value = true
+  const previous = user.value || {}
+  const name = profileForm.value.name.trim()
+  const email = profileForm.value.email.trim()
+  try {
+    const updated = await updateProfile({ name, email: email || null })
+    const nameChanged = updated?.name !== previous.name
+    const emailChanged = (updated?.email || '') !== (previous.email || '')
+    notifySuccess(nameChanged || emailChanged ? '个人资料已更新' : '个人资料没有变化')
+    profileBusy.value = false
+    profileOpen.value = false
+    resetProfileDialog()
+  } catch (error) {
+    const next = { ...profileErrors.value }
+    if (Array.isArray(error?.details)) {
+      for (const detail of error.details) {
+        if (['name', 'email'].includes(detail?.path) && detail?.message) next[detail.path] = detail.message
+      }
+    }
+    if (error?.code === 'email_taken') next.email = error.message || '邮箱已被注册'
+    profileErrors.value = next
+    if (!next.name && !next.email) profileError.value = error?.message || '个人资料保存失败，请稍后重试'
+  } finally {
+    profileBusy.value = false
   }
 }
 
@@ -598,15 +668,27 @@ onMounted(async () => {
             </dl>
           </div>
           <footer class="panel-foot acc-foot">
-            <button
-              type="button"
-              class="btn btn--sm"
-              :disabled="loggingOut"
-              @click="handleLogout"
-            >
-              <Icon name="logout" :size="14" />
-              {{ loggingOut ? '正在退出…' : '退出登录' }}
-            </button>
+            <div class="acc-foot-actions">
+              <button
+                type="button"
+                class="btn btn--sm btn--ghost"
+                data-action="open-profile"
+                :disabled="profileBusy || loggingOut"
+                @click="openProfileDialog"
+              >
+                <Icon name="edit" :size="14" />
+                编辑资料
+              </button>
+              <button
+                type="button"
+                class="btn btn--sm"
+                :disabled="loggingOut"
+                @click="handleLogout"
+              >
+                <Icon name="logout" :size="14" />
+                {{ loggingOut ? '正在退出…' : '退出登录' }}
+              </button>
+            </div>
             <router-link class="text-link" to="/workbench">回到工作台</router-link>
           </footer>
         </section>
@@ -754,6 +836,103 @@ onMounted(async () => {
     </div>
 
     <Teleport to="body">
+      <div v-if="profileOpen" class="sec-dialog-backdrop" @click.self="closeProfileDialog">
+        <section
+          class="sec-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="profile-dialog-title"
+          data-dialog="edit-profile"
+          @keydown.esc.stop="closeProfileDialog"
+        >
+          <header class="sec-dialog-head">
+            <div class="sec-dialog-title">
+              <span class="sec-dialog-icon"><Icon name="user" :size="18" /></span>
+              <div>
+                <h3 id="profile-dialog-title">编辑个人资料</h3>
+                <p>修改你的显示姓名和联系邮箱；用户名与账号类型保持不变。</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="sec-dialog-close"
+              aria-label="关闭编辑个人资料"
+              :disabled="profileBusy"
+              @click="closeProfileDialog"
+            >
+              <Icon name="x" :size="16" />
+            </button>
+          </header>
+          <form class="sec-form" novalidate @submit.prevent="submitProfileChange">
+            <div class="sec-field">
+              <label class="sec-label" for="profile-name">姓名</label>
+              <input
+                id="profile-name"
+                v-model="profileForm.name"
+                class="sec-input"
+                :class="{ 'has-error': profileErrors.name }"
+                type="text"
+                name="name"
+                autocomplete="name"
+                maxlength="40"
+                placeholder="请输入姓名"
+                :disabled="profileBusy"
+                :aria-invalid="profileErrors.name ? 'true' : 'false'"
+                aria-describedby="profile-name-error"
+              />
+              <p v-if="profileErrors.name" id="profile-name-error" class="sec-field-error" role="alert">
+                {{ profileErrors.name }}
+              </p>
+            </div>
+            <div class="sec-field">
+              <label class="sec-label" for="profile-email">邮箱</label>
+              <input
+                id="profile-email"
+                v-model="profileForm.email"
+                class="sec-input"
+                :class="{ 'has-error': profileErrors.email }"
+                type="email"
+                name="email"
+                autocomplete="email"
+                maxlength="255"
+                placeholder="可留空"
+                :disabled="profileBusy"
+                :aria-invalid="profileErrors.email ? 'true' : 'false'"
+                aria-describedby="profile-email-hint profile-email-error"
+              />
+              <p id="profile-email-hint" class="sec-hint">修改邮箱后将使用新邮箱登录，旧邮箱不再有效；留空表示清除邮箱。</p>
+              <p v-if="profileErrors.email" id="profile-email-error" class="sec-field-error" role="alert">
+                {{ profileErrors.email }}
+              </p>
+            </div>
+            <p v-if="profileError" class="sec-form-error" role="alert">{{ profileError }}</p>
+            <div class="sec-dialog-note">
+              <Icon name="info" :size="14" />
+              <span>更改姓名会同步用于头像的姓名首字及 @ 提及简称；已有登录设备不会被退出。</span>
+            </div>
+            <footer class="sec-dialog-foot">
+              <button
+                type="button"
+                class="btn btn--sm btn--ghost"
+                data-action="cancel-profile"
+                :disabled="profileBusy"
+                @click="closeProfileDialog"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                class="btn btn--sm"
+                data-action="submit-profile"
+                :disabled="profileBusy"
+              >
+                <Icon name="edit" :size="14" />
+                {{ profileBusy ? '正在保存…' : '保存资料' }}
+              </button>
+            </footer>
+          </form>
+        </section>
+      </div>
       <div v-if="passwordOpen" class="sec-dialog-backdrop" @click.self="closePasswordDialog">
         <section
           class="sec-dialog"
@@ -1139,6 +1318,13 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.acc-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .text-link {

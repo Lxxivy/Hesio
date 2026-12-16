@@ -49,6 +49,19 @@ export function me(options = {}) {
 }
 
 /**
+ * 修改当前账号的显示姓名和邮箱。省略 name/email 表示不改；email 为 null 或空串表示清空。
+ * 姓名变化时服务端同步 shortName（头像缩写与 @ 提及的派生简称）。
+ * @param {{ name?: string, email?: string|null }} payload
+ * @returns {Promise<{ user: import('./types').UserPublic }>}
+ */
+export function updateProfile(payload) {
+  const body = {}
+  if (Object.prototype.hasOwnProperty.call(payload || {}, 'name')) body.name = payload.name
+  if (Object.prototype.hasOwnProperty.call(payload || {}, 'email')) body.email = payload.email
+  return http.patch(endpoints.auth.updateProfile(), body)
+}
+
+/**
  * 当前账号仍有效的登录设备（不含令牌与哈希）。
  * @returns {Promise<{ items: Array<{ id: string, createdAt: string, expiresAt: string, ip?: string|null, userAgent?: string|null, current: boolean }> }>}
  */

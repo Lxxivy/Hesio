@@ -144,6 +144,16 @@ export async function register(payload = {}) {
   return state.user
 }
 
+/**
+ * 更新当前账号的显示姓名/邮箱，并即时刷新全局登录态中的用户资料。
+ * @param {{ name?: string, email?: string|null }} payload
+ */
+export async function updateProfile(payload = {}) {
+  const result = await authApi.updateProfile(payload)
+  applyUser(result?.user)
+  return state.user
+}
+
 export function setProjectRole(projectId, role) {
   if (!projectId) return
   if (!role) {
@@ -211,6 +221,7 @@ export function useAuth() {
     ensureLoaded,
     login,
     register,
+    updateProfile,
     logout,
     clearSession,
     setProjectRole,

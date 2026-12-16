@@ -20,6 +20,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,6 +31,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -193,6 +195,98 @@ public class AuthController {
     @GetMapping("/me")
     public Map<String, Object> me() {
         return Maps.of("user", AuthContext.require().toPublic());
+    }
+
+    /**
+     * 修改当前人类账号自己的显示姓名和邮箱；用户名、账号类型等身份字段不可自助修改。
+     * 姓名为空/超长或邮箱格式不正确时整体拒绝；邮箱传 null 或空白串表示清空。
+     * 姓名变化时同步 short_name（头像缩写与 @ 提及使用的派生简称），头像颜色保持不变。
+     */
+    @PatchMapping("/me")
+    @Transactional
+    public Map<String, Object> updateProfile(@RequestBody(required = false) Map<String, Object> body,
+                                             HttpServletRequest req) {
+        AuthUser me = AuthContext.require();
+        if (!"human".equals(me.type)) throw new ApiException(403, "forbidden", "仅人类账号可修改个人资料");
+        List<Map<String, Object>> issues = new ArrayList<>();
+        if (body == null || body.isEmpty()) {
+            issues.add(Maps.of("path", "profile", "message", "请提供要修改的姓名或邮箱"));
+        } else {
+            for (String key : body.keySet()) {
+                if (!"name".equals(key) && !"email".equals(key)) {
+                    issues.add(Maps.of("path", key, "message", "该字段不支持修改，仅可修改姓名和邮箱"));
+                }
+            }
+        }
+        boolean touchesName = body != null && body.containsKey("name");
+        boolean touchesEmail = body != null && body.containsKey("email");
+        String newName = me.name;
+        String newEmail = me.email;
+        if (touchesName) {
+            Object rawName = body.get("name");
+            if (!(rawName instanceof String n) || n.trim().isEmpty()) {
+                issues.add(Maps.of("path", "name", "message", "请输入姓名"));
+            } else if (n.trim().length() > 40) {
+                issues.add(Maps.of("path", "name", "message", "姓名不能超过 40 个字符"));
+            } else {
+                newName = n.trim();
+            }
+        }
+        if (touchesEmail) {
+            Object rawEmail = body.get("email");
+            if (rawEmail == null) {
+                newEmail = null;
+            } else if (rawEmail instanceof String es) {
+                String trimmed = es.trim();
+                if (trimmed.isEmpty()) {
+                    newEmail = null;
+                } else if (trimmed.length() > 255 || !trimmed.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                    issues.add(Maps.of("path", "email", "message", "邮箱格式不正确"));
+                } else {
+                    newEmail = trimmed;
+                }
+            } else {
+                issues.add(Maps.of("path", "email", "message", "邮箱格式不正确"));
+            }
+        }
+        if (issues.isEmpty() && !touchesName && !touchesEmail) {
+            issues.add(Maps.of("path", "profile", "message", "请提供要修改的姓名或邮箱"));
+        }
+        if (!issues.isEmpty()) throw ApiException.validation(issues);
+
+        if (!touchesName && !touchesEmail) {
+            return Maps.of("user", queryProfile(me.id));
+        }
+        if (newName == null) newName = me.name;
+        boolean changed = !Objects.equals(newName, me.name) || !Objects.equals(newEmail, me.email);
+        if (!changed) return Maps.of("user", queryProfile(me.id));
+
+        if (newEmail != null) {
+            Integer emailTaken = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM users WHERE email = ? AND id <> ?", Integer.class, newEmail, me.id);
+            if (emailTaken != null && emailTaken > 0) throw new ApiException(409, "email_taken", "邮箱已被注册");
+        }
+        String newShortName = newName.substring(0, 1).toUpperCase();
+        String now = Ids.nowIso();
+        int updated = jdbc.update(
+                "UPDATE users SET name = ?, short_name = ?, email = ?, updated_at = ? "
+                        + "WHERE id = ? AND type = 'human'", newName, newShortName, newEmail, now, me.id);
+        if (updated == 0) throw ApiException.unauthorized();
+        Map<String, Object> before = new LinkedHashMap<>();
+        before.put("name", me.name);
+        before.put("email", me.email);
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("name", newName);
+        after.put("email", newEmail);
+        audit.recordDiff(AuditEntry.of(me.id, newName, "update", "更新个人资料")
+                        .target("user", me.id, me.username).ip(Web.ip(req)),
+                "更新个人资料", before, after, null);
+        return Maps.of("user", queryProfile(me.id));
+    }
+
+    private Map<String, Object> queryProfile(String userId) {
+        Map<String, Object> row = jdbc.queryForMap("SELECT * FROM users WHERE id = ? AND type = 'human'", userId);
+        return Serializers.toUserPublic(row);
     }
 
     /** 登录设备：只返回当前账号自己的有效会话，绝不返回令牌或令牌哈希。 */
