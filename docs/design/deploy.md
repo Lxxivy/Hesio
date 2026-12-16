@@ -13,8 +13,9 @@
 | API 进程 | `/opt/hesio/server/hesio-server-1.0.0.jar` | Java 21 运行，systemd 服务 `hesio-server.service`，只监听回环地址 |
 | MySQL 8 | `127.0.0.1:3306`（建议） | 库 `hesio`，字符集 `utf8mb4`；连接串由 `HESIO_DB_URL` 指定 |
 | 会话 | MySQL 表 `sessions` | 服务端随机会话令牌，HttpOnly Cookie `hesio_session`，默认 7 天过期 |
+| 成果附件 | `HESIO_FILES_DIR/deliverables`（建议 `/opt/hesio/data/files`） | 后端本地磁盘保存真实上传文件（随机 UUID 键），**不进数据库、不随项目 JSON/完整备份导出**；需与数据库一同备份 |
 
-服务端启动时自动执行幂等建表（`schema.sql`，17 张表）、重建 3 个完整性触发器，并在 `users` 表为空且 `HESIO_SEED=true` 时写入演示数据（`db/seed-data.json`）。**不需要手工执行迁移或 seed**。
+服务端启动时自动执行幂等建表（`schema.sql`，当前 36 张表，含 `item_deliverable_files` 附件元数据表）、重建 3 个完整性触发器，并在 `users` 表为空且 `HESIO_SEED=true` 时写入演示数据（`db/seed-data.json`）。**不需要手工执行迁移或 seed**。
 
 ## 2. 前置条件
 
@@ -50,7 +51,7 @@ pnpm run dev            # 起本地 MySQL(3307，若未运行) + Spring Boot(300
 - 本地访问：<http://127.0.0.1:5175>（Vite 把 `/api` 代理到 3001）。
 - 默认空库：`HESIO_SEED` 默认 `false`，启动后没有任何账号与业务数据，请在登录页「注册新账号」创建自己的账号。
 - 演示账号（仅当 `HESIO_SEED=true` 且 `users` 表为空启动时写入）：`chen` / `zhou` / `zhao` / `li` / `wang` / `lin`，密码均为 `demo1234`（`agent` 是智能体成员，不可登录）。
-- 一键端到端验证：`pnpm test`（即 `node scripts/verify-e2e.mjs --local`）——会构建前后端、重建一次性库 `hesio_test`、随机端口起 jar、静态托管 dist 并做同源反代冒烟，依次运行 API 契约（API-01～31）、四条主流程（FLOW-A～D）、无头浏览器 UI 路由（UI-*），结果写入 `docs/design/verification.md`。只验 API 可加 `--skip-ui`，复用已构建产物加 `--skip-build`。
+- 一键端到端验证：`pnpm test`（即 `node scripts/verify-e2e.mjs --local`）——会构建前后端、重建一次性库 `hesio_test`、随机端口起 jar、静态托管 dist 并做同源反代冒烟，依次运行 API 契约（API-01 起全部 34 项）、四条主流程（FLOW-A～D）、FR-17 成果附件（DF-01～DF-04，隔离临时 `HESIO_FILES_DIR`）及无头浏览器 UI 路由与 `UI-DELIVERABLE`（最新共 148 项），结果写入 `docs/design/verification.md`。只验 API 可加 `--skip-ui`，复用已构建产物加 `--skip-build`。
 
 ## 4. 服务器部署（手工步骤）
 
@@ -58,7 +59,7 @@ pnpm run dev            # 起本地 MySQL(3307，若未运行) + Spring Boot(300
 
 ```bash
 sudo useradd --system --home /opt/hesio --shell /usr/sbin/nologin hesio
-sudo mkdir -p /opt/hesio/server /opt/hesio/web /etc/hesio
+sudo mkdir -p /opt/hesio/server /opt/hesio/web /opt/hesio/data/files /etc/hesio
 sudo cp server/build/libs/hesio-server-1.0.0.jar /opt/hesio/server/
 sudo cp -r web/dist/. /opt/hesio/web/
 sudo chown -R hesio:hesio /opt/hesio
@@ -74,6 +75,7 @@ HESIO_DB_PASSWORD=请替换为强密码
 HESIO_SEED=false
 HESIO_COOKIE_SECURE=true
 HESIO_SESSION_TTL_DAYS=7
+HESIO_FILES_DIR=/opt/hesio/data/files
 ```
 
 ```bash
@@ -82,6 +84,7 @@ sudo chown root:hesio /etc/hesio/hesio.env && sudo chmod 640 /etc/hesio/hesio.en
 
 - `HESIO_SEED`：默认 `false`，不写任何数据。设为 `true` 时仅在 `users` 表为空时写入演示数据（演示账号密码是公开的，仅用于演示与自动化测试）；**正式上线保持 `false`**，由第一位用户在登录页「注册新账号」（`POST /api/auth/register`）创建账号，再在工作台「新建项目」创建项目并成为负责人。
 - `HESIO_COOKIE_SECURE=true`：站点走 HTTPS 时开启（会话 Cookie 带 `Secure`）；纯 HTTP 调试时保持 `false`。
+- `HESIO_FILES_DIR=/opt/hesio/data/files`：FR-17 成果附件真实文件的本地根目录（默认 `./data/files`，相对服务进程工作目录）。该目录必须仅由 `hesio` 用户可写，**不要**纳入 Nginx `/opt/hesio/web` 静态站点或任何静态 location 暴露；附件只能通过鉴权端点 `GET /api/deliverables/:id/file` 读取。更换目录或迁机时须整体复制该目录并保持数据库备份与目录快照一致。
 
 ### 4.3 systemd 单元 `/etc/systemd/system/hesio-server.service`
 
@@ -113,7 +116,7 @@ sudo systemctl enable --now hesio-server
 sudo systemctl status hesio-server --no-pager
 ```
 
-日志应出现：`schema ready (17 statements)`、`integrity triggers ready`、`Tomcat started on port 3001`、`Started HesioApplication`。
+日志应出现：`schema ready (… statements)`、`integrity triggers ready`、`Tomcat started on port 3001`、`Started HesioApplication`。
 
 ### 4.4 Nginx 站点（示例）
 
@@ -141,7 +144,8 @@ server {
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 60s;
-        client_max_body_size 10m;
+        # FR-17 单文件上限 20 MB、multipart 上限 21 MB；放宽到 25m 让应用自己返回可读 JSON 413。
+        client_max_body_size 25m;
     }
 
     location / {
@@ -192,6 +196,7 @@ curl -sS -b /tmp/hesio.jar https://hesio.example.com/api/notifications
 | `HESIO_COOKIE_SECURE` | `false` | HTTPS 站点请设 `true` |
 | `HESIO_SESSION_TTL_DAYS` | `7` | 会话有效期（天） |
 | `HESIO_SESSION_SECRET` | 空 | 预留，当前会话令牌为随机值存库，可不设置 |
+| `HESIO_FILES_DIR` | `./data/files` | 成果附件真实文件存储根目录；生产建议 `/opt/hesio/data/files`（属主 `hesio`、不对外静态暴露） |
 
 ## 7. 备份与回滚
 
@@ -199,8 +204,17 @@ curl -sS -b /tmp/hesio.jar https://hesio.example.com/api/notifications
 # 逻辑备份（含触发器；建议每天定时）
 mysqldump --single-transaction --routines --triggers -u hesio -p hesio > hesio_$(date +%F).sql
 
+# 同时备份上传的成果附件本体（与数据库备份取相近时点）
+tar -C /opt/hesio -czf /var/backups/hesio-files_$(date +%F).tgz data/files
+
 # 回滚数据库
 mysql -u root -p hesio < hesio_2026-12-15.sql
+
+# 回滚附件目录（停服后先保存当前目录，再解包）
+sudo systemctl stop hesio-server
+sudo tar -C /opt/hesio -xzf /var/backups/hesio-files_2026-12-15.tgz
+sudo chown -R hesio:hesio /opt/hesio/data/files
+sudo systemctl start hesio-server
 
 # 回滚应用：保留上一版 jar 与 dist，覆盖 /opt/hesio/* 后重启
 sudo systemctl restart hesio-server && sudo systemctl reload nginx
@@ -208,6 +222,7 @@ sudo systemctl restart hesio-server && sudo systemctl reload nginx
 
 - 会话存表，回滚应用版本不影响已有登录（Cookie 名、格式未变）。
 - 审计表 `audit_log` 由触发器保证只能追加；恢复备份会整体覆盖当天增量，请先另存当前库。
+- `mysqldump` **不包含** `HESIO_FILES_DIR/deliverables/` 下的成果附件本体；项目 JSON 导出和产品内「完整备份」也只带交付物元数据、不带二进制。必须将 MySQL 备份与附件目录归档配套保存和恢复，否则交付物将只剩元数据（页面明确显示「仅元数据记录，无附件文件」）。
 
 ## 8. 日志与排障
 
@@ -218,6 +233,8 @@ sudo systemctl restart hesio-server && sudo systemctl reload nginx
 | 页面正常但接口 401 | `HESIO_COOKIE_SECURE=true` 而站点是 HTTP；或浏览器禁用了 Cookie |
 | 接口 502 | API 未起；`curl http://127.0.0.1:3001/api/health` 直连确认 |
 | 中文乱码 | 连接串需 `characterEncoding=utf8`；库与表均为 `utf8mb4` |
+| 上传成果附件返回 Nginx 413 HTML 或约 1 MB 即失败 | 检查 `/api/` 的 `client_max_body_size` 至少 `25m`；应用自身的限制是单文件 20 MB、multipart 21 MB，超限返回 JSON `413 file_too_large` |
+| 新上传/下载附件 404「成果附件不存在」或页面显示「仅元数据」 | 核对 `HESIO_FILES_DIR` 是否指向实际数据目录、进程用户对 `deliverables/` 是否有读写权限、该目录是否随数据库备份一并迁入；数据库里的附件元数据行缺失也会视为无附件 |
 | 重新初始化演示数据 | 停服后 `DROP DATABASE hesio; CREATE DATABASE hesio …`，以 `HESIO_SEED=true` 启动；要回到空库则去掉该变量（默认 `false`）重启 |
 
 ## 9. 安全与运维注意事项
@@ -227,10 +244,12 @@ sudo systemctl restart hesio-server && sudo systemctl reload nginx
 - MySQL 只监听回环 / 内网，不对公网开放 3306；`hesio` 账号只授予 `hesio.*`。
 - 审计只追加由数据库触发器强制；不要给应用账号 `DROP`/`SUPER` 级权限，以免绕过。
 - Java 进程以 `hesio` 系统用户运行，jar 与 dist 只读属主为 `hesio`。
+- 附件目录不要放在 Web 根目录下，也不要给 Nginx 增加直接指向 `deliverables/` 的静态路径；下载安全响应头由 Spring Boot 控制器设置。MP/病毒扫描等不在本版范围。
 
 ## 10. 已知限制
 
 - 仅提供自助注册（登录页 `POST /api/auth/register`，字段 `username` / `name` / `password`，可选 `email`），暂无找回密码、修改密码、账号停用与账号管理后台；这些操作目前需直接维护 `users` 表。项目成员与角色通过项目内成员接口管理。
 - 不内置 TLS 与静态托管，均由 Nginx 承担；后端不启用 CORS，要求同源部署。
 - 单机单体：会话表 + MySQL，无 Redis / 共享会话，不支持多实例水平扩展。
+- 成果附件使用本地磁盘（单节点）；不支持多实例共享对象存储、断点续传、在线预览、OCR 或病毒扫描；产品内导出/备份不包含文件本体，跨机迁移或容灾必须按第 7 节同时迁移附件目录。
 - 旧的 Node/SQLite 一键部署（`scripts/deploy.sh`、`/opt/hesio/server` 的 `node dist/index.js`、`/var/lib/hesio/hesio.db`、`aiplat` 站点）已随本版切换废弃，请勿混用。

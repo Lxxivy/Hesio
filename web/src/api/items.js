@@ -8,6 +8,8 @@
  */
 import { http } from './request'
 import { endpoints } from './endpoints'
+import { API_BASE } from './mode'
+import { ApiError, defaultErrorCode, defaultErrorMessage } from './errors'
 
 export function listItems(query = {}) {
   return http.get(endpoints.items.list(), query)
@@ -54,6 +56,61 @@ export function updateAcceptance(itemId, payload) {
 /** POST /api/items/:id/deliverables { version, name, size, notes, status? } */
 export function addDeliverable(itemId, payload) {
   return http.post(endpoints.items.deliverables(itemId), payload)
+}
+
+/** FR-17：multipart 上传真实成果附件（file + name? + notes?），版本由服务端生成。 */
+export function uploadDeliverable(itemId, formData) {
+  return http.post(endpoints.items.deliverablesUpload(itemId), formData)
+}
+
+function attachmentFileName(header) {
+  if (!header) return ''
+  const encoded = header.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded.trim().replace(/^"|"$/g, ''))
+    } catch (error) {
+      // 回退到普通 filename 参数
+    }
+  }
+  return header.match(/filename="?([^";]+)"?/i)?.[1] || ''
+}
+
+/**
+ * FR-17：独立鉴权下载成果附件。返回 { blob, fileName }；失败抛出与 http 相同形状的 ApiError。
+ * 不复用 http.get，因为附件是二进制且需要读取 Content-Disposition。
+ */
+export async function downloadDeliverable(deliverableId) {
+  let response
+  try {
+    response = await fetch(`${API_BASE}${endpoints.items.deliverableFile(deliverableId)}`, {
+      credentials: 'include',
+      headers: { Accept: '*/*' },
+    })
+  } catch (error) {
+    throw new ApiError({
+      status: 0,
+      code: 'network_error',
+      message: '无法连接服务器，请检查网络或服务是否已启动',
+    })
+  }
+  if (!response.ok) {
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch (error) {
+      payload = null
+    }
+    const errorBody = payload && typeof payload === 'object' ? payload.error : null
+    throw new ApiError({
+      status: response.status,
+      code: (errorBody && errorBody.code) || defaultErrorCode(response.status),
+      message: (errorBody && errorBody.message) || defaultErrorMessage(response.status),
+      details: (errorBody && errorBody.details) || null,
+    })
+  }
+  const blob = await response.blob()
+  return { blob, fileName: attachmentFileName(response.headers.get('content-disposition')) }
 }
 
 /** POST /api/items/:id/dependencies { dependsOnItemId } */

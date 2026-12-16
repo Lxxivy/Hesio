@@ -10,10 +10,16 @@ import com.hesio.common.Json;
 import com.hesio.common.Maps;
 import com.hesio.common.ProjectAccessService;
 import org.springframework.dao.DataAccessException;
+import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -56,13 +62,15 @@ public class ItemsService {
     private final AuditService audit;
     private final NotificationsService notifications;
     private final ProjectAccessService access;
+    private final DeliverableStorage deliverableStorage;
 
     public ItemsService(JdbcTemplate jdbc, AuditService audit, NotificationsService notifications,
-                        ProjectAccessService access) {
+                        ProjectAccessService access, DeliverableStorage deliverableStorage) {
         this.jdbc = jdbc;
         this.audit = audit;
         this.notifications = notifications;
         this.access = access;
+        this.deliverableStorage = deliverableStorage;
     }
 
     // -----------------------------------------------------------------------
@@ -184,6 +192,13 @@ public class ItemsService {
         m.put("uploadedAt", d.get("uploaded_at"));
         m.put("status", d.get("status"));
         m.put("notes", d.get("notes"));
+        Object originalName = d.get("file_original_name");
+        boolean hasFile = originalName != null && !Json.str(originalName).isEmpty();
+        m.put("hasFile", hasFile);
+        m.put("fileName", hasFile ? originalName : null);
+        m.put("fileSize", hasFile ? d.get("file_size") : null);
+        m.put("mimeType", hasFile ? d.get("file_mime_type") : null);
+        m.put("sha256", hasFile ? d.get("file_sha256") : null);
         return m;
     }
 
@@ -336,8 +351,11 @@ public class ItemsService {
         out.put("acceptance", acceptance);
 
         List<Map<String, Object>> deliverableRows = jdbc.queryForList(
-                "SELECT d.*, u.name AS u_name, u.short_name AS u_short "
+                "SELECT d.*, u.name AS u_name, u.short_name AS u_short, "
+                        + "f.original_name AS file_original_name, f.mime_type AS file_mime_type, "
+                        + "f.file_size AS file_size, f.sha256 AS file_sha256 "
                         + "FROM item_deliverables d LEFT JOIN users u ON u.id = d.uploaded_by "
+                        + "LEFT JOIN item_deliverable_files f ON f.deliverable_id = d.id "
                         + "WHERE d.item_id = ? ORDER BY d.created_at ASC, d.id ASC",
                 id);
         List<Map<String, Object>> deliverables = new ArrayList<>();
@@ -1069,11 +1087,163 @@ public class ItemsService {
                 null);
 
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT d.*, u.name AS u_name, u.short_name AS u_short "
-                        + "FROM item_deliverables d LEFT JOIN users u ON u.id = d.uploaded_by WHERE d.id = ?",
+                "SELECT d.*, u.name AS u_name, u.short_name AS u_short, "
+                        + "f.original_name AS file_original_name, f.mime_type AS file_mime_type, "
+                        + "f.file_size AS file_size, f.sha256 AS file_sha256 "
+                        + "FROM item_deliverables d LEFT JOIN users u ON u.id = d.uploaded_by "
+                        + "LEFT JOIN item_deliverable_files f ON f.deliverable_id = d.id WHERE d.id = ?",
                 id);
         if (rows.isEmpty()) throw new IllegalStateException("created deliverable could not be read back");
         return deliverableDto(rows.get(0));
+    }
+
+    // -----------------------------------------------------------------------
+    // FR-17：真实成果附件（上传、下载）
+    // -----------------------------------------------------------------------
+
+    public record DeliverableDownload(String fileName, long size, Resource resource) {}
+
+    private static String truncateCodePoints(String value, int max) {
+        if (value == null || value.codePointCount(0, value.length()) <= max) return value;
+        return value.substring(0, value.offsetByCodePoints(0, max));
+    }
+
+    /** 仅保留原始文件名本身（去掉客户端路径与控制字符），绝不用于本地存储路径。 */
+    static String safeOriginalName(String raw) {
+        String name = raw == null ? "" : raw.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        name = name.replaceAll("\\p{Cntrl}", "").trim();
+        if (name.isEmpty()) name = "成果附件";
+        return truncateCodePoints(name, 255);
+    }
+
+    private static String humanFileSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024L * 1024L) return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    private static String safeMimeType(String raw) {
+        if (raw == null) return "application/octet-stream";
+        String value = raw.replaceAll("[\\r\\n\\p{Cntrl}]", "").trim();
+        if (value.isEmpty()) return "application/octet-stream";
+        return truncateCodePoints(value, 100);
+    }
+
+    /**
+     * 上传真实成果文件并追加一个不可覆盖的 submitted 版本。上传过程本身从不修改事项状态；
+     * 保存/写库/审计失败时事务回滚并删除已落盘文件，不留下交付物版本。
+     */
+    @Transactional
+    public Map<String, Object> appendDeliverableWithFile(AuthUser actor, Map<String, Object> item,
+                                                         MultipartFile file, Map<String, Object> input, String ip) {
+        assertNotCancelled(item);
+        String itemId = Json.str(item.get("id"));
+        String projectId = Json.str(item.get("project_id"));
+        String code = Json.str(item.get("code"));
+        if (file == null || file.isEmpty() || file.getSize() <= 0) {
+            throw ApiException.badRequest("请选择非空的成果文件");
+        }
+        if (file.getSize() > DeliverableStorage.MAX_BYTES) {
+            throw new ApiException(413, "file_too_large", "成果文件不能超过 20 MB");
+        }
+
+        String originalName = safeOriginalName(file.getOriginalFilename());
+        String requestedName = Json.str(input.get("name"));
+        String name = requestedName == null || requestedName.trim().isEmpty()
+                ? truncateCodePoints(originalName, 200) : requestedName.trim();
+
+        List<Map<String, Object>> countRows = jdbc.queryForList(
+                "SELECT COUNT(*) AS n FROM item_deliverables WHERE item_id = ?", itemId);
+        int count = 0;
+        if (!countRows.isEmpty() && countRows.get(0).get("n") instanceof Number n) count = n.intValue();
+        String rawVersion = Json.str(input.get("version"));
+        String version = rawVersion == null ? "" : rawVersion.trim();
+        if (version.isEmpty()) version = "v" + (count + 1);
+        String notes = Json.str(input.get("notes"));
+
+        DeliverableStorage.StoredFile stored;
+        try (InputStream in = file.getInputStream()) {
+            stored = deliverableStorage.store(in);
+        } catch (IllegalStateException e) {
+            if (e.getMessage() != null && e.getMessage().contains("size limit")) {
+                throw new ApiException(413, "file_too_large", "成果文件不能超过 20 MB");
+            }
+            throw new ApiException(500, "file_storage_error", "成果文件保存失败，请重试", null);
+        } catch (IOException e) {
+            throw new ApiException(500, "file_storage_error", "成果文件保存失败，请重试", null);
+        }
+
+        String storageKey = stored.key();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) deliverableStorage.delete(storageKey);
+                }
+            });
+        }
+
+        String id = Ids.newId("dlv");
+        String now = Ids.nowIso();
+        String status = "submitted";
+        String size = humanFileSize(stored.size());
+        jdbc.update(
+                "INSERT INTO item_deliverables (id, item_id, version, name, size, uploaded_by, uploaded_at, "
+                        + "status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                id, itemId, version, name, size, actor.id, now, status, notes, now, now);
+        jdbc.update(
+                "INSERT INTO item_deliverable_files (deliverable_id, original_name, mime_type, file_size, "
+                        + "sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                id, originalName, safeMimeType(file.getContentType()), stored.size(), stored.sha256(), stored.key(), now);
+
+        audit.recordDiff(
+                AuditEntry.of(actor.id, actor.name, "create", code + " · " + name)
+                        .target("deliverable", id, code + " · " + name)
+                        .project(projectId).ip(ip),
+                "上传成果附件",
+                Maps.of("versionCount", count),
+                Maps.of("version", version, "name", name, "status", status, "fileName", originalName,
+                        "fileSize", stored.size(), "sha256", stored.sha256()),
+                null);
+
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT d.*, u.name AS u_name, u.short_name AS u_short, "
+                        + "f.original_name AS file_original_name, f.mime_type AS file_mime_type, "
+                        + "f.file_size AS file_size, f.sha256 AS file_sha256 "
+                        + "FROM item_deliverables d LEFT JOIN users u ON u.id = d.uploaded_by "
+                        + "LEFT JOIN item_deliverable_files f ON f.deliverable_id = d.id WHERE d.id = ?",
+                id);
+        if (rows.isEmpty()) throw new IllegalStateException("created deliverable could not be read back");
+        return deliverableDto(rows.get(0));
+    }
+
+    /**
+     * 下载鉴权独立于事项详情：先确认附件存在，再验证项目角色（viewer 可读、归档仍可读）；
+     * 非项目成员统一得到 404，避免通过不同错误码探测附件是否存在。
+     */
+    public DeliverableDownload getDeliverableDownload(AuthUser actor, String deliverableId) {
+        List<Map<String, Object>> found = jdbc.queryForList(
+                "SELECT d.id, d.item_id, d.version, i.project_id FROM item_deliverables d "
+                        + "JOIN items i ON i.id = d.item_id WHERE d.id = ?", deliverableId);
+        if (found.isEmpty()) throw ApiException.notFound("成果附件不存在");
+        String projectId = Json.str(found.get(0).get("project_id"));
+        String role = getProjectRole(projectId, actor.id);
+        if (role == null) throw ApiException.notFound("成果附件不存在");
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT original_name, file_size, storage_key FROM item_deliverable_files WHERE deliverable_id = ?",
+                deliverableId);
+        if (rows.isEmpty()) throw ApiException.notFound("成果附件不存在");
+        Map<String, Object> row = rows.get(0);
+        Resource resource;
+        try {
+            resource = deliverableStorage.load(Json.str(row.get("storage_key")));
+        } catch (IOException e) {
+            throw ApiException.notFound("成果文件不存在");
+        }
+        long size = row.get("file_size") instanceof Number n ? n.longValue() : 0L;
+        return new DeliverableDownload(Json.str(row.get("original_name")), size, resource);
     }
 
     @Transactional

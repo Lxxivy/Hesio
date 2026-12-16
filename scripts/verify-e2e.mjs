@@ -8,7 +8,7 @@
 // 退出码：0 = 全部 PASS（或显式 SKIP）；1 = 存在 FAIL；2 = 参数错误。
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -47,8 +47,10 @@ import { runHierarchyChecks } from './e2e/hierarchy-checks.mjs';
 import { runLifecycleChecks } from './e2e/lifecycle-checks.mjs';
 import { runPlanVersionChecks } from './e2e/plan-version-checks.mjs';
 import { runDepartmentsChecks } from './e2e/departments-checks.mjs';
+import { runDeliverableFileChecks } from './e2e/deliverable-file-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
+import { runDeliverableUiChecks } from './e2e/ui-deliverable-checks.mjs';
 
 const USAGE = [
   'Hesio 端到端验证脚本（Spring Boot + MySQL 8）',
@@ -255,6 +257,7 @@ async function main() {
       const jar = findJar();
       const jdbc = `jdbc:mysql://127.0.0.1:${MYSQL_PORT}/${E2E_DB}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false`;
       const serverStartedAt = Date.now();
+      opts.filesDir = mkdtempSync(path.join(os.tmpdir(), 'hesio-e2e-files-'));
       serverProc = spawn(javaExecutable(), ['-jar', jar], {
         cwd: SERVER_DIR,
         env: {
@@ -265,6 +268,7 @@ async function main() {
           HESIO_DB_PASSWORD: 'hesio_dev',
           HESIO_SEED: 'true',
           HESIO_COOKIE_SECURE: 'false',
+          HESIO_FILES_DIR: opts.filesDir,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
@@ -410,6 +414,8 @@ async function main() {
     await runHierarchyChecks();
     // --- FR-13 部门承接与指派（部门配置 / owner 承接 / 子项改派 / 历史快照 / 拒绝审计 / 归档只读） ---
     await runDepartmentsChecks();
+    // --- FR-17 成果附件（上传持久化 / 独立鉴权下载 / 旧版本不可覆盖 / 权限与归档 / 大小边界） ---
+    await runDeliverableFileChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
@@ -419,6 +425,8 @@ async function main() {
       await runUiChecks();
       // --- FR-10 贡献证据真实浏览器界面全流程（提交/生成/确认/异议/补充/更正/只读/筛选/CSV/通知） ---
       await runContribUiChecks();
+      // --- FR-17 成果附件真实浏览器全流程（上传/校验/版本/下载/只读/归档） ---
+      await runDeliverableUiChecks();
     } else {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }
@@ -444,6 +452,9 @@ async function main() {
     }
     if (serverLog && serverProc && serverProc.exitCode && serverProc.exitCode !== 0) {
       softNotes.push(`服务端进程退出码 ${serverProc.exitCode}；日志尾部：${tail(serverLog, 400).replace(/\r?\n/g, ' ⏎ ')}`);
+    }
+    if (opts.filesDir) {
+      try { rmSync(opts.filesDir, { recursive: true, force: true }); } catch { /* best effort */ }
     }
   }
 

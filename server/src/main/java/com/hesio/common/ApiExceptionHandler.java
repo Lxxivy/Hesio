@@ -11,6 +11,8 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -44,6 +46,16 @@ public class ApiExceptionHandler {
     })
     public ResponseEntity<Map<String, Object>> handleBadRequest(Exception e) {
         return ResponseEntity.status(400).body(body("validation_error", "请求参数不合法", null));
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleUploadTooLarge(MaxUploadSizeExceededException e) {
+        return ResponseEntity.status(413).body(body("file_too_large", "成果文件不能超过 20 MB", null));
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<Map<String, Object>> handleMultipart(MultipartException e) {
+        return ResponseEntity.status(400).body(body("validation_error", "上传请求格式不正确，请使用 multipart/form-data", null));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

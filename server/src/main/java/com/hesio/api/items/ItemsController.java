@@ -7,6 +7,10 @@ import com.hesio.common.AuthUser;
 import com.hesio.common.Json;
 import com.hesio.common.Web;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,7 +21,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -691,6 +697,51 @@ public class ItemsController {
 
         Map<String, Object> dto = items.appendDeliverable(actor, row, input, Web.ip(request));
         return ResponseEntity.status(201).body(dto);
+    }
+
+    /** FR-17：multipart 上传真实成果文件；新版本始终为 submitted，不改变事项状态。 */
+    @PostMapping(value = "/items/{itemId}/deliverables/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Object> uploadDeliverable(@PathVariable String itemId,
+                                                    @RequestParam(value = "file", required = false) MultipartFile file,
+                                                    @RequestParam(value = "name", required = false) String rawName,
+                                                    @RequestParam(value = "version", required = false) String rawVersion,
+                                                    @RequestParam(value = "notes", required = false) String rawNotes,
+                                                    HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        if (file == null || file.isEmpty()) throw ApiException.badRequest("请选择非空的成果文件");
+        V v = new V();
+        String name = rawName == null ? null : trimJs(rawName);
+        if (name != null && !name.isEmpty()) checkLen(v, "name", name, 1, "成果名称不能为空", 200);
+        else name = null;
+        String version = rawVersion == null ? null : trimJs(rawVersion);
+        if (version != null && !version.isEmpty()) checkLen(v, "version", version, 1, null, 50);
+        else version = null;
+        checkLen(v, "notes", rawNotes, 0, null, 2000);
+        v.fail();
+
+        LinkedHashMap<String, Object> input = new LinkedHashMap<>();
+        input.put("name", name);
+        input.put("version", version);
+        input.put("notes", rawNotes == null || rawNotes.isEmpty() ? null : rawNotes);
+        Map<String, Object> dto = items.appendDeliverableWithFile(actor, row, file, input, Web.ip(request));
+        return ResponseEntity.status(201).body(dto);
+    }
+
+    /** FR-17：附件下载独立鉴权，始终以 attachment + nosniff 返回，不内联渲染客户端上传内容。 */
+    @GetMapping("/deliverables/{deliverableId}/file")
+    public ResponseEntity<Resource> downloadDeliverable(@PathVariable String deliverableId) {
+        AuthUser actor = AuthContext.require();
+        ItemsService.DeliverableDownload download = items.getDeliverableDownload(actor, deliverableId);
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(download.fileName(), StandardCharsets.UTF_8).build();
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .contentLength(download.size())
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .body(download.resource());
     }
 
     @GetMapping("/items/{itemId}/downstream")

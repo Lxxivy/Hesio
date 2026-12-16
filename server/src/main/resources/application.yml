@@ -1,5 +1,8 @@
 server:
   port: ${PORT:3001}
+  tomcat:
+    # 超过 multipart 上限时仍读完请求体，让客户端稳定收到 JSON 413 file_too_large。
+    max-swallow-size: 25MB
   servlet:
     encoding:
       charset: UTF-8
@@ -24,6 +27,10 @@ spring:
   sql:
     init:
       mode: never
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 21MB
 
 hesio:
   session:
@@ -34,6 +41,9 @@ hesio:
     # 默认不导入任何演示数据：空库只建表 + 触发器。
     # 仅端到端测试（scripts/verify-e2e.mjs）显式传 HESIO_SEED=true 时加载 db/seed-data.json。
     enabled: ${HESIO_SEED:false}
+  files:
+    # FR-17：成果附件保存根目录（实际文件位于 deliverables/ 子目录）；测试会指向临时目录。
+    dir: ${HESIO_FILES_DIR:./data/files}
   ai:
     # 用于加密「自定义 API Key」的密钥（AES-256-GCM；生产环境请用环境变量覆盖）。
     secret: ${HESIO_AI_SECRET:hesio-dev-ai-secret}

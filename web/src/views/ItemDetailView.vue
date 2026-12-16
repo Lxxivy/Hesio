@@ -525,13 +525,32 @@ async function unblock() {
 
 /* ---------- 提交成果 ---------- */
 const deliverOpen = ref(false)
-const deliverForm = ref({ name: '', size: '', notes: '' })
+const deliverForm = ref({ name: '', notes: '' })
 const deliverError = ref('')
 const deliverSaving = ref(false)
+const deliverFileInput = ref(null)
+const deliverFile = ref(null)
+const downloadingId = ref('')
+const downloadError = ref('')
+const MAX_DELIVERABLE_BYTES = 20 * 1024 * 1024
+
+function onDeliverFileChange(event) {
+  deliverFile.value = event.target.files?.[0] || null
+  deliverError.value = ''
+  if (deliverFile.value && !deliverForm.value.name.trim()) {
+    deliverForm.value.name = deliverFile.value.name
+  }
+}
+
+function closeDeliver() {
+  if (deliverSaving.value) return
+  deliverOpen.value = false
+}
 
 function openDeliver() {
   if (!canWrite.value) return
-  deliverForm.value = { name: '', size: '', notes: '' }
+  deliverForm.value = { name: '', notes: '' }
+  deliverFile.value = null
   deliverError.value = ''
   deliverOpen.value = true
 }
@@ -543,21 +562,68 @@ async function submitDeliverable() {
     deliverError.value = '请填写成果名称'
     return
   }
+  const file = deliverFile.value
+  if (!file) {
+    deliverError.value = '请选择要上传的成果文件'
+    return
+  }
+  if (!file.size) {
+    deliverError.value = '不能上传空文件'
+    return
+  }
+  if (file.size > MAX_DELIVERABLE_BYTES) {
+    deliverError.value = '成果文件不能超过 20 MB'
+    return
+  }
+  if (name.length > 200) {
+    deliverError.value = '成果名称不能超过 200 个字符'
+    return
+  }
+  if (deliverForm.value.notes.trim().length > 2000) {
+    deliverError.value = '成果说明不能超过 2000 个字符'
+    return
+  }
   deliverSaving.value = true
   try {
-    const nextVersion = `v${(item.value.deliverables?.length || 0) + 1}`
-    const payload = { name, version: nextVersion, status: 'submitted' }
-    if (deliverForm.value.size.trim()) payload.size = deliverForm.value.size.trim()
-    if (deliverForm.value.notes.trim()) payload.notes = deliverForm.value.notes.trim()
-    await itemsApi.addDeliverable(item.value.id, payload)
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('name', name)
+    if (deliverForm.value.notes.trim()) formData.append('notes', deliverForm.value.notes.trim())
+    const created = await itemsApi.uploadDeliverable(item.value.id, formData)
     deliverOpen.value = false
+    deliverFile.value = null
     await refreshItem()
     tab.value = 'files'
-    notifySuccess(`已提交成果 ${nextVersion}`)
+    notifySuccess(`已提交成果 ${created?.version || ''}（${created?.fileName || file.name}）`)
   } catch (error) {
     deliverError.value = error?.message || '提交成果失败'
   } finally {
     deliverSaving.value = false
+  }
+}
+
+async function downloadDeliverableFile(deliverable) {
+  if (!deliverable?.hasFile || downloadingId.value) return
+  downloadingId.value = deliverable.id
+  downloadError.value = ''
+  try {
+    const { blob, fileName } = await itemsApi.downloadDeliverable(deliverable.id)
+    const downloadName = fileName || deliverable.fileName || '成果附件'
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = downloadName
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+    notifySuccess(`已开始下载 ${downloadName}`)
+  } catch (error) {
+    downloadError.value = error?.message || '下载成果附件失败'
+    notifyError(downloadError.value)
+  } finally {
+    downloadingId.value = ''
   }
 }
 
@@ -1255,7 +1321,12 @@ watch(() => route.params.itemId, loadItem)
             </button>
           </header>
           <div class="panel-body panel-body--flush">
-            <div v-for="d in item.deliverables" :key="d.id || d.version" class="file-row">
+            <div
+              v-for="d in item.deliverables"
+              :key="d.id || d.version"
+              class="file-row"
+              :data-deliverable-id="d.id || undefined"
+            >
               <span class="file-kind">{{ d.version }}</span>
               <div class="file-main">
                 <div class="file-name">{{ d.name }}</div>
@@ -1264,6 +1335,21 @@ watch(() => route.params.itemId, loadItem)
                   <template v-if="d.size"> · {{ d.size }}</template>
                   <template v-if="d.notes"> · {{ d.notes }}</template>
                 </div>
+                <div v-if="d.hasFile" class="file-attach">
+                  <Icon name="file" :size="13" />
+                  <span class="file-attach-name">{{ d.fileName }}</span>
+                  <span class="file-attach-size">{{ d.fileSize }} B</span>
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost file-download-btn"
+                    data-action="download-deliverable"
+                    :disabled="downloadingId === d.id"
+                    @click="downloadDeliverableFile(d)"
+                  >
+                    {{ downloadingId === d.id ? '下载中…' : '下载附件' }}
+                  </button>
+                </div>
+                <span v-else class="file-legacy">仅元数据记录，无附件文件</span>
               </div>
               <StatusPill
                 :status="deliverableStatus(d.status).status"
@@ -1274,6 +1360,7 @@ watch(() => route.params.itemId, loadItem)
               <Icon name="file" :size="20" />
               尚未提交成果
             </div>
+            <p v-if="downloadError" class="form-error file-download-error" role="alert">{{ downloadError }}</p>
             </div>
           </section>
           <section class="panel ir-panel">
@@ -1752,7 +1839,12 @@ watch(() => route.params.itemId, loadItem)
             <span class="panel-note">验收人 {{ reviewerName }}</span>
           </header>
           <div class="panel-body panel-body--flush">
-            <div v-for="d in item.deliverables" :key="d.id || d.version" class="dl-row">
+            <div
+              v-for="d in item.deliverables"
+              :key="d.id || d.version"
+              class="dl-row"
+              :data-deliverable-id="d.id || undefined"
+            >
               <span class="dl-ver">{{ d.version }}</span>
               <div class="dl-main">
                 <div class="dl-name">{{ d.name }}</div>
@@ -1760,6 +1852,21 @@ watch(() => route.params.itemId, loadItem)
                   {{ personName(d.uploadedBy, '—') }} · {{ fmtDateTime(d.uploadedAt) }}
                   <template v-if="d.size"> · {{ d.size }}</template>
                 </div>
+                <div v-if="d.hasFile" class="file-attach">
+                  <Icon name="file" :size="13" />
+                  <span class="file-attach-name">{{ d.fileName }}</span>
+                  <span class="file-attach-size">{{ d.fileSize }} B</span>
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost file-download-btn"
+                    data-action="download-deliverable"
+                    :disabled="downloadingId === d.id"
+                    @click="downloadDeliverableFile(d)"
+                  >
+                    {{ downloadingId === d.id ? '下载中…' : '下载附件' }}
+                  </button>
+                </div>
+                <span v-else class="file-legacy">仅元数据记录，无附件文件</span>
               </div>
               <StatusPill
                 :status="deliverableStatus(d.status).status"
@@ -1770,6 +1877,7 @@ watch(() => route.params.itemId, loadItem)
               <Icon name="file" :size="20" />
               尚未提交成果
             </div>
+            <p v-if="downloadError" class="form-error file-download-error" role="alert">{{ downloadError }}</p>
           </div>
           <footer v-if="canWrite" class="dl-foot">
             <button class="btn btn--sm" :disabled="statusSaving" @click="openDeliver">提交成果</button>
@@ -2003,35 +2111,46 @@ watch(() => route.params.itemId, loadItem)
     </div>
 
     <!-- 提交成果弹层 -->
-    <div v-if="deliverOpen" class="modal-mask" @click.self="deliverOpen = false">
+    <div v-if="deliverOpen" class="modal-mask" @click.self="closeDeliver">
       <div class="modal">
         <header class="mo-head">
           <h3>提交交付成果</h3>
-          <button class="mo-x" @click="deliverOpen = false"><Icon name="x" :size="16" /></button>
+          <button class="mo-x" :disabled="deliverSaving" @click="closeDeliver"><Icon name="x" :size="16" /></button>
         </header>
         <div class="mo-body">
           <label class="label">成果名称</label>
-          <input v-model="deliverForm.name" class="field" placeholder="例如：登录态修复补丁.zip" />
+          <input v-model="deliverForm.name" class="field" data-field="deliver-name" placeholder="例如：登录态修复补丁.zip" />
           <div class="mo-grid">
             <div>
               <label class="label">版本</label>
-              <input class="field" :value="`v${(item.deliverables?.length || 0) + 1}`" disabled />
+              <input class="field" data-field="deliver-version" :value="`v${(item.deliverables?.length || 0) + 1}`" disabled />
             </div>
             <div>
-              <label class="label">大小（可选）</label>
-              <input v-model="deliverForm.size" class="field" placeholder="2.1 MB" />
+              <label class="label" for="deliver-file-input">成果文件（必填）</label>
+              <input
+                id="deliver-file-input"
+                ref="deliverFileInput"
+                class="field deliver-file-input"
+                type="file"
+                data-field="deliver-file"
+                :disabled="deliverSaving"
+                @change="onDeliverFileChange"
+              />
             </div>
           </div>
+          <p class="deliver-file-hint">
+            {{ deliverFile ? `已选择：${deliverFile.name}（${deliverFile.size} B）` : '请选择要上传的真实成果文件，单个文件不超过 20 MB；空文件不会提交。' }}
+          </p>
           <label class="label">说明（可选）</label>
-          <textarea v-model="deliverForm.notes" class="field" rows="3" placeholder="本次成果包含哪些变更…" />
+          <textarea v-model="deliverForm.notes" class="field" data-field="deliver-notes" rows="3" maxlength="2000" placeholder="本次成果包含哪些变更…" />
           <p v-if="deliverError" class="form-error">{{ deliverError }}</p>
           <div class="note note--info">
             <Icon name="link" :size="14" />
-            <span>提交后版本历史不可覆盖，验收人可在右栏勾选通过或退回。</span>
+            <span>文件按原始字节保存并独立鉴权下载；提交后版本历史不可覆盖，验收人可验收通过或退回。项目导出/备份不包含附件文件本体。</span>
           </div>
         </div>
         <footer class="mo-foot">
-          <button class="btn" @click="deliverOpen = false">取消</button>
+          <button class="btn" :disabled="deliverSaving" @click="closeDeliver">取消</button>
           <button class="btn btn--primary" :disabled="deliverSaving" @click="submitDeliverable">
             {{ deliverSaving ? '提交中…' : '提交成果' }}
           </button>
@@ -2809,6 +2928,59 @@ watch(() => route.params.itemId, loadItem)
   margin-top: 4px;
   font-size: 11px;
   color: var(--txt-3);
+}
+
+.file-attach {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--txt-2);
+}
+
+.file-attach-name {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--txt);
+}
+
+.file-attach-size {
+  color: var(--txt-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.file-download-btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.file-legacy {
+  display: inline-block;
+  margin-top: 7px;
+  font-size: 10.5px;
+  color: var(--txt-3);
+}
+
+.file-download-error {
+  padding: 8px 18px 12px;
+  margin: 0;
+}
+
+.deliver-file-input {
+  width: 100%;
+  padding: 7px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.deliver-file-hint {
+  margin: 8px 0 13px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--txt-3);
+  overflow-wrap: anywhere;
 }
 
 .change {

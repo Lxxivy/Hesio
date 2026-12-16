@@ -157,6 +157,21 @@ CREATE TABLE IF NOT EXISTS item_deliverables (
   INDEX idx_item_deliverables_item (item_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+-- FR-17：成果附件二进制元数据。附件表与交付物版本一对一并随交付物删除；
+-- 文件本体保存在 HESIO_FILES_DIR/deliverables，使用随机存储键，不可通过 URL 猜测。
+CREATE TABLE IF NOT EXISTS item_deliverable_files (
+  deliverable_id VARCHAR(64) PRIMARY KEY,
+  original_name  VARCHAR(255) NOT NULL,
+  mime_type      VARCHAR(100) NOT NULL,
+  file_size      BIGINT NOT NULL,
+  sha256         CHAR(64) NOT NULL,
+  storage_key    VARCHAR(80) NOT NULL,
+  created_at     VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_deliverable_file_deliverable FOREIGN KEY (deliverable_id) REFERENCES item_deliverables(id) ON DELETE CASCADE,
+  CONSTRAINT uq_deliverable_file_storage UNIQUE (storage_key),
+  CHECK (file_size >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE IF NOT EXISTS discussions (
   id                VARCHAR(64) PRIMARY KEY,
   project_id        VARCHAR(64) NOT NULL,
