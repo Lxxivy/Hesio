@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Hesio 端到端验证入口（Spring Boot + MySQL 8 栈）：
 //   一次性 E2E 库（hesio_test，重建后由服务端启动时建表 + seed）
-//   → 真实 Spring Boot jar（随机端口）→ 静态托管 + /api 反代 → API 契约 → 四条主流程 → headless Chrome 18 路由。
+//   → 真实 Spring Boot jar（随机端口）→ 静态托管 + /api 反代 → API 契约与各功能域用例 → 四条主流程
+//   → headless Chrome 18 路由渲染与贡献证据界面全流程检查。
 // 用法：node scripts/verify-e2e.mjs --local
 // 前置：MySQL 8 已在 127.0.0.1:3307 就绪（node scripts/dev-mysql.mjs）；JDK 21 可用（JAVA_HOME 或 PATH）。
 // 退出码：0 = 全部 PASS（或显式 SKIP）；1 = 存在 FAIL；2 = 参数错误。
@@ -43,6 +44,7 @@ import { runImpactChecks } from './e2e/impact-checks.mjs';
 import { runArchiveChecks } from './e2e/archive-checks.mjs';
 import { runArchiveCloseoutChecks } from './e2e/archive-closeout-checks.mjs';
 import { runLifecycleChecks } from './e2e/lifecycle-checks.mjs';
+import { runPlanVersionChecks } from './e2e/plan-version-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 
@@ -55,11 +57,12 @@ const USAGE = [
   '',
   '选项：',
   '  --local            本地模式：构建 server(Spring Boot jar)/web → 重建 hesio_test 库 → 启动真实服务端（随机端口）',
-  '                     → 启动静态托管 + /api 反向代理（等价 Nginx 同源部署）→ API 契约 → 四条主流程 → headless Chrome 渲染 18 路由',
+  '                     → 启动静态托管 + /api 反向代理（等价 Nginx 同源部署）→ API 契约与各功能域用例 → 四条主流程',
+  '                     → headless Chrome 18 路由渲染与贡献证据界面全流程检查',
   '  --api-base <url>   远程模式：对已启动的服务端执行 API 契约与主流程；ctx 数据会被写入，请仅指向一次性 seed 实例',
   '  --web-base <url>   远程模式：前端站点地址（/api 需同源可访问）；提供后执行浏览器渲染检查',
   '  --skip-build       跳过 server/web 构建，复用已有 jar 与 web/dist（仅 --local）',
-  '  --skip-ui          跳过 headless Chrome 渲染检查（API 契约 + 主流程仍执行）',
+  '  --skip-ui          跳过 headless Chrome 渲染与界面检查（API 契约 + 各功能域用例 + 主流程仍执行）',
   '  --report <file>    报告输出路径（默认 docs/design/verification.md）',
   '  --help, -h         显示本帮助',
   '',
@@ -150,7 +153,7 @@ function renderReport(meta) {
     lines.push('');
   }
   if (meta.runnerError) lines.push('## 运行器异常', '', '```', meta.runnerError, '```', '');
-  lines.push('> 本报告由 `node scripts/verify-e2e.mjs --local` 自动生成；覆盖 API 契约、四条主流程、AI 提取与协作、FR-01 成员管理、FR-10 贡献证据、FR-12 数据可携带与 18 路由 headless Chrome 渲染（含事项列表、自由画布、数据面板、项目成员与贡献确认页）。');
+  lines.push('> 本报告由 `node scripts/verify-e2e.mjs --local` 自动生成；覆盖 API 契约、四条主流程、AI 任务提取与协作、FR-01 成员管理、FR-05 项目资料库、FR-06 自由画布、FR-07 影响视野、FR-08 事项取消与重开、FR-09 计划版本与依赖变更、FR-10 贡献证据、FR-11 通知与订阅、FR-12 数据可携带/归档只读与结项处置、FR-13 数据约束，以及 26 项 headless Chrome 页面/界面检查（含 18 路由渲染、设置页、事项列表、自由画布、项目成员与贡献证据界面全流程）。');
   return { markdown: lines.join('\n'), counts, exitCode };
 }
 
@@ -399,17 +402,19 @@ async function main() {
     await runArchiveCloseoutChecks();
     // --- FR-08 事项取消与重开（detach/retain 下游 / 阻塞清理 / 重开依赖重算 / 取消阻塞通知 / 历史审计）
     await runLifecycleChecks();
-    // --- 四条主流程 ---
+    // --- FR-09 计划版本与基线重核（批准快照 / 基线陈旧拦截 / rebase 保留意图 / 依赖差异与审计）
+    await runPlanVersionChecks();
+    // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
     if (opts.skipUi) {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 20 路由渲染检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约与主流程已执行）');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染与界面检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约、各功能域用例与主流程已执行）');
     } else if (uiReady) {
       await runUiChecks();
       // --- FR-10 贡献证据真实浏览器界面全流程（提交/生成/确认/异议/补充/更正/只读/筛选/CSV/通知） ---
       await runContribUiChecks();
     } else {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 20 路由渲染检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }
   } catch (error) {
     if (error instanceof StopRun) {

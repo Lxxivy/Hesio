@@ -45,6 +45,7 @@ public class DatabaseInitializer {
     @PostConstruct
     public void init() throws Exception {
         runSchema();
+        migratePlanChangeColumns();
         migrateNotificationColumns();
         migrateItemColumns();
         migrateItemStatusCheck();
@@ -54,6 +55,26 @@ public class DatabaseInitializer {
         migrateAuditActionCheck();
         createTriggers();
         if (seedEnabled) seedIfEmpty();
+    }
+
+    /**
+     * FR-09 计划版本：旧库 change_requests 没有基线/生效版本列。
+     * 新库 schema.sql 已包含，旧库幂等补列；历史申请保持 NULL（按旧快照兼容审批）。
+     */
+    private void migratePlanChangeColumns() {
+        Map<String, String> columns = new LinkedHashMap<>();
+        columns.put("baseline_version", "INT NULL");
+        columns.put("applied_version", "INT NULL");
+        for (Map.Entry<String, String> col : columns.entrySet()) {
+            Integer exists = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                            + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'change_requests' AND COLUMN_NAME = ?",
+                    Integer.class, col.getKey());
+            if (exists == null || exists == 0) {
+                jdbc.execute("ALTER TABLE change_requests ADD COLUMN " + col.getKey() + " " + col.getValue());
+                log.info("migrated change_requests: added {} column", col.getKey());
+            }
+        }
     }
 
     /**

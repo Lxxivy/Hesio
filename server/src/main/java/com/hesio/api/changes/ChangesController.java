@@ -98,6 +98,22 @@ public class ChangesController {
         return decide(changeId, "reject", body, req);
     }
 
+    /** Applicant (or project owner) confirms the applications against the newest plan baseline. */
+    @PostMapping("/changes/{changeId}/rebase")
+    public Map<String, Object> rebase(@PathVariable String changeId, HttpServletRequest req) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = changes.getChangeRow(changeId);
+        ProjectAccess pa = access.requireWritableProjectAccess(Json.str(row.get("project_id")), actor, WRITE_ROLES);
+        return changes.rebaseChangeRequest(actor, Json.str(row.get("id")), pa.project(), Web.ip(req));
+    }
+
+    @GetMapping("/projects/{projectId}/plan-versions")
+    public Map<String, Object> planVersions(@PathVariable String projectId) {
+        AuthUser actor = AuthContext.require();
+        ProjectAccess pa = access.requireProjectAccess(projectId, actor, READ_ROLES);
+        return changes.listPlanVersions(Json.str(pa.project().get("id")));
+    }
+
     private Map<String, Object> decide(String changeId, String decision, Map<String, Object> rawBody,
                                        HttpServletRequest req) {
         AuthUser actor = AuthContext.require();
@@ -371,6 +387,30 @@ public class ChangesController {
         parseNullableString(is, m, "dueDate", prefix + ".dueDate", patch);
         parseNullableInt(is, m, "startDay", prefix + ".startDay", patch);
         parseNullableInt(is, m, "endDay", prefix + ".endDay", patch);
+
+        if (m.containsKey("dependsOnItemIds")) {
+            Object rawDeps = m.get("dependsOnItemIds");
+            if (!(rawDeps instanceof List<?> depList)) {
+                is.typeIssue(prefix + ".dependsOnItemIds", "array", rawDeps);
+            } else {
+                if (depList.size() > 100) {
+                    is.add(prefix + ".dependsOnItemIds", "Too big: expected array to have <=100 items");
+                }
+                List<String> deps = new ArrayList<>();
+                for (int i = 0; i < depList.size(); i++) {
+                    Object d = depList.get(i);
+                    if (!(d instanceof String ds)) {
+                        is.typeIssue(prefix + ".dependsOnItemIds." + i, "string", d);
+                    } else if (ds.isEmpty()) {
+                        is.add(prefix + ".dependsOnItemIds." + i,
+                                "Too small: expected string to have >=1 characters");
+                    } else if (!deps.contains(ds)) {
+                        deps.add(ds);
+                    }
+                }
+                patch.put("dependsOnItemIds", deps);
+            }
+        }
         return patch;
     }
 

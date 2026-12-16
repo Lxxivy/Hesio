@@ -1242,3 +1242,80 @@ interface AuditLogDto {
 - 前端：`web/src/api/items.js` 的 `cancelItem/reopenItem`、`ItemDetailView.vue` 取消/重开弹层与只读/等待横幅、`StatusPill.vue` 已取消样式、`BoardView.vue` 只读已取消列，以及列表/时间轴/关系图/画布/工作台的状态与入口适配。
 - 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 125/125 通过。
 - 真实浏览器：`scripts/e2e/ui-lifecycle-checks.mjs` 独立运行于本地 dev 栈（`HESIO_API` / `HESIO_WEB` 可覆盖），注册隔离临时用户/项目并验证 28 项断言（owner 真实表单登录、空原因拦截、detach 默认/retain、取消后只读与验收不可点、下游等待警示、重开空值拦截/回待开始/重算提示、viewer 无写按钮与运行时零异常），截图输出 `.runtime/shots/lifecycle-*.png`。该 UI 专项不计入 `verify-e2e` 自动计数。
+
+## 22. 计划变更基线、版本快照与依赖校验（FR-09，`ChangesService`）
+
+计划变更仍是「先申请、审批通过后才生效」：申请冻结提出时的 `before` 快照和拟生效的 `after`；批准时若申请所依据的计划已变化则拒绝静默覆盖，由申请人或项目 owner 通过 rebase 在当前计划上重新核对同一组调整意图。每次批准统一写入事项、依赖和不可变计划版本；退回、驳回不改变当前计划，也不递增版本。
+
+### 22.1 端点与权限
+
+- **发起申请（增量字段）** `POST /api/changes`，仍为项目写角色可用、201 返回 `ChangeRequestDto`。请求体原有 `projectId`（或兼容 `project`）、`title`、`reason`、`items[]`、`reviewers[]` 约束不变；`items[]` 每项现除 `status/stageId/ownerId/dueDate/startDay/endDay` 外接受 `dependsOnItemIds`。创建时在锁内把 `baseline_version` 记为当前计划版本（首次为 0），并将 `before.items` 冻结为申请涉及事项的原快照、`after.items[].changes` 仅保存所申请字段。历史申请该列为 `NULL`，接口兼容读取。
+  - `dependsOnItemIds` 是可选的字符串数组（最多 100 项，元素为非空字符串、服务去重），语义是该事项**完整的期望前置集合**而非仅追加；省略字段表示不改该事项的依赖，空数组表示移除全部直接前置。仅在选择调整依赖时需传完整目标集合。
+  - 负责人必须是项目成员（可被指派角色），`stageId` 若提供且非空必须属于本项目；依赖必须属于同一项目且不能自依赖（`400 badRequest`）。若目标集合新增了当前已取消的前置（旧依赖集合已有该边则允许保留），返回 `409 invalid_transition`「已取消的事项不能作为新的前置依赖」。将多事项 patch 合并到当前完整依赖图后若出现有向环，返回 `409 dependency_cycle`「计划中的依赖关系形成环，无法提交」且不落库。校验在提交时和批准前各执行一次。
+  - 创建成功返回请求 DTO 并有 `audit` 发起记录；`baselineVersion` 随 DTO 暴露。`before/after` 的 `items[]` 每条含 `itemId/code/title/changes` 或 `after` 合并快照；文本摘要仍为原值/拟改值/影响说明。无效字段按既有 `400 validation_error` 与 `error.details[].path` 返回，参数失败不会插入申请或审计。
+- **读取申请** `GET /api/changes` / `GET /api/changes/{changeId}`：项目可读角色（`owner`/`member`/`viewer`）可见；返回新增字段 `baselineVersion`、`appliedVersion`、`currentVersion`、`baselineReview`。
+- **重新核对（rebase）** `POST /api/changes/{changeId}/rebase`，请求体可为空对象，成功 200 返回最新 `ChangeRequestDto`。仅项目写角色中**该申请的申请人或项目 owner** 可调用；其他写成员 `403 forbidden`「只有申请人或项目 owner 可以重新核对变更」；已非 `pending` 的申请 `409`「只有待审批的变更可以重新核对基线」。归档项目由统一归档保护返回 `409 project_archived` 且不写数据。服务在项目计划锁内重新读取当前完整计划，仅保留原 `after.items[].changes` 中的所申请字段与目标（不吸收审批期间别人对同一事项的改动作为本申请目标），按当前快照重算 `before/after`、影响与差异。任一目标事项已不存在返回 `409 plan_baseline_changed`「变更涉及的事项已不存在，请重新发起变更」。成功不生成新申请、不清空审批人、不生成版本；新增一条 `action="update"`、`targetType="change_request"`、`targetId=<申请ID>` 的审计，详述原因/基线从旧到新、涉及事项数。
+- **批准/退回/驳回（基线增量）** `POST /api/changes/{changeId}/approve|revise|reject` 权限、状态机和既有字段不变。批准前新增：若 `baseline_version != NULL` 且 `baselineReview.differences` 非空，返回 `409 plan_baseline_changed`「计划基线已变化，请先重新核对变更差异」，`error.details` 为 `{ message, baselineVersion, currentVersion, differences }`；不产生事项更新、通知、审计或新版本。无基线历史申请（`NULL`）不阻断。批准时再次校验完整目标依赖图，失败仍按 `400 badRequest` / `409` 原样回滚。
+- **计划版本列表** `GET /api/projects/{projectId}/plan-versions`，登录且为项目可读角色即可（非成员/未知项目 `403`，未登录 `401`）；返回 `{ currentVersion, total, versions[] }`，`versions` 按 `version DESC`。无版本时 `currentVersion=0, total=0, versions=[]`。每个版本项含 `id/projectId/version/changeRequestId/changeCode/changeTitle/summary/snapshot/createdBy:{ id,name,shortName? }/createdAt`；`changeRequestId` 可因原申请被删而 `NULL`（`ON DELETE SET NULL`）。
+
+### 22.2 计划版本数据与快照结构
+
+- **迁移（幂等）**：`change_requests` 增加可空 `baseline_version INT`、`applied_version INT`（旧行保持 `NULL`，不补写/不判定为陈旧）；`schema.sql` 与 `DatabaseInitializer` 对旧库检查 `information_schema.COLUMNS` 后补列。新表 `plan_versions`：
+
+```sql
+CREATE TABLE IF NOT EXISTS plan_versions (
+  id                VARCHAR(64) PRIMARY KEY,
+  project_id        VARCHAR(64) NOT NULL,
+  version           INT NOT NULL,
+  change_request_id VARCHAR(64) NULL,
+  snapshot_json     LONGTEXT NOT NULL,
+  summary_json      TEXT NULL,
+  created_by        VARCHAR(64) NULL,
+  created_at        VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_plan_versions_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_plan_versions_change FOREIGN KEY (change_request_id) REFERENCES change_requests(id) ON DELETE SET NULL,
+  CONSTRAINT fk_plan_versions_user FOREIGN KEY (created_by) REFERENCES users(id),
+  UNIQUE KEY uq_plan_versions_project_version (project_id, version),
+  INDEX idx_plan_versions_project (project_id, version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+```
+
+- **`snapshot`**：写入时读取项目全部事项（按 `code ASC, id ASC`）的正式计划字段，记录 `{ id, code, title, type, status, stageId, ownerId, reviewerId, dueDate, startDay, endDay, dependsOn[] }`；`dependsOn` 为依赖 ID 升序。该 JSON 是冻结副本，后续事项编辑、依赖增删、事项删除都不修改它，也不依赖快照回滚事项；它是可回看的计划版本历史，尚无「回滚到某版本」端点。
+- **`summary`**：`{ changeRequestId, code, title, appliedItems[], addedDependencies[], removedDependencies[], itemCount }`。`appliedItems` 为本次申请成功应用的事项 ID 列表；增/减依赖项各为 `{ itemId, dependsOnItemId }`；`itemCount` 为批准当下项目事项总数。版本号是项目序号 `COALESCE(MAX(version),0)+1`（首次批准为 `v1`）；计划锁在批准与 rebase 事务内串行化快照，不会跳号或生成重复版本。退回/驳回/仅 rebase 不写 `plan_versions`，`currentVersion` 只由批准推进。
+- **批准副作用与留痕**：批准在同一事务写入事项字段（负责人变更保留现有通知；状态变更遵守事项服务约束）、时间线 `UPDATE items.starty_day/end_day` 并记录审计、按目标集合替换依赖边（对每条新增/移除写 `action="update", targetType="item_dependency", targetId="<itemId>-><depId>"` 的审计），更新申请为 `approved`、`applied_version=新版本`、`decided_by/decided_at`，再插入 `plan_versions` 并记录批准审计（含应用事项数与生成版本）。批准向受影响事项负责人发送 `kind="change"` 通知（沿用去重/订阅规则），既有退回/驳回通知申请人规则不变。`plan_versions` 不保存尚未批准的变更。
+
+### 22.3 `baselineReview` 与差异定义
+
+- **字段**：`baselineVersion` 为申请冻结时版本（`null` 表示升级前历史申请）；`appliedVersion` 仅在已批准记录生成版本；`currentVersion` 是当前项目最大版本（无版本为 0）。`baselineReview = { legacy, pending, stale, baselineVersion, currentVersion, differences[] }`。
+  - `legacy` 当且仅当 `baselineVersion=null`（历史申请不参与基线阻断，只展示「历史申请 · 未记录基线」）；`pending` 当且仅当申请状态为 `pending`；`stale = pending && differences.length > 0`。
+  - 对非待审批申请，`differences` 固定为空数组（已批准/退回/驳回申请不再展示实时陈旧差异），`stale=false`。
+- **差异计算**：以申请冻结的 `before.items` 为基准与当前项目实时比较，先按 PLAN_FIELDS（`status, stageId, ownerId, reviewerId, dueDate, startDay, endDay, dependsOn`）逐项比较，再叠加版本差项。每个差异对象为 `{ itemId, code, title, field, before, current }`，`before` 为申请基线值、`current` 为当前实时值；旧快照若不含 `dependsOn` 字段则不比较依赖。依赖数组按 ID 排序后比较，日期/下标空值保持原样；不因对象键顺序产生伪差异。
+  - 若基线版本小于当前版本，首先加入一条版本差异：`{ itemId: null, code: null, title: "计划版本", field: "planVersion", before: baselineVersion, current: currentVersion }`。
+  - 若基准快照中的事项现已删除：`{ itemId, code, title, field: "item", before: "existed", current: null }`。若事项仍在但任一字段不同：`field` 为对应字段名。比较范围是申请冻结 `before.items` 中的事项及 PLAN_FIELDS；直接编辑不会推进 `plan_versions` 版本号，因此对冻结事项的字段变化即使版本号相同也会被识别为 `stale`。申请后新建且不在冻结 `before.items` 中的事项不列入差异；本申请只按自己的 `changes` 写入目标字段，不会覆盖新建事项或未申请的字段。`title/type` 属于版本快照的展示字段，不是本申请的变更字段，不参与陈旧差异比较。
+- **错误 details 示例**：`409 plan_baseline_changed` 的 `error.details` 直接包含 `baselineVersion`、`currentVersion` 与 `differences`：
+
+```json
+{
+  "code": "plan_baseline_changed",
+  "message": "计划基线已变化，请先重新核对变更差异",
+  "details": {
+    "message": "计划基线已变化，请先重新核对变更差异",
+    "baselineVersion": 1,
+    "currentVersion": 2,
+    "differences": [
+      { "itemId": null, "code": null, "title": "计划版本", "field": "planVersion", "before": 1, "current": 2 },
+      { "itemId": "itm_x", "code": "PRJ-0001", "title": "原事项标题", "field": "dueDate", "before": "2026-12-20", "current": "2026-12-24" }
+    ]
+  }
+}
+```
+
+- **重新核对后的 `before`** 为最新现状，`after` 仍按原 `changes` 目标字段合并；`baselineVersion=currentVersion`、`baselineReview.stale=false`。若审批人随后直接再改被覆盖字段，下一次 `GET`/批准会重新报告差异；`approved` 后 `baselineReview.stale=false` 且差异清空。
+
+### 22.4 前端接入与验证
+
+- **API 客户端**：`web/src/api/changes.js` 增加 `rebaseChange(changeId)`（POST rebase、空对象体）与 `listPlanVersions(projectId)`；既有 `getChange/listChanges` DTO 自动带新字段。
+- **页面**：`web/src/views/ChangeRequestView.vue` 详情顶部 `.pv-bar` 展示 `当前计划 vN`、待审批的 `申请基线 vX` 或 `历史申请 · 未记录基线`、已批准 `已应用为 vN`、一致/陈旧提示；`baselineReview.stale` 时 `.baseline-alert[role=alert]` 列出 `.baseline-diffs/.baseline-diff-item`，`canRebase` 为申请人或 owner 时出现 `.btn-rebase`，按钮文案为「按当前计划重新核对」，其余写角色看到 `.baseline-hint`（提示等待申请人或 owner 核对）。rebase 调用成功后以返回 DTO 刷新并把基线条带置为一致；失败内联错误保留详情。版本历史位于详情下部 `<section class="block version-history">` 的 `.pv-history/.pv-entry` 列表（仅已有版本时显示），展示每个版本的 v 号、来源申请编号/标题、创建人与时间、`pv-summary` 摘要；展开 `.pv-details` 可查看 `snapshot` 每个事项的编号/标题/状态/负责人及依赖（`dependsOn` 为空显示无前置）。申请表单对每个目标事项提供依赖选择器 `.dep-builder-row/.dep-builder-item`：勾选事项后先加载其现有前置并显示 `.dep-builder-status`，失败显示 `.dep-builder-error[role=alert]` 且禁用选择器；加载完成后 `.dep-chip.is-original`（带 `.dep-chip-mark`「已有」）列出全部现有前置，可用 `.dep-chip-x` 移除，也可通过 `.create-dep-select` 添加新增前置（带 `+` 标记）；未改动不显示 `.dep-builder-note`，有变动时提示依赖调整将在提交后进入待审批、批准时统一校验并生效。表单提交完整目标集合 `items[].dependsOnItemIds`（包括空数组以清空前置），批准后依赖才真正生效。
+- **路由/权限**：计划版本列表在变更页内展示，无需新路由；只读 viewer 可读版本历史但所有决策、rebase 和创建入口仍受项目写角色约束。归档只读屏障沿用统一服务端规则。
+- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 130 项全 PASS（130/130/0 SKIP）。
+- **真实浏览器专项**：`scripts/e2e/ui-plan-version-checks.mjs` 面向本地 dev 栈的隔离临时账号/项目，通过真实登录、页面操作和 API 辅助验证：发起带依赖申请、待审批基线与版本条、审批生成 v1 及历史快照、直接编辑/批准造成基线陈旧差异提示、member 只读/owner rebase、批准生成 v2 后 v1 冻结、退回不升版；并回归「保留已有前置并追加新前置」和「仅移除已有前置」两条增量编辑路径，确认提交完整目标集合、批准后的依赖与版本摘要一致。脚本共 36 条断言全 PASS 并输出 12 张截图到 `.runtime/shots/plan-version-*.png`，不并入 `verify-e2e` 自动计数。运行环境变量、隔离账号与清理方式遵循其他 UI 专项脚本约定。

@@ -192,6 +192,8 @@ CREATE TABLE IF NOT EXISTS change_requests (
   status         VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'revise', 'rejected')),
   before_json    TEXT NOT NULL DEFAULT ('{}'),
   after_json     TEXT NOT NULL DEFAULT ('{}'),
+  baseline_version INT NULL,
+  applied_version INT NULL,
   reason         TEXT,
   impact         TEXT,
   reviewers_json TEXT NOT NULL DEFAULT ('[]'),
@@ -213,6 +215,24 @@ CREATE TABLE IF NOT EXISTS change_request_items (
   CONSTRAINT fk_cri_change FOREIGN KEY (change_request_id) REFERENCES change_requests(id) ON DELETE CASCADE,
   CONSTRAINT fk_cri_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE,
   INDEX idx_change_request_items_item (item_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- FR-09 计划版本历史：每次批准一份计划变更，保存一份统一生效后的完整计划快照。
+-- version 在项目内从 1 递增；change_requests.baseline_version 记录申请所依据的版本。
+CREATE TABLE IF NOT EXISTS plan_versions (
+  id                VARCHAR(64) PRIMARY KEY,
+  project_id        VARCHAR(64) NOT NULL,
+  version           INT NOT NULL,
+  change_request_id VARCHAR(64) NULL,
+  snapshot_json     LONGTEXT NOT NULL,
+  summary_json      TEXT NULL,
+  created_by        VARCHAR(64) NULL,
+  created_at        VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_plan_versions_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_plan_versions_change FOREIGN KEY (change_request_id) REFERENCES change_requests(id) ON DELETE SET NULL,
+  CONSTRAINT fk_plan_versions_user FOREIGN KEY (created_by) REFERENCES users(id),
+  UNIQUE KEY uq_plan_versions_project_version (project_id, version),
+  INDEX idx_plan_versions_project (project_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS contribution_rows (

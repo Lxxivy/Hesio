@@ -37,3 +37,13 @@ export function reviseChange(changeId, payload) {
 export function rejectChange(changeId, payload) {
   return http.post(endpoints.changes.reject(changeId), payload)
 }
+
+/** 待审批变更按最新计划基线重新核对（申请人或项目 owner）。 */
+export function rebaseChange(changeId) {
+  return http.post(`/changes/${encodeURIComponent(changeId)}/rebase`, {})
+}
+
+/** 项目已生效的计划版本及快照（只读成员也可查看）。 */
+export function listPlanVersions(projectId) {
+  return http.get(`/projects/${encodeURIComponent(projectId)}/plan-versions`)
+}
