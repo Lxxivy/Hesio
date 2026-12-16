@@ -3,6 +3,7 @@ package com.hesio.api.changes;
 import com.hesio.common.ApiException;
 import com.hesio.common.AuthContext;
 import com.hesio.common.AuthUser;
+import com.hesio.common.CalendarDates;
 import com.hesio.common.Json;
 import com.hesio.common.Maps;
 import com.hesio.common.ProjectAccess;
@@ -384,7 +385,13 @@ public class ChangesController {
             }
         }
 
-        parseNullableString(is, m, "dueDate", prefix + ".dueDate", patch);
+        if (m.containsKey("dueDate")) {
+            parseNullableString(is, m, "dueDate", prefix + ".dueDate", patch);
+            Object dueDate = patch.get("dueDate");
+            if (dueDate instanceof String s && !CalendarDates.isValid(s)) {
+                is.add(prefix + ".dueDate", "日期须为有效的 YYYY-MM-DD");
+            }
+        }
         parseNullableInt(is, m, "startDay", prefix + ".startDay", patch);
         parseNullableInt(is, m, "endDay", prefix + ".endDay", patch);
 

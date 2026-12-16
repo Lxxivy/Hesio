@@ -51,7 +51,7 @@ pnpm run dev            # 起本地 MySQL(3307，若未运行) + Spring Boot(300
 - 本地访问：<http://127.0.0.1:5175>（Vite 把 `/api` 代理到 3001）。
 - 默认空库：`HESIO_SEED` 默认 `false`，启动后没有任何账号与业务数据，请在登录页「注册新账号」创建自己的账号。
 - 演示账号（仅当 `HESIO_SEED=true` 且 `users` 表为空启动时写入）：`chen` / `zhou` / `zhao` / `li` / `wang` / `lin`，密码均为 `demo1234`（`agent` 是智能体成员，不可登录）。
-- 一键端到端验证：`pnpm test`（即 `node scripts/verify-e2e.mjs --local`）——会构建前后端、重建一次性库 `hesio_test`、随机端口起 jar、静态托管 dist 并做同源反代冒烟，依次运行 API 契约（API-01 起全部 34 项）、四条主流程（FLOW-A～D）、FR-17 成果附件（DF-01～DF-04，隔离临时 `HESIO_FILES_DIR`）及无头浏览器 UI 路由与 `UI-DELIVERABLE`（最新共 148 项），结果写入 `docs/design/verification.md`。只验 API 可加 `--skip-ui`，复用已构建产物加 `--skip-build`。
+- 一键端到端验证：`pnpm test`（即 `node scripts/verify-e2e.mjs --local`）——会构建前后端、重建一次性库 `hesio_test`、随机端口起 jar、静态托管 dist 并做同源反代冒烟，依次运行 API 契约（API-01 起全部 34 项）、各业务域回归（含 FR-17 成果附件 DF-01～DF-04，隔离临时 `HESIO_FILES_DIR`；日期合法性 DATE-01）、四条主流程（FLOW-A～D）及无头浏览器 UI 路由与 `UI-DELIVERABLE`（最新共 149 项），结果写入 `docs/design/verification.md`。只验 API 可加 `--skip-ui`，复用已构建产物加 `--skip-build`。
 
 ## 4. 服务器部署（手工步骤）
 

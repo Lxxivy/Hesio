@@ -4,6 +4,7 @@ import com.hesio.api.items.ItemsService;
 import com.hesio.common.ApiException;
 import com.hesio.common.AuthContext;
 import com.hesio.common.AuthUser;
+import com.hesio.common.CalendarDates;
 import com.hesio.common.ProjectAccessService;
 import com.hesio.common.Web;
 import jakarta.servlet.http.HttpServletRequest;
@@ -46,7 +47,6 @@ public class ProjectsController {
     private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
     private static final List<String> AUDIT_ACTIONS = List.of(
             "create", "update", "accept", "reject", "approve", "block", "archive", "login", "logout");
-    private static final Pattern DATE = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
     private static final Pattern PROJECT_KEY = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9-]{0,23}$");
 
     private final ProjectsService projects;
@@ -349,11 +349,11 @@ public class ProjectsController {
         out.put("color", color);
 
         String startDate = str(v, "startDate", raw, "startDate", false, true, false);
-        if (startDate != null && !DATE.matcher(startDate).matches()) v.add("startDate", "日期格式应为 YYYY-MM-DD");
+        if (startDate != null && !CalendarDates.isValid(startDate)) v.add("startDate", "日期须为有效的 YYYY-MM-DD");
         out.put("startDate", startDate);
 
         String dueDate = str(v, "dueDate", raw, "dueDate", false, true, false);
-        if (dueDate != null && !DATE.matcher(dueDate).matches()) v.add("dueDate", "日期格式应为 YYYY-MM-DD");
+        if (dueDate != null && !CalendarDates.isValid(dueDate)) v.add("dueDate", "日期须为有效的 YYYY-MM-DD");
         out.put("dueDate", dueDate);
 
         List<?> stagesArr = arrVal(v, "stages", raw, "stages", false, false);
@@ -410,12 +410,12 @@ public class ProjectsController {
         }
         if (raw.containsKey("startDate")) {
             String startDate = str(v, "startDate", raw, "startDate", false, true, false);
-            if (startDate != null && !DATE.matcher(startDate).matches()) v.add("startDate", "日期格式应为 YYYY-MM-DD");
+            if (startDate != null && !CalendarDates.isValid(startDate)) v.add("startDate", "日期须为有效的 YYYY-MM-DD");
             out.put("startDate", startDate);
         }
         if (raw.containsKey("dueDate")) {
             String dueDate = str(v, "dueDate", raw, "dueDate", false, true, false);
-            if (dueDate != null && !DATE.matcher(dueDate).matches()) v.add("dueDate", "日期格式应为 YYYY-MM-DD");
+            if (dueDate != null && !CalendarDates.isValid(dueDate)) v.add("dueDate", "日期须为有效的 YYYY-MM-DD");
             out.put("dueDate", dueDate);
         }
         if (raw.containsKey("currentStage")) {
@@ -481,7 +481,7 @@ public class ProjectsController {
         out.put("reviewerId", reviewerId);
 
         String dueDate = str(v, "dueDate", raw, "dueDate", false, true, false);
-        if (dueDate != null && !DATE.matcher(dueDate).matches()) v.add("dueDate", "日期格式应为 YYYY-MM-DD");
+        if (dueDate != null && !CalendarDates.isValid(dueDate)) v.add("dueDate", "日期须为有效的 YYYY-MM-DD");
         out.put("dueDate", dueDate);
 
         Boolean blocked = boolVal(v, "blocked", raw, "blocked", false, false);

@@ -4,6 +4,7 @@ import com.hesio.api.notifications.NotificationsService;
 import com.hesio.common.ApiException;
 import com.hesio.common.AuthContext;
 import com.hesio.common.AuthUser;
+import com.hesio.common.CalendarDates;
 import com.hesio.common.Json;
 import com.hesio.common.Web;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,7 +29,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 /**
  * Items HTTP API — port of modules/items/routes.ts (all under /api).
@@ -44,7 +44,6 @@ public class ItemsController {
     private static final List<String> ITEM_QUERY_STATUSES = List.of("draft", "todo", "doing", "review", "done", "cancelled");
     private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
     private static final List<String> DELIVERABLE_STATUSES = List.of("draft", "submitted", "accepted", "rejected");
-    private static final Pattern DATE = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
 
     private final ItemsService items;
     private final ImpactService impactService;
@@ -363,7 +362,7 @@ public class ItemsController {
         out.put("reviewerId", reviewerId);
 
         String dueDate = str(v, "dueDate", raw, "dueDate", false, true, false);
-        if (dueDate != null && !DATE.matcher(dueDate).matches()) v.add("dueDate", "日期格式应为 YYYY-MM-DD");
+        if (dueDate != null && !CalendarDates.isValid(dueDate)) v.add("dueDate", "日期须为有效的 YYYY-MM-DD");
         out.put("dueDate", dueDate);
 
         Boolean blocked = boolVal(v, "blocked", raw, "blocked", false, false);
@@ -425,7 +424,7 @@ public class ItemsController {
         }
         if (raw.containsKey("dueDate")) {
             String dd = str(v, "dueDate", raw, "dueDate", false, true, false);
-            if (dd != null && !DATE.matcher(dd).matches()) v.add("dueDate", "日期格式应为 YYYY-MM-DD");
+            if (dd != null && !CalendarDates.isValid(dd)) v.add("dueDate", "日期须为有效的 YYYY-MM-DD");
             out.put("dueDate", dd);
         }
         if (raw.containsKey("tags")) {

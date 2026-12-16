@@ -3,6 +3,7 @@ package com.hesio.api.discussions;
 import com.hesio.common.ApiException;
 import com.hesio.common.AuthContext;
 import com.hesio.common.AuthUser;
+import com.hesio.common.CalendarDates;
 import com.hesio.common.Json;
 import com.hesio.common.Maps;
 import com.hesio.common.ProjectAccess;
@@ -384,6 +385,8 @@ public class DiscussionsController {
                 is.typeIssue("dueDate", "string", rawDue);
             } else if (ds.isEmpty()) {
                 is.add("dueDate", "Too small: expected string to have >=1 characters");
+            } else if (!CalendarDates.isValid(ds)) {
+                is.add("dueDate", "日期须为有效的 YYYY-MM-DD");
             } else {
                 dueDate = ds;
             }

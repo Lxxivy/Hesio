@@ -48,6 +48,7 @@ import { runLifecycleChecks } from './e2e/lifecycle-checks.mjs';
 import { runPlanVersionChecks } from './e2e/plan-version-checks.mjs';
 import { runDepartmentsChecks } from './e2e/departments-checks.mjs';
 import { runDeliverableFileChecks } from './e2e/deliverable-file-checks.mjs';
+import { runDateChecks } from './e2e/date-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 import { runDeliverableUiChecks } from './e2e/ui-deliverable-checks.mjs';
@@ -416,6 +417,8 @@ async function main() {
     await runDepartmentsChecks();
     // --- FR-17 成果附件（上传持久化 / 独立鉴权下载 / 旧版本不可覆盖 / 权限与归档 / 大小边界） ---
     await runDeliverableFileChecks();
+    // --- 日期输入可靠性（项目/事项/规划变更：拒绝不存在的日历日，真实闰日与 null 保持可用） ---
+    await runDateChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
