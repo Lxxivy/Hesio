@@ -102,6 +102,7 @@ public class DatabaseInitializer {
         Map<String, String> columns = new LinkedHashMap<>();
         columns.put("parent_id", "VARCHAR(64) NULL");
         columns.put("waiting_on", "VARCHAR(200) NULL");
+        columns.put("block_release_condition", "TEXT NULL");
         columns.put("cancel_reason", "TEXT NULL");
         columns.put("cancelled_at", "VARCHAR(32) NULL");
         columns.put("cancelled_by", "VARCHAR(64) NULL");

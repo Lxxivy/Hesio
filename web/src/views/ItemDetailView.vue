@@ -474,17 +474,24 @@ async function submitReopen() {
 const blockOpen = ref(false)
 const blockReason = ref('')
 const blockWaitingOn = ref('')
+const blockReleaseCondition = ref('')
 const blockError = ref('')
 const blockSaving = ref(false)
+const unblockOpen = ref(false)
+const unblockEvidence = ref('')
+const unblockError = ref('')
 
 function openBlock() {
   if (!item.value || !canWrite.value) return
   if (item.value.blocked) {
-    unblock()
+    unblockEvidence.value = ''
+    unblockError.value = ''
+    unblockOpen.value = true
     return
   }
   blockReason.value = ''
   blockWaitingOn.value = ''
+  blockReleaseCondition.value = ''
   blockError.value = ''
   blockOpen.value = true
 }
@@ -496,9 +503,14 @@ async function submitBlock() {
     blockError.value = '请填写阻塞原因'
     return
   }
+  const releaseCondition = blockReleaseCondition.value.trim()
+  if (!releaseCondition) {
+    blockError.value = '请填写解除条件'
+    return
+  }
   blockSaving.value = true
   try {
-    const payload = { reason }
+    const payload = { reason, releaseCondition }
     if (blockWaitingOn.value.trim()) payload.waitingOn = blockWaitingOn.value.trim()
     await itemsApi.blockItem(item.value.id, payload)
     blockOpen.value = false
@@ -511,13 +523,21 @@ async function submitBlock() {
   }
 }
 
-async function unblock() {
+async function submitUnblock() {
   if (!item.value || blockSaving.value || !canWrite.value) return
+  const evidence = unblockEvidence.value.trim()
+  if (!evidence) {
+    unblockError.value = '请填写解除依据'
+    return
+  }
   blockSaving.value = true
   try {
-    await itemsApi.unblockItem(item.value.id)
+    await itemsApi.unblockItem(item.value.id, { evidence })
+    unblockOpen.value = false
     await refreshItem()
     notifySuccess('阻塞已解除')
+  } catch (error) {
+    unblockError.value = error?.message || '解除阻塞失败'
   } finally {
     blockSaving.value = false
   }
@@ -1827,6 +1847,10 @@ watch(() => route.params.itemId, loadItem)
               <p v-if="item.waitingOn" class="bc-waiting">
                 <span>等待</span>{{ item.waitingOn }}
               </p>
+              <p v-if="item.releaseCondition" class="bc-release">
+                <span>解除条件</span>{{ item.releaseCondition }}
+              </p>
+              <p v-else class="bc-release bc-release--missing"><span>解除条件</span>登记时未填写解除条件</p>
               <button v-if="canWrite" class="btn btn--sm" :disabled="blockSaving" @click="openBlock">解除阻塞</button>
             </div>
           </div>
@@ -2170,12 +2194,38 @@ watch(() => route.params.itemId, loadItem)
           <textarea v-model="blockReason" class="field" rows="3" placeholder="例如：等待第三方接口联调结果" />
           <label class="label">等待谁（可选）</label>
           <input v-model="blockWaitingOn" class="field" placeholder="例如：李思远 / 供应商" />
+          <label class="label">解除条件（必填）</label>
+          <textarea v-model="blockReleaseCondition" class="field block-release-condition" rows="2" maxlength="1000"
+                    placeholder="满足什么条件、由谁确认后可以继续？" />
           <p v-if="blockError" class="form-error">{{ blockError }}</p>
         </div>
         <footer class="mo-foot">
           <button class="btn" @click="blockOpen = false">取消</button>
           <button class="btn btn--primary" :disabled="blockSaving" @click="submitBlock">
             {{ blockSaving ? '保存中…' : '登记阻塞' }}
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- 解除阻塞弹层：解除前必须登记依据，成功后依据留在审计与贡献记录中 -->
+    <div v-if="unblockOpen" class="modal-mask" @click.self="unblockOpen = false">
+      <div class="modal" role="dialog" aria-label="解除阻塞">
+        <header class="mo-head">
+          <h3>解除阻塞</h3>
+          <button class="mo-x" @click="unblockOpen = false"><Icon name="x" :size="16" /></button>
+        </header>
+        <div class="mo-body">
+          <p class="unblock-hint">解除后将清空当前阻塞信息并通知负责人；依据会永久保留在审计记录中。</p>
+          <label class="label">解除依据（必填）</label>
+          <textarea v-model="unblockEvidence" class="field unblock-evidence" rows="3" maxlength="1000"
+                    placeholder="写明解除条件的核实结果、验证方式或对应成果" />
+          <p v-if="unblockError" class="form-error">{{ unblockError }}</p>
+        </div>
+        <footer class="mo-foot">
+          <button class="btn" @click="unblockOpen = false">取消</button>
+          <button class="btn btn--primary" :disabled="blockSaving" @click="submitUnblock">
+            {{ blockSaving ? '提交中…' : '确认解除' }}
           </button>
         </footer>
       </div>
@@ -3174,6 +3224,43 @@ watch(() => route.params.itemId, loadItem)
   flex: 0 0 auto;
   font-size: 10.5px;
   color: var(--txt-3);
+}
+
+.block-card .bc-release {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--bg-card);
+  color: var(--txt-2);
+  white-space: pre-wrap;
+}
+
+.bc-release span {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--txt-3);
+}
+
+.block-card .bc-release--missing {
+  color: var(--txt-3);
+}
+
+.unblock-hint {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  color: var(--txt-2);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.block-release-condition,
+.unblock-evidence {
+  resize: vertical;
+  min-height: 64px;
 }
 
 .mini-contrib {

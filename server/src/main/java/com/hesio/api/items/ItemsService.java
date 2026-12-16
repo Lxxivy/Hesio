@@ -290,6 +290,7 @@ public class ItemsService {
         out.put("blocked", Json.bool(row.get("blocked")));
         out.put("blockReason", row.get("block_reason"));
         out.put("waitingOn", Json.bool(row.get("blocked")) ? row.get("waiting_on") : null);
+        out.put("releaseCondition", Json.bool(row.get("blocked")) ? row.get("block_release_condition") : null);
         out.put("cancelReason", row.get("cancel_reason"));
         out.put("cancelledAt", row.get("cancelled_at"));
         String cancelledBy = Json.str(row.get("cancelled_by"));
@@ -592,7 +593,7 @@ public class ItemsService {
             detached = jdbc.update("DELETE FROM item_dependencies WHERE depends_on_item_id = ?", itemId);
         }
         String now = Ids.nowIso();
-        jdbc.update("UPDATE items SET status = 'cancelled', blocked = 0, block_reason = NULL, waiting_on = NULL, "
+        jdbc.update("UPDATE items SET status = 'cancelled', blocked = 0, block_reason = NULL, waiting_on = NULL, block_release_condition = NULL, "
                         + "cancel_reason = ?, cancelled_at = ?, cancelled_by = ?, reopened_at = NULL, updated_at = ? "
                         + "WHERE id = ?", reason, now, actor.id, now, itemId);
         Map<String, Object> updated = requireItem(itemId);
@@ -631,7 +632,7 @@ public class ItemsService {
         }
         List<Map<String, Object>> affected = directDownstream(itemId);
         String now = Ids.nowIso();
-        jdbc.update("UPDATE items SET status = 'todo', blocked = 0, block_reason = NULL, waiting_on = NULL, "
+        jdbc.update("UPDATE items SET status = 'todo', blocked = 0, block_reason = NULL, waiting_on = NULL, block_release_condition = NULL, "
                         + "cancel_reason = NULL, cancelled_at = NULL, cancelled_by = NULL, reopened_at = ?, updated_at = ? "
                         + "WHERE id = ?", now, now, itemId);
         Map<String, Object> updated = requireItem(itemId);
@@ -728,6 +729,7 @@ public class ItemsService {
         m.put("blocked", Json.bool(row.get("blocked")));
         m.put("blockReason", row.get("block_reason"));
         m.put("waitingOn", row.get("waiting_on"));
+        m.put("releaseCondition", row.get("block_release_condition"));
         m.put("tags", Json.readList(Json.str(row.get("tags"))));
         return m;
     }
@@ -964,7 +966,7 @@ public class ItemsService {
 
     @Transactional
     public Map<String, Object> blockItem(AuthUser actor, Map<String, Object> item,
-                                         String reason, String waitingOn, String ip) {
+                                         String reason, String waitingOn, String releaseCondition, String ip) {
         assertNotCancelled(item);
         if (Json.bool(item.get("blocked"))) throw ApiException.conflict("事项已处于阻塞状态");
         String itemId = Json.str(item.get("id"));
@@ -972,21 +974,23 @@ public class ItemsService {
         String code = Json.str(item.get("code"));
         String title = Json.str(item.get("title"));
         String waiting = (waitingOn == null || waitingOn.isEmpty()) ? null : waitingOn;
-        jdbc.update("UPDATE items SET blocked = 1, block_reason = ?, waiting_on = ?, updated_at = ? WHERE id = ?",
-                reason, waiting, Ids.nowIso(), itemId);
+        String release = (releaseCondition == null || releaseCondition.isEmpty()) ? null : releaseCondition;
+        jdbc.update("UPDATE items SET blocked = 1, block_reason = ?, waiting_on = ?, block_release_condition = ?, updated_at = ? WHERE id = ?",
+                reason, waiting, release, Ids.nowIso(), itemId);
         Map<String, Object> updated = requireItem(itemId);
 
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("blocked", true);
         after.put("blockReason", reason);
         after.put("waitingOn", waiting);
+        after.put("releaseCondition", release);
         after.put("status", item.get("status"));
         audit.recordDiff(
                 AuditEntry.of(actor.id, actor.name, "block", code + " · " + title)
                         .target("item", itemId, code + " · " + title)
                         .project(projectId).ip(ip),
                 "登记阻塞",
-                Maps.of("blocked", false, "blockReason", item.get("block_reason"), "waitingOn", null),
+                Maps.of("blocked", false, "blockReason", item.get("block_reason"), "waitingOn", null, "releaseCondition", null),
                 after, null);
         Map<String, Object> dto = toItemDto(updated);
         notifications.notifyItemBlocked(actor, dto, true, reason);
@@ -995,25 +999,36 @@ public class ItemsService {
 
     /** Returns null when the item was not blocked (already unblocked). */
     @Transactional
-    public Map<String, Object> unblockItem(AuthUser actor, Map<String, Object> item, String ip) {
+    public Map<String, Object> unblockItem(AuthUser actor, Map<String, Object> item, String evidence, String ip) {
         assertNotCancelled(item);
         if (!Json.bool(item.get("blocked"))) return null;
+        String releaseCondition = Json.str(item.get("block_release_condition"));
+        if (evidence == null && releaseCondition != null && !releaseCondition.isBlank()) {
+            throw ApiException.of(409, "release_evidence_required", "该阻塞登记了解除条件，请填写解除依据后再解除");
+        }
         String itemId = Json.str(item.get("id"));
         String projectId = Json.str(item.get("project_id"));
         String code = Json.str(item.get("code"));
         String title = Json.str(item.get("title"));
-        jdbc.update("UPDATE items SET blocked = 0, block_reason = NULL, waiting_on = NULL, updated_at = ? WHERE id = ?",
+        jdbc.update("UPDATE items SET blocked = 0, block_reason = NULL, waiting_on = NULL, block_release_condition = NULL, updated_at = ? WHERE id = ?",
                 Ids.nowIso(), itemId);
         Map<String, Object> updated = requireItem(itemId);
 
+        Map<String, Object> extra = null;
+        if (evidence != null) {
+            extra = new LinkedHashMap<>();
+            extra.put("releaseEvidence", evidence);
+        }
         audit.recordDiff(
                 AuditEntry.of(actor.id, actor.name, "update", code + " · " + title)
                         .target("item", itemId, code + " · " + title)
                         .project(projectId).ip(ip),
                 "解除阻塞",
-                Maps.of("blocked", true, "blockReason", item.get("block_reason"), "waitingOn", item.get("waiting_on")),
-                Maps.of("blocked", false, "blockReason", null, "waitingOn", null, "status", item.get("status")),
-                null);
+                Maps.of("blocked", true, "blockReason", item.get("block_reason"), "waitingOn", item.get("waiting_on"),
+                        "releaseCondition", releaseCondition),
+                Maps.of("blocked", false, "blockReason", null, "waitingOn", null, "releaseCondition", null,
+                        "status", item.get("status")),
+                extra);
         Map<String, Object> dto = toItemDto(updated);
         notifications.notifyItemBlocked(actor, dto, false, null);
         return dto;

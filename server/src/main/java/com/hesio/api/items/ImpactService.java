@@ -60,6 +60,7 @@ public class ImpactService {
         boolean blocked;
         String blockReason;
         String waitingOn;
+        String releaseCondition;
 
         boolean isDone() {
             return "done".equals(status);
@@ -102,6 +103,7 @@ public class ImpactService {
             m.put("blocked", blocked);
             m.put("blockReason", blocked ? blockReason : null);
             m.put("waitingOn", blocked ? waitingOn : null);
+            m.put("releaseCondition", blocked ? releaseCondition : null);
             return m;
         }
     }
@@ -195,7 +197,7 @@ public class ImpactService {
     private LinkedHashMap<String, Node> loadNodes(String projectId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT i.id, i.code, i.title, i.type, i.status, i.owner_id, i.stage_id, i.due_date, "
-                        + "i.blocked, i.block_reason, i.waiting_on, "
+                        + "i.blocked, i.block_reason, i.waiting_on, i.block_release_condition, "
                         + "o.name AS owner_name, o.short_name AS owner_short, s.name AS stage_name "
                         + "FROM items i "
                         + "LEFT JOIN users o ON o.id = i.owner_id "
@@ -220,6 +222,7 @@ public class ImpactService {
             n.blocked = Json.bool(r.get("blocked"));
             n.blockReason = Json.str(r.get("block_reason"));
             n.waitingOn = Json.str(r.get("waiting_on"));
+            n.releaseCondition = Json.str(r.get("block_release_condition"));
             nodes.put(n.id, n);
         }
         return nodes;

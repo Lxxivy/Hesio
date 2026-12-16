@@ -2,7 +2,7 @@
 // Hesio 端到端验证入口（Spring Boot + MySQL 8 栈）：
 //   一次性 E2E 库（hesio_test，重建后由服务端启动时建表 + seed）
 //   → 真实 Spring Boot jar（随机端口）→ 静态托管 + /api 反代 → API 契约与各功能域用例 → 四条主流程
-//   → headless Chrome 18 路由渲染与贡献证据界面全流程检查。
+//   → headless Chrome 全部主路由渲染与各业务界面全流程检查。
 // 用法：node scripts/verify-e2e.mjs --local
 // 前置：MySQL 8 已在 127.0.0.1:3307 就绪（node scripts/dev-mysql.mjs）；JDK 21 可用（JAVA_HOME 或 PATH）。
 // 退出码：0 = 全部 PASS（或显式 SKIP）；1 = 存在 FAIL；2 = 参数错误。
@@ -53,12 +53,14 @@ import { runDateChecks } from './e2e/date-checks.mjs';
 import { runAccountChecks } from './e2e/account-checks.mjs';
 import { runProfileChecks } from './e2e/profile-checks.mjs';
 import { runCalendarChecks } from './e2e/calendar-checks.mjs';
+import { runBlockReleaseChecks } from './e2e/block-release-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 import { runDeliverableUiChecks } from './e2e/ui-deliverable-checks.mjs';
 import { runAccountUiChecks } from './e2e/ui-account-checks.mjs';
 import { runProfileUiChecks } from './e2e/ui-profile-checks.mjs';
 import { runCalendarUiChecks } from './e2e/ui-calendar-checks.mjs';
+import { runBlockReleaseUiChecks } from './e2e/ui-block-release-checks.mjs';
 
 const USAGE = [
   'Hesio 端到端验证脚本（Spring Boot + MySQL 8）',
@@ -70,7 +72,7 @@ const USAGE = [
   '选项：',
   '  --local            本地模式：构建 server(Spring Boot jar)/web → 重建 hesio_test 库 → 启动真实服务端（随机端口）',
   '                     → 启动静态托管 + /api 反向代理（等价 Nginx 同源部署）→ API 契约与各功能域用例 → 四条主流程',
-  '                     → headless Chrome 18 路由渲染与贡献证据界面全流程检查',
+  '                     → headless Chrome 全部主路由渲染与各业务界面全流程检查',
   '  --api-base <url>   远程模式：对已启动的服务端执行 API 契约与主流程；ctx 数据会被写入，请仅指向一次性 seed 实例',
   '  --web-base <url>   远程模式：前端站点地址（/api 需同源可访问）；提供后执行浏览器渲染检查',
   '  --skip-build       跳过 server/web 构建，复用已有 jar 与 web/dist（仅 --local）',
@@ -165,7 +167,7 @@ function renderReport(meta) {
     lines.push('');
   }
   if (meta.runnerError) lines.push('## 运行器异常', '', '```', meta.runnerError, '```', '');
-  lines.push('> 本报告由 `node scripts/verify-e2e.mjs --local` 自动生成；覆盖 API 契约、四条主流程、AI 任务提取与协作、FR-01 成员管理、FR-05 项目资料库、FR-06 自由画布、FR-07 影响视野、FR-08 事项取消与重开、FR-09 计划版本与依赖变更、FR-10 贡献证据、FR-11 通知与订阅、FR-12 数据可携带/归档只读与结项处置、FR-13 数据约束，以及 26 项 headless Chrome 页面/界面检查（含 18 路由渲染、设置页、事项列表、自由画布、项目成员与贡献证据界面全流程）。');
+  lines.push('> 本报告由 `node scripts/verify-e2e.mjs --local` 自动生成；覆盖 API 契约、四条主流程、AI 任务提取与协作、FR-01 成员管理、FR-05 项目资料库、FR-06 自由画布、FR-07 影响视野、FR-08 事项取消与重开、FR-09 计划版本与依赖变更、FR-10 贡献证据、FR-11 通知与订阅、FR-12 数据可携带/归档只读与结项处置、FR-13 数据约束，以及真实无头 Chrome 的全部主路由渲染与各业务界面全流程检查（含设置页、事项列表、自由画布、项目成员、贡献证据、成果附件、账户安全、个人资料、项目日历与阻塞解除条件等）。');
   return { markdown: lines.join('\n'), counts, exitCode };
 }
 
@@ -434,11 +436,13 @@ async function main() {
     await runProfileChecks();
     // --- 第 7 轮：项目日历 .ics 导出（RFC 5545 / UTF-8 折行 / 截止日期过滤 / 成员只读边界 / 归档只读） ---
     await runCalendarChecks();
+    // --- 第 8 轮：阻塞解除条件与依据（条件裁剪/可见性与影响分析/有依据方能解除/审计/备份恢复/旧接口兼容） ---
+    await runBlockReleaseChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
     if (opts.skipUi) {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染与界面检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约、各功能域用例与主流程已执行）');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端全部主路由渲染与界面检查', null, '--skip-ui：按要求跳过 headless Chrome 渲染检查（API 契约、各功能域用例与主流程已执行）');
     } else if (uiReady) {
       await runUiChecks();
       // --- FR-10 贡献证据真实浏览器界面全流程（提交/生成/确认/异议/补充/更正/只读/筛选/CSV/通知） ---
@@ -451,8 +455,10 @@ async function main() {
       await runProfileUiChecks();
       // --- 第 7 轮 项目日历 .ics 真实浏览器全流程（设置数据面板 / owner+member+viewer 真实下载 / owner 专属备份边界） ---
       await runCalendarUiChecks();
+      // --- 第 8 轮 阻塞解除条件与依据真实浏览器全流程（登记必填 / 依据留痕 / 旧阻塞兼容 / 只读角色） ---
+      await runBlockReleaseUiChecks();
     } else {
-      addResult('前端渲染（headless Chrome）', 'UI-00', '前端 18 路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
+      addResult('前端渲染（headless Chrome）', 'UI-00', '前端全部主路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }
   } catch (error) {
     if (error instanceof StopRun) {

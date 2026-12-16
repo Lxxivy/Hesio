@@ -632,16 +632,34 @@ public class ItemsController {
         if (reason != null) checkLen(v, "reason", reason, 1, "必须填写阻塞原因", 2000);
         String waitingOn = str(v, "waitingOn", raw, "waitingOn", false, true, true);
         if (waitingOn != null) checkLen(v, "waitingOn", waitingOn, 0, null, 200);
+        String releaseCondition = str(v, "releaseCondition", raw, "releaseCondition", false, true, true);
+        if (releaseCondition != null) checkLen(v, "releaseCondition", releaseCondition, 0, null, 1000);
         v.fail();
 
-        return items.blockItem(actor, row, reason, waitingOn, Web.ip(request));
+        return items.blockItem(actor, row, reason, waitingOn, releaseCondition, Web.ip(request));
     }
 
     @DeleteMapping("/items/{itemId}/block")
     public Object unblockItem(@PathVariable String itemId, HttpServletRequest request) {
         AuthUser actor = AuthContext.require();
         Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
-        Map<String, Object> dto = items.unblockItem(actor, row, Web.ip(request));
+        Map<String, Object> dto = items.unblockItem(actor, row, null, Web.ip(request));
+        if (dto == null) throw ApiException.conflict("事项当前未被阻塞");
+        return dto;
+    }
+
+    @PostMapping("/items/{itemId}/unblock")
+    public Object unblockItemWithEvidence(@PathVariable String itemId,
+                                          @RequestBody(required = false) Map<String, Object> rawBody,
+                                          HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> raw = emptyIfNull(rawBody);
+        V v = new V();
+        String evidence = str(v, "evidence", raw, "evidence", true, false, true);
+        if (evidence != null) checkLen(v, "evidence", evidence, 1, "必须填写解除依据", 1000);
+        v.fail();
+        Map<String, Object> dto = items.unblockItem(actor, row, evidence, Web.ip(request));
         if (dto == null) throw ApiException.conflict("事项当前未被阻塞");
         return dto;
     }

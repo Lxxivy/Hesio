@@ -50,6 +50,7 @@ export const endpoints = {
     cancel: (itemId) => `/items/${seg(itemId)}/cancel`,
     reopen: (itemId) => `/items/${seg(itemId)}/reopen`,
     block: (itemId) => `/items/${seg(itemId)}/block`,
+    unblock: (itemId) => `/items/${seg(itemId)}/unblock`,
     acceptance: (itemId) => `/items/${seg(itemId)}/acceptance`,
     deliverables: (itemId) => `/items/${seg(itemId)}/deliverables`,
     deliverablesUpload: (itemId) => `/items/${seg(itemId)}/deliverables/upload`,

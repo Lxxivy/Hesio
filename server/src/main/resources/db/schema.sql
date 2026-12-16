@@ -95,6 +95,8 @@ CREATE TABLE IF NOT EXISTS items (
   block_reason     TEXT,
   -- FR-07：登记阻塞时可选填写正在等待的对象（人、交付物或外部条件），解除阻塞时一并清空。
   waiting_on       VARCHAR(200),
+  -- FR-08：登记阻塞时填写的解除条件；解除时须登记依据，随后与阻塞信息一并清空。
+  block_release_condition TEXT,
   -- FR-08：取消必须记录原因/时间/操作者；重开后保留最近重开时间并清空取消快照（历史仍由审计留痕）。
   cancel_reason    TEXT,
   cancelled_at     VARCHAR(32),

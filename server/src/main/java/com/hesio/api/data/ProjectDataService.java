@@ -511,15 +511,15 @@ public class ProjectDataService {
             String collab = str(it.get("collaborator_ids"));
             String tags = str(it.get("tags"));
             jdbc.update("INSERT INTO items (id, code, project_id, stage_id, title, type, status, owner_id, reviewer_id, "
-                            + "description, start_day, end_day, due_date, blocked, block_reason, waiting_on, collaborator_ids, tags, "
+                            + "description, start_day, end_day, due_date, blocked, block_reason, waiting_on, block_release_condition, collaborator_ids, tags, "
                             + "cancel_reason, cancelled_at, cancelled_by, reopened_at, "
-                            + "position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            + "position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     itemId, code, newId, stageId, nowOr(it.get("title"), "未命名事项"), type, status,
                     mapUser(str(it.get("owner_id")), snapshot, targetIdByUsername, targetUsernameById),
                     mapUser(str(it.get("reviewer_id")), snapshot, targetIdByUsername, targetUsernameById),
                     str(it.get("description")), intObj(it.get("start_day")), intObj(it.get("end_day")),
                     str(it.get("due_date")), flag(it.get("blocked")), str(it.get("block_reason")),
-                    str(it.get("waiting_on")),
+                    str(it.get("waiting_on")), str(it.get("block_release_condition")),
                     collab == null ? "[]" : collab, tags == null ? "[]" : tags,
                     str(it.get("cancel_reason")), str(it.get("cancelled_at")),
                     mapUser(str(it.get("cancelled_by")), snapshot, targetIdByUsername, targetUsernameById),

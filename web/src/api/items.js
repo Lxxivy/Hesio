@@ -38,14 +38,14 @@ export function reopenItem(itemId, payload) {
   return http.post(endpoints.items.reopen(itemId), payload)
 }
 
-/** POST /api/items/:id/block { reason, waitingOn? } */
+/** POST /api/items/:id/block { reason, waitingOn?, releaseCondition? } */
 export function blockItem(itemId, payload) {
   return http.post(endpoints.items.block(itemId), payload)
 }
 
-/** DELETE /api/items/:id/block */
-export function unblockItem(itemId) {
-  return http.delete(endpoints.items.block(itemId))
+/** POST /api/items/:id/unblock { evidence }：填写解除依据并解除阻塞。 */
+export function unblockItem(itemId, payload) {
+  return http.post(endpoints.items.unblock(itemId), payload)
 }
 
 /** PATCH /api/items/:id/acceptance { acceptance: [{ id, done }] } */
