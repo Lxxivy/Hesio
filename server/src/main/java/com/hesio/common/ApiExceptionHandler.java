@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -36,7 +37,10 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<Map<String, Object>> handleApi(ApiException e) {
-        return ResponseEntity.status(e.getStatus()).body(body(e.getCode(), e.getMessage(), e.getDetails()));
+        // 显式固定错误体媒体类型：下载类端点会带 Accept: application/zip 等，仍应返回结构化 401/403/400，
+        // 而不是因无法协商 JSON 错误体而退化成无内容的 500。
+        return ResponseEntity.status(e.getStatus()).contentType(MediaType.APPLICATION_JSON)
+                .body(body(e.getCode(), e.getMessage(), e.getDetails()));
     }
 
     @ExceptionHandler({
@@ -45,17 +49,20 @@ public class ApiExceptionHandler {
             MethodArgumentTypeMismatchException.class
     })
     public ResponseEntity<Map<String, Object>> handleBadRequest(Exception e) {
-        return ResponseEntity.status(400).body(body("validation_error", "请求参数不合法", null));
+        return ResponseEntity.status(400).contentType(MediaType.APPLICATION_JSON)
+                .body(body("validation_error", "请求参数不合法", null));
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Map<String, Object>> handleUploadTooLarge(MaxUploadSizeExceededException e) {
-        return ResponseEntity.status(413).body(body("file_too_large", "成果文件不能超过 20 MB", null));
+        return ResponseEntity.status(413).contentType(MediaType.APPLICATION_JSON)
+                .body(body("file_too_large", "成果文件不能超过 20 MB", null));
     }
 
     @ExceptionHandler(MultipartException.class)
     public ResponseEntity<Map<String, Object>> handleMultipart(MultipartException e) {
-        return ResponseEntity.status(400).body(body("validation_error", "上传请求格式不正确，请使用 multipart/form-data", null));
+        return ResponseEntity.status(400).contentType(MediaType.APPLICATION_JSON)
+                .body(body("validation_error", "上传请求格式不正确，请使用 multipart/form-data", null));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
@@ -63,20 +70,22 @@ public class ApiExceptionHandler {
         Throwable cause = e.getMostSpecificCause() != null ? e.getMostSpecificCause() : e;
         String msg = cause.getMessage() == null ? "" : cause.getMessage();
         if (msg.contains("item dependency cycle detected")) {
-            return ResponseEntity.status(409).body(body("dependency_cycle", "依赖关系形成环，无法添加", null));
+            return ResponseEntity.status(409).contentType(MediaType.APPLICATION_JSON)
+                    .body(body("dependency_cycle", "依赖关系形成环，无法添加", null));
         }
         log.warn("data integrity violation: {}", msg);
-        return ResponseEntity.status(409).body(body("conflict", "资源冲突", null));
+        return ResponseEntity.status(409).contentType(MediaType.APPLICATION_JSON).body(body("conflict", "资源冲突", null));
     }
 
     @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class, HttpRequestMethodNotSupportedException.class})
     public ResponseEntity<Map<String, Object>> handleNotFound(Exception e) {
-        return ResponseEntity.status(404).body(body("not_found", "接口不存在", null));
+        return ResponseEntity.status(404).contentType(MediaType.APPLICATION_JSON).body(body("not_found", "接口不存在", null));
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleOther(Exception e) {
         log.error("unhandled server error", e);
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body("internal_error", "服务器内部错误", null));
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.APPLICATION_JSON)
+                .body(body("internal_error", "服务器内部错误", null));
     }
 }

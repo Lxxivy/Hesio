@@ -160,6 +160,8 @@ export const endpoints = {
   projectData: {
     export: (projectId) => `/projects/${seg(projectId)}/export`,
     backup: (projectId) => `/projects/${seg(projectId)}/backup`,
+    backupPackage: (projectId) => `/projects/${seg(projectId)}/backup-package`,
     restore: () => '/projects/restore',
+    restorePackage: () => '/projects/restore-package',
   },
 }

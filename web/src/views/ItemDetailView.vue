@@ -2146,7 +2146,7 @@ watch(() => route.params.itemId, loadItem)
           <p v-if="deliverError" class="form-error">{{ deliverError }}</p>
           <div class="note note--info">
             <Icon name="link" :size="14" />
-            <span>文件按原始字节保存并独立鉴权下载；提交后版本历史不可覆盖，验收人可验收通过或退回。项目导出/备份不包含附件文件本体。</span>
+            <span>文件按原始字节保存并独立鉴权下载；提交后版本历史不可覆盖，验收人可验收通过或退回。项目 JSON 导出与普通备份只保留附件登记信息；含附件备份包（ZIP）可携带文件本体。</span>
           </div>
         </div>
         <footer class="mo-foot">

@@ -69,6 +69,11 @@ export function downloadProjectBackup(projectId) {
   return download(endpoints.projectData.backup(projectId), null, `hesio-backup-${projectId}.json`)
 }
 
+/** GET /projects/:id/backup-package（owner）→ 含成果附件本体的 ZIP 备份包 */
+export function downloadProjectBackupPackage(projectId) {
+  return download(endpoints.projectData.backupPackage(projectId), null, `hesio-backup-package-${projectId}.zip`)
+}
+
 /**
  * POST /projects/restore，backupText 必须是备份文件的原始文本（或由服务端直接导出的 JSON 字符串）。
  * → { project, restore: { restored, skippedMembers, skippedAgents, ... } }
@@ -79,6 +84,37 @@ export async function restoreProjectBackup(backupText) {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: backupText,
+  })
+  let payload = null
+  const text = await response.text()
+  if (text) {
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = null
+    }
+  }
+  if (!response.ok) {
+    const err = new Error(payload?.error?.message || `恢复失败（HTTP ${response.status}）`)
+    err.status = response.status
+    err.code = payload?.error?.code || 'restore_failed'
+    err.details = payload?.error?.details || null
+    throw err
+  }
+  return payload
+}
+
+/**
+ * POST /projects/restore-package，packageBytes 是用户选择的 Hesio ZIP 备份包原始字节。
+ * 必须保留二进制原貌（以 application/zip 发送 ArrayBuffer），不能按文本或 multipart 转码。
+ * → { project, restore: { backupPackage: true, restored: { ..., deliverableFiles }, ... } }
+ */
+export async function restoreProjectBackupPackage(packageBytes) {
+  const response = await fetch(`${API_BASE}${endpoints.projectData.restorePackage()}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/zip', Accept: 'application/json' },
+    body: packageBytes,
   })
   let payload = null
   const text = await response.text()

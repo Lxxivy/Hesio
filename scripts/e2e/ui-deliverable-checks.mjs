@@ -87,6 +87,7 @@ export async function runDeliverableUiChecks() {
     })
     if (projectRes.status !== 201) throw new Error(`创建项目失败 ${projectRes.status} ${projectRes.text.slice(0, 200)}`)
     fx.pid = projectRes.json.id
+    fx.key = `UF${STAMP}`
     for (const [user, role] of [[memberUser, 'member'], [viewerUser, 'viewer']]) {
       const r = await api(owner, 'POST', `/projects/${fx.pid}/members`, { userId: user.id, role })
       if (r.status !== 201) throw new Error(`添加 ${role} 失败 ${r.status} ${r.text.slice(0, 200)}`)
@@ -203,7 +204,7 @@ export async function runDeliverableUiChecks() {
     c.ok(await waitFor(`!!document.querySelector('.modal')`), '提交交付成果弹层已打开')
     c.eq(await text('.modal .mo-head h3'), '提交交付成果', '弹层标题')
     c.eq(await js(`document.querySelector('.modal input[type="file"]')?.id || ''`), 'deliver-file-input', '弹层含真实 file 选择控件')
-    c.ok((await text('.modal')).includes('不超过 20 MB') && (await text('.modal')).includes('导出/备份不包含附件文件本体'), '弹层明示 20 MB 限制与备份不含文件本体的边界')
+    c.ok((await text('.modal')).includes('不超过 20 MB') && (await text('.modal')).includes('项目 JSON 导出与普通备份只保留附件登记信息；含附件备份包（ZIP）可携带文件本体'), '弹层明示 20 MB 限制与 JSON 备份/含附件 ZIP 备份的边界')
     c.eq(await js(`document.querySelector('.modal [data-field="deliver-version"]')?.value || ''`), 'v2', '旧交付物计数后自动版本为 v2')
     c.ok((await js(`document.querySelector('.modal [data-field="deliver-version"]')?.disabled`)) === true, '版本字段由服务端决定并禁用编辑')
     c.eq(await count('.modal .mo-body input.field:not([data-field="deliver-version"]):not([type="file"])'), 1, '弹层只保留成果名称一个普通输入，不保留手填大小字段')
@@ -274,9 +275,98 @@ export async function runDeliverableUiChecks() {
     c.ok(memberRows.find((r) => r.id === fx.firstId)?.ver === 'v2' && memberRows.some((r) => r.ver === 'v3' && r.text.includes('修订版成果包') && r.text.includes(fx.memberName)), 'member 新版 v3 与 owner v2 历史并存')
     const memberShot = await shot('member-v3')
 
+    // ---------- 第 6 轮：设置页含附件 ZIP 备份包的只读边界、真实下载与界面恢复 ----------
+    await nav(`#/settings?project=${fx.pid}`)
+    c.ok(await waitFor(`!!document.querySelector('#data-project') && document.querySelector('#data-project').value === ${JSON.stringify(fx.pid)}`), 'member 打开设置页并加载已选项目的数据导出面板')
+    c.ok(await exists('.data-backup-package'), '设置页出现「下载含附件备份包（ZIP）」按钮')
+    c.eq(await text('.data-backup-package'), '下载含附件备份包（ZIP）', '含附件备份包按钮文案明确 ZIP 格式')
+    c.eq(await js(`document.querySelector('.data-backup-package')?.disabled`), true, 'member 的含附件备份包按钮禁用')
+    c.eq(await js(`document.querySelector('.data-backup-package')?.getAttribute('title') || ''`), '仅项目负责人可下载含附件备份包', 'member 按钮 title 提示仅项目负责人可下载')
+    c.ok((await text('.data-hint')).includes('含附件备份包仅负责人可下载'), 'member 数据范围提示仅负责人可下载含附件备份包')
+    c.ok(await exists('.data-restore-package-btn') && await exists('.data-restore-package-input'), 'member 仍可看到从含附件备份包恢复的入口及隐藏 ZIP 文件控件')
+    c.ok((await js(`document.querySelector('.data-restore-package-input')?.getAttribute('accept') || ''`)).includes('.zip'), '恢复包文件控件仅接收 ZIP')
+
+    await setSessionCookie(owner)
+    await nav(`#/settings?project=${fx.pid}`)
+    c.ok(await waitFor(`!!document.querySelector('#data-project') && document.querySelector('#data-project').value === ${JSON.stringify(fx.pid)} && document.querySelector('.data-backup-package') && !document.querySelector('.data-backup-package').disabled`), 'owner 打开设置页且含附件备份包按钮可用')
+    c.eq(await text('.data-backup-package'), '下载含附件备份包（ZIP）', 'owner 的含附件备份包按钮文案')
+    c.ok((await text('.data-hint')).includes('包含成果附件本体的 ZIP 备份包'), 'owner 数据范围提示包含成果附件本体的 ZIP 备份包')
+    c.eq(await text('.data-format-note'), 'JSON / CSV / ZIP · 备份 SHA-256 校验', '数据面板顶部注明 JSON / CSV / ZIP 与 SHA-256 校验')
+    const dataPanelText = norm(await text('.data-panel'))
+    c.ok(dataPanelText.includes('仅项目负责人可下载，包含 JSON 备份、部门承接/指派历史以及成果附件原始文件本体，并用 SHA-256 校验清单与每个附件'), '设置页说明 ZIP 包含部门历史、附件原始文件本体与 SHA-256 校验')
+    c.ok(dataPanelText.includes('包文件上限 96 MB，单个附件上限 20 MB，全部附件合计上限 64 MB') && dataPanelText.includes('缺失、损坏或超出限额的附件不会被静默跳过'), '设置页诚实披露 ZIP 大小上限与缺失/损坏/超限不静默跳过')
+    c.ok(dataPanelText.includes('hesio.backup.package.v1') && dataPanelText.includes('hesio.backup.v1（上限 8 MB）'), '设置页区分两种备份格式与恢复上限')
+    c.ok(dataPanelText.includes('它不包含成果附件的二进制文件，只保留附件登记信息；要从备份带走可下载的成果附件，请使用含附件备份包。'), '设置页明确旧 JSON 备份不包含附件本体、附件请用 ZIP 包')
+    const packageShot = await shot('backup-package-options')
+
+    c.ok(await click('.data-backup-package'), 'owner 点击「下载含附件备份包（ZIP）」')
+    const packageName = `hesio-backup-package-${fx.key}.zip`
+    const downloadedPackage = await waitDownloaded(downloadDir, packageName)
+    c.eq(downloadedPackage, packageName, '真实浏览器按服务端 Content-Disposition 保存含附件 ZIP 备份包')
+    c.ok(await waitFor(`[...document.querySelectorAll('.toast-message')].some(t => t.textContent.includes('含附件备份包（ZIP）已生成并下载'))`), 'ZIP 备份包下载后出现成功 toast')
+    const zipBytes = downloadedPackage ? readFileSync(path.join(downloadDir, downloadedPackage)) : Buffer.alloc(0)
+    c.ok(zipBytes.length > 22 && zipBytes[0] === 0x50 && zipBytes[1] === 0x4B, `下载的备份包是真实非空 ZIP（${zipBytes.length} 字节）`)
+    const restorePackagePath = path.join(scratch, 'package-from-browser.zip')
+    writeFileSync(restorePackagePath, zipBytes)
+    c.ok(await waitFor(`!document.querySelector('.data-backup-package').disabled`), '含附件备份包下载完成后按钮恢复可用')
+
+    const packageInput = await cdp.send('Runtime.evaluate', { expression: "document.querySelector('.data-restore-package-input')", returnByValue: false })
+    const packageInputId = packageInput.result?.objectId
+    c.ok(Boolean(packageInputId), '可通过真实隐藏 ZIP file input 选择备份包')
+    if (packageInputId) {
+      await cdp.send('DOM.setFileInputFiles', { files: [restorePackagePath], objectId: packageInputId })
+      const restoreToastSeen = await waitFor(`[...document.querySelectorAll('.toast-message')].some(t => t.textContent.includes('已从含附件备份包恢复为新项目'))`, 30000)
+      c.ok(restoreToastSeen, `设置页提示已从含附件备份包恢复为新项目：${await js(`[...document.querySelectorAll('.toast-message')].map(t => t.textContent).join(' | ')`)}`)
+      const restoreToast = await js(`[...document.querySelectorAll('.toast-message')].map(t => t.textContent).join(' | ')`)
+      c.ok(restoreToast.includes('1 个事项') && restoreToast.includes('2 个成果附件'), `恢复成功提示报告恢复的事项数量与真实成果附件数量：${restoreToast}`)
+      c.ok(await waitFor(`location.hash.startsWith('#/project/') && location.hash.endsWith('/board')`, 20000), '界面恢复成功后自动跳转到新项目看板')
+      const restoredHash = await js('location.hash')
+      const hashMatch = /^#\/project\/([^/?]+)\/board/.exec(restoredHash)
+      const newId = hashMatch ? decodeURIComponent(hashMatch[1]) : ''
+      c.ok(Boolean(newId) && newId !== fx.pid, `界面恢复创建了另一个项目并跳转（${fx.pid} → ${newId}）`)
+      if (newId) {
+        const restoredProject = await api(owner, 'GET', `/projects/${newId}`)
+        c.eq(restoredProject.status, 200, '原 owner 以映射后的成员身份读取界面恢复出的新项目')
+        c.ok(restoredProject.json?.key && restoredProject.json.key !== fx.key, `界面恢复后的项目 key 已重新生成（${restoredProject.json?.key}）`)
+        const restoredList = await api(owner, 'GET', `/items?project=${newId}&page=1&pageSize=100`)
+        const restoredItem = (restoredList.json?.items || []).find((it) => it.title === fx.title)
+        c.ok(Boolean(restoredItem) && restoredItem.id !== fx.item.id, '界面恢复保留事项标题并重映射事项 id')
+        if (restoredItem) {
+          const restoredDetail = await api(owner, 'GET', `/items/${restoredItem.id}`)
+          const restoredDeliverables = restoredDetail.json?.deliverables || []
+          c.eq(restoredDeliverables.length, 3, '界面恢复后保留旧元数据 + 两份真实附件共 3 个交付物版本')
+          c.eq(restoredDeliverables.filter((d) => d.hasFile === true).length, 2, '界面恢复后两份交付物有真实附件')
+          c.eq(restoredDeliverables.filter((d) => d.hasFile === false).length, 1, '界面恢复后旧元数据交付物仍无附件')
+          await nav(`#/item/${restoredItem.id}`)
+          c.ok(await waitFor(`!!document.querySelector('.page.detail') && document.body.innerText.includes(${JSON.stringify(fx.title)})`), '界面恢复后的详情页展示恢复后的事项')
+          const restoredFilesTabClicked = await js(`(() => { const b=[...document.querySelectorAll('.d-tabs .tab')].find(el => (el.innerText || '').trim().startsWith('资料')); if (!b) return false; b.click(); return true })()`)
+          c.ok(restoredFilesTabClicked, '界面恢复后的详情可切换到「资料」页')
+          c.ok(await waitFor(`document.querySelector('.d-tabs .tab.is-active')?.innerText.includes('资料') && document.querySelectorAll('.file-row').length === 3`), '界面恢复后的资料页展示 3 个交付物版本')
+          const restoredRowIds = await js(`[...document.querySelectorAll('.file-row')].map(r => r.dataset.deliverableId)`)
+          c.ok(restoredRowIds.length === 3 && restoredRowIds.every((id) => id !== fx.firstId), '恢复后的交付物行 id 全部重映射，没有沿用原备份 ID')
+          const restoredShot = await shot('package-restored-item')
+          // 用独立空目录接住恢复后附件下载，避免清理 Chrome 已用过的同一目录导致保存延迟。
+          const restoredDownloadDir = path.join(scratch, `restored-downloads-${STAMP}`)
+          rmSync(restoredDownloadDir, { recursive: true, force: true })
+          mkdirSync(restoredDownloadDir, { recursive: true })
+          await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: restoredDownloadDir })
+          const clickedRestoredDownload = await js(`(() => { const row=[...document.querySelectorAll('.file-row')].find(r => (r.querySelector('.file-attach-name')?.innerText || '').includes(${JSON.stringify(firstName)})); const b=row?.querySelector('[data-action="download-deliverable"]'); if (!b) return false; b.click(); return true })()`)
+          c.ok(clickedRestoredDownload, '恢复后的真实附件行提供可下载入口')
+          const restoredDownloaded = await waitDownloaded(restoredDownloadDir, firstName, 25000)
+          c.eq(restoredDownloaded, firstName, '界面恢复后的附件仍按原始文件名下载')
+          const restoredBytesMatch = Boolean(restoredDownloaded) && readFileSync(path.join(restoredDownloadDir, restoredDownloaded)).equals(firstBytes)
+          if (restoredDownloaded) c.ok(restoredBytesMatch, '界面恢复后的附件下载字节与原始上传完全一致')
+          c.ok((await text('.file-row')).includes('旧版仅元数据交付说明') || (await text('.page.detail')).includes('旧版仅元数据交付说明'), '界面恢复后的详情保留旧元数据交付物记录')
+          c.ok(errors.length === 0, `含附件备份包界面流程未触发浏览器异常：${errors.slice(0, 3).join(' | ')}`)
+          c.note(`真实 Chrome：member 备份按钮禁用；owner 在设置页下载 ${packageName}（${zipBytes.length} 字节）→ 同一 owner 通过隐藏 ZIP input 恢复为新项目 ${restoredProject.json?.key} → 自动跳转新项目看板并打开新 ID 事项详情 → 3 个交付物保留、2 个真实附件记录；恢复后附件下载=${restoredDownloaded ? '成功' : '超时未完成'}、字节一致=${restoredBytesMatch}；截图 ${packageShot}、${restoredShot}`)
+        }
+      }
+    }
+
     // ---------- viewer：只读（无上传入口）但仍可下载真实附件 ----------
     rmSync(downloadDir, { recursive: true, force: true })
     mkdirSync(downloadDir, { recursive: true })
+    await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir })
     await setSessionCookie(viewer)
     if (!(await openItem())) throw new Error('viewer 打开事项详情失败')
     c.eq(await js(`[...document.querySelectorAll('.page.detail button')].filter(b => b.innerText.trim() === '提交成果').length`), 0, 'viewer 只读不显示提交成果入口')

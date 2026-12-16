@@ -11,7 +11,13 @@ import { THEMES, theme, setTheme } from '@/composables/theme'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 import { listProjects } from '@/api/projects'
-import { downloadProjectBackup, exportProject, restoreProjectBackup } from '@/api/data'
+import {
+  downloadProjectBackup,
+  downloadProjectBackupPackage,
+  exportProject,
+  restoreProjectBackup,
+  restoreProjectBackupPackage,
+} from '@/api/data'
 import { changePassword, listSessions, revokeSession } from '@/api/auth'
 
 const route = useRoute()
@@ -246,14 +252,15 @@ const dataProjects = ref([])
 const dataProjectId = ref(typeof route.query.project === 'string' ? route.query.project : '')
 const dataBusy = ref('')
 const restoreInput = ref(null)
+const restorePackageInput = ref(null)
 const selectedDataProject = computed(() => dataProjects.value.find((p) => p.id === dataProjectId.value) || null)
 const canBackup = computed(() => selectedDataProject.value?.role === 'owner')
 const dataScopeText = computed(() => {
   const p = selectedDataProject.value
   if (!p) return '当前账号暂无可导出的项目'
-  if (p.role === 'owner') return '负责人：可导出 JSON / CSV，并下载含审计日志、AI 成员配置与部门承接历史的完整备份'
-  if (p.role === 'member') return '成员：可导出 JSON / CSV；JSON 不含审计日志，完整备份仅负责人可下载'
-  return '只读成员：可导出 JSON / CSV；JSON 不含审计日志'
+  if (p.role === 'owner') return '负责人：可导出 JSON / CSV，下载带审计日志的 JSON 备份与包含成果附件本体的 ZIP 备份包'
+  if (p.role === 'member') return '成员：可导出 JSON / CSV；JSON 不含审计日志，JSON 备份与含附件备份包仅负责人可下载'
+  return '只读成员：可导出 JSON / CSV；JSON 不含审计日志，备份仅负责人可下载'
 })
 
 function fileStem(p) {
@@ -321,9 +328,33 @@ async function handleBackup() {
   }
 }
 
+async function handleBackupPackage() {
+  const project = selectedDataProject.value
+  if (!project || dataBusy.value) return
+  if (project.role !== 'owner') {
+    notifyError('只有项目负责人可以下载含附件备份包')
+    return
+  }
+  dataBusy.value = 'backup-package'
+  try {
+    const { blob, filename } = await downloadProjectBackupPackage(project.id)
+    triggerBrowserDownload(blob, filename || `hesio-backup-package-${fileStem(project)}.zip`)
+    notifySuccess('含附件备份包（ZIP）已生成并下载，请妥善保管备份文件')
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    dataBusy.value = ''
+  }
+}
+
 function pickRestoreFile() {
   if (dataBusy.value) return
   restoreInput.value?.click()
+}
+
+function pickRestorePackageFile() {
+  if (dataBusy.value) return
+  restorePackageInput.value?.click()
 }
 
 async function handleRestoreFile(event) {
@@ -360,6 +391,45 @@ async function handleRestoreFile(event) {
     const name = data?.project?.name || preview?.project?.name || '未命名项目'
     notifySuccess(
       `已恢复为新项目「${name}」：${restored.items ?? 0} 个事项、${restored.discussions ?? 0} 条讨论、${restored.canvasNodes ?? 0} 个画布节点` +
+        ((restored.departments ?? 0) > 0 ? `、${restored.departments} 个部门` : '') +
+        (skipped ? `；${skipped} 位原成员未匹配已跳过` : '') +
+        (skippedDepartmentRows ? `；${skippedDepartmentRows} 条部门或承接记录未匹配已跳过` : ''),
+    )
+    await loadDataProjects()
+    if (data?.project?.id) {
+      router.push({ path: `/project/${data.project.id}/board` })
+    }
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    dataBusy.value = ''
+    if (input) input.value = ''
+  }
+}
+
+async function handleRestorePackageFile(event) {
+  const input = event.target
+  const file = input?.files?.[0]
+  if (!file || dataBusy.value) {
+    if (input) input.value = ''
+    return
+  }
+  if (file.size > 96 * 1024 * 1024) {
+    notifyError('含附件备份包过大（上限 96 MB）')
+    input.value = ''
+    return
+  }
+  dataBusy.value = 'restore-package'
+  try {
+    const payload = await file.arrayBuffer()
+    const data = await restoreProjectBackupPackage(payload)
+    const restored = data?.restore?.restored || {}
+    const skipped = Array.isArray(data?.restore?.skippedMembers) ? data.restore.skippedMembers.length : 0
+    const skippedDepartmentRows = ['skippedDepartments', 'skippedDepartmentMembers', 'skippedDepartmentUndertakings', 'skippedDepartmentAssignments']
+      .reduce((sum, key) => sum + (Array.isArray(data?.restore?.[key]) ? data.restore[key].length : 0), 0)
+    const name = data?.project?.name || '未命名项目'
+    notifySuccess(
+      `已从含附件备份包恢复为新项目「${name}」：${restored.items ?? 0} 个事项、${restored.deliverableFiles ?? 0} 个成果附件、${restored.discussions ?? 0} 条讨论、${restored.canvasNodes ?? 0} 个画布节点` +
         ((restored.departments ?? 0) > 0 ? `、${restored.departments} 个部门` : '') +
         (skipped ? `；${skipped} 位原成员未匹配已跳过` : '') +
         (skippedDepartmentRows ? `；${skippedDepartmentRows} 条部门或承接记录未匹配已跳过` : ''),
@@ -543,7 +613,7 @@ onMounted(async () => {
             <h3 class="panel-title">数据导出、备份与恢复</h3>
             <span class="panel-note">FR-12 · 项目数据可携带</span>
           </div>
-          <span class="panel-note data-format-note">JSON / CSV · 备份 SHA-256 校验</span>
+          <span class="panel-note data-format-note">JSON / CSV / ZIP · 备份 SHA-256 校验</span>
         </header>
         <div class="panel-body data-body">
           <div class="data-scope">
@@ -587,11 +657,21 @@ onMounted(async () => {
               type="button"
               class="btn btn--sm btn--primary data-backup"
               :disabled="!canBackup || !!dataBusy"
-              :title="canBackup ? '生成含校验和的完整备份并下载' : '仅项目负责人可下载完整备份'"
+              :title="canBackup ? '下载含审计日志与校验和的 JSON 备份（不含附件本体）' : '仅项目负责人可下载备份'"
               @click="handleBackup"
             >
               <Icon name="download" :size="14" />
-              {{ dataBusy === 'backup' ? '正在生成备份…' : '生成并下载完整备份' }}
+              {{ dataBusy === 'backup' ? '正在生成备份…' : '下载备份（JSON，含审计）' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm btn--primary data-backup-package"
+              :disabled="!canBackup || !!dataBusy"
+              :title="canBackup ? '下载含成果附件文件本体的 ZIP 备份包' : '仅项目负责人可下载含附件备份包'"
+              @click="handleBackupPackage"
+            >
+              <Icon name="download" :size="14" />
+              {{ dataBusy === 'backup-package' ? '正在打包附件…' : '下载含附件备份包（ZIP）' }}
             </button>
             <span class="data-divider" aria-hidden="true"></span>
             <button
@@ -601,7 +681,16 @@ onMounted(async () => {
               @click="pickRestoreFile"
             >
               <Icon name="refresh" :size="14" />
-              {{ dataBusy === 'restore' ? '正在恢复…' : '从备份恢复…' }}
+              {{ dataBusy === 'restore' ? '正在恢复…' : '从 JSON 备份恢复…' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm data-restore-package-btn"
+              :disabled="!!dataBusy"
+              @click="pickRestorePackageFile"
+            >
+              <Icon name="refresh" :size="14" />
+              {{ dataBusy === 'restore-package' ? '正在恢复附件包…' : '从含附件备份包恢复…' }}
             </button>
             <input
               ref="restoreInput"
@@ -611,10 +700,19 @@ onMounted(async () => {
               hidden
               @change="handleRestoreFile"
             />
+            <input
+              ref="restorePackageInput"
+              class="data-restore-package-input"
+              type="file"
+              accept=".zip,application/zip,application/x-zip-compressed"
+              hidden
+              @change="handleRestorePackageFile"
+            />
           </div>
 
           <div class="data-restore-result" aria-live="polite">
             <span v-if="dataBusy === 'restore'">正在校验备份并创建新项目，请稍候…</span>
+            <span v-else-if="dataBusy === 'restore-package'">正在校验含附件备份包、恢复项目并保存附件，请稍候…</span>
             <span v-else-if="!dataProjects.length">当前账号没有任何项目，无法导出或备份；可先从已有备份恢复一个新项目。</span>
             <span v-else>恢复不会覆盖任何既有项目：校验通过后会创建一个归你所有的新项目，并自动跳转到该项目。</span>
           </div>
@@ -627,10 +725,13 @@ onMounted(async () => {
               <b>事项 CSV</b>：仅事项明细（编号、标题、类型、状态、阶段、负责人、验收进度、依赖、截止日期、阻塞情况、创建/更新时间），UTF-8 带 BOM，可直接用表格软件打开。
             </li>
             <li>
-              <b>完整备份</b>：仅项目负责人可下载，在项目 JSON 基础上附带完整审计日志与 SHA-256 校验和；恢复时校验和不匹配会被拒绝。
+              <b>JSON 备份</b>：仅项目负责人可下载，在项目 JSON 基础上附带审计日志与 SHA-256 校验和。它不包含成果附件的二进制文件，只保留附件登记信息；要从备份带走可下载的成果附件，请使用含附件备份包。
             </li>
             <li>
-              <b>恢复规则</b>：只接受 <code>hesio.backup.v1</code> 备份文件（上限 8 MB），请在下载后保持文件原样。恢复出的新项目会分配新的项目键与事项编号；原成员按用户名匹配到本系统已有账号，未匹配的成员及其 AI 成员、委派会被跳过；部门承接与指派记录同样重新映射主键并保留当时的经理/执行成员快照，无法对应的孤立记录会跳过并在恢复结果中报告；不恢复通知、AI 抽取建议、AI 设置与钱包。
+              <b>含附件备份包（ZIP）</b>：仅项目负责人可下载，包含 JSON 备份、部门承接/指派历史以及成果附件原始文件本体，并用 SHA-256 校验清单与每个附件。包文件上限 96 MB，单个附件上限 20 MB，全部附件合计上限 64 MB；缺失、损坏或超出限额的附件不会被静默跳过。
+            </li>
+            <li>
+              <b>恢复规则</b>：JSON 备份须为 <code>hesio.backup.v1</code>（上限 8 MB）；含附件备份包须为 <code>hesio.backup.package.v1</code>（ZIP，上限 96 MB）。请保持下载的备份文件原样，损坏或校验和不匹配的备份会被拒绝。恢复只创建新项目，不覆盖既有项目；会分配新的项目键、事项与交付物 ID；原成员按用户名匹配到已有账号，未匹配的成员及其 AI 成员、委派会被跳过；部门承接与指派记录重新映射主键并保留当时的经理/执行成员快照，无法对应的孤立记录会跳过并在恢复结果中报告。恢复不包含通知、AI 抽取建议、AI 设置与钱包。
             </li>
           </ul>
         </div>

@@ -26,7 +26,9 @@ import java.util.Map;
  * FR-12 数据可携带接口：
  *   GET  /api/projects/{projectId}/export?format=json|csv   项目成员（owner/member/viewer）
  *   GET  /api/projects/{projectId}/backup                   仅项目 owner（带校验和的完整备份）
+ *   GET  /api/projects/{projectId}/backup-package           仅项目 owner（含成果附件本体的 ZIP 备份包）
  *   POST /api/projects/restore                              已登录成员账号；从备份新建项目
+ *   POST /api/projects/restore-package                      已登录成员账号；从含附件 ZIP 备份包新建项目
  */
 @RestController
 @RequestMapping("/api")
@@ -85,12 +87,36 @@ public class ProjectDataController {
                 .body(body);
     }
 
+    @GetMapping("/projects/{projectId}/backup-package")
+    public ResponseEntity<byte[]> backupProjectPackage(@PathVariable String projectId) {
+        AuthUser actor = AuthContext.require();
+        ProjectAccess granted = access.requireProjectAccess(projectId, actor,
+                ProjectAccessService.OWNER_ONLY.toArray(new String[0]));
+        String pid = String.valueOf(granted.project().get("id"));
+        String key = safeFilePart(data.projectKeyOf(pid));
+        byte[] body = data.backupPackage(pid, actor);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"hesio-backup-package-" + key + ".zip\"")
+                .contentType(MediaType.parseMediaType("application/zip"))
+                .contentLength(body.length)
+                .body(body);
+    }
+
     @PostMapping("/projects/restore")
     public ResponseEntity<Object> restoreProject(@RequestBody(required = false) String raw,
                                                  HttpServletRequest request) {
         AuthUser actor = AuthContext.require();
         if (actor.isAgent()) throw ApiException.forbidden("AI 协作成员账号不能执行备份恢复");
         Map<String, Object> out = data.restore(actor, raw, Web.ip(request));
+        return ResponseEntity.status(201).body(out);
+    }
+
+    @PostMapping("/projects/restore-package")
+    public ResponseEntity<Object> restoreProjectPackage(@RequestBody(required = false) byte[] raw,
+                                                        HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        if (actor.isAgent()) throw ApiException.forbidden("AI 协作成员账号不能执行备份恢复");
+        Map<String, Object> out = data.restorePackage(actor, raw, Web.ip(request));
         return ResponseEntity.status(201).body(out);
     }
 }

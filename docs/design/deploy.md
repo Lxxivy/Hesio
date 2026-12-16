@@ -13,7 +13,7 @@
 | API 进程 | `/opt/hesio/server/hesio-server-1.0.0.jar` | Java 21 运行，systemd 服务 `hesio-server.service`，只监听回环地址 |
 | MySQL 8 | `127.0.0.1:3306`（建议） | 库 `hesio`，字符集 `utf8mb4`；连接串由 `HESIO_DB_URL` 指定 |
 | 会话 | MySQL 表 `sessions` | 服务端随机会话令牌，HttpOnly Cookie `hesio_session`，默认 7 天过期 |
-| 成果附件 | `HESIO_FILES_DIR/deliverables`（建议 `/opt/hesio/data/files`） | 后端本地磁盘保存真实上传文件（随机 UUID 键），**不进数据库、不随项目 JSON/完整备份导出**；需与数据库一同备份 |
+| 成果附件 | `HESIO_FILES_DIR/deliverables`（建议 `/opt/hesio/data/files`） | 后端本地磁盘保存真实上传文件（随机 UUID 键），**不进数据库、不随项目 JSON/普通完整备份导出**；需与数据库一同备份。含附件备份包（ZIP）可将附件本体打包并从包恢复到新项目（恢复时写入目标实例本目录并分配新存储键） |
 
 服务端启动时自动执行幂等建表（`schema.sql`，当前 36 张表，含 `item_deliverable_files` 附件元数据表）、重建 3 个完整性触发器，并在 `users` 表为空且 `HESIO_SEED=true` 时写入演示数据（`db/seed-data.json`）。**不需要手工执行迁移或 seed**。
 
@@ -84,7 +84,7 @@ sudo chown root:hesio /etc/hesio/hesio.env && sudo chmod 640 /etc/hesio/hesio.en
 
 - `HESIO_SEED`：默认 `false`，不写任何数据。设为 `true` 时仅在 `users` 表为空时写入演示数据（演示账号密码是公开的，仅用于演示与自动化测试）；**正式上线保持 `false`**，由第一位用户在登录页「注册新账号」（`POST /api/auth/register`）创建账号，再在工作台「新建项目」创建项目并成为负责人。
 - `HESIO_COOKIE_SECURE=true`：站点走 HTTPS 时开启（会话 Cookie 带 `Secure`）；纯 HTTP 调试时保持 `false`。
-- `HESIO_FILES_DIR=/opt/hesio/data/files`：FR-17 成果附件真实文件的本地根目录（默认 `./data/files`，相对服务进程工作目录）。该目录必须仅由 `hesio` 用户可写，**不要**纳入 Nginx `/opt/hesio/web` 静态站点或任何静态 location 暴露；附件只能通过鉴权端点 `GET /api/deliverables/:id/file` 读取。更换目录或迁机时须整体复制该目录并保持数据库备份与目录快照一致。
+- `HESIO_FILES_DIR=/opt/hesio/data/files`：FR-17 成果附件真实文件的本地根目录（默认 `./data/files`，相对服务进程工作目录）。该目录必须仅由 `hesio` 用户可写，**不要**纳入 Nginx `/opt/hesio/web` 静态站点或任何静态 location 暴露；附件只能通过鉴权端点 `GET /api/deliverables/:id/file` 读取。更换目录或迁机时可整体复制该目录并保持数据库备份与目录快照一致，也可在产品内由项目负责人下载「含附件备份包（ZIP）」并在目标实例恢复为新项目（目标实例需配置可写的 `HESIO_FILES_DIR`，附件会落盘并分配新存储键；包上限 96 MB、单附件 20 MB、合计 64 MB）。
 
 ### 4.3 systemd 单元 `/etc/systemd/system/hesio-server.service`
 
@@ -222,7 +222,7 @@ sudo systemctl restart hesio-server && sudo systemctl reload nginx
 
 - 会话存表，回滚应用版本不影响已有登录（Cookie 名、格式未变）。
 - 审计表 `audit_log` 由触发器保证只能追加；恢复备份会整体覆盖当天增量，请先另存当前库。
-- `mysqldump` **不包含** `HESIO_FILES_DIR/deliverables/` 下的成果附件本体；项目 JSON 导出和产品内「完整备份」也只带交付物元数据、不带二进制。必须将 MySQL 备份与附件目录归档配套保存和恢复，否则交付物将只剩元数据（页面明确显示「仅元数据记录，无附件文件」）。
+- `mysqldump` **不包含** `HESIO_FILES_DIR/deliverables/` 下的成果附件本体；项目 JSON 导出和产品内 JSON「完整备份」也只带交付物元数据、不带二进制。生产备份应继续让 MySQL 备份与附件目录归档配套保存和恢复，否则用 JSON 恢复后交付物只剩元数据（页面明确显示「仅元数据记录，无附件文件」）。产品内「含附件备份包（ZIP）」是另一种可携带附件本体的路径：项目 owner 在设置页数据面板下载，恢复时在目标实例 `HESIO_FILES_DIR` 保存真实文件并分配新键；该包不是数据库整库备份，仍不能替代 MySQL 备份，且单包受限 96 MB（单附件 20 MB、合计 64 MB），更适用于项目级迁移和恢复演练。
 
 ## 8. 日志与排障
 
@@ -248,8 +248,8 @@ sudo systemctl restart hesio-server && sudo systemctl reload nginx
 
 ## 10. 已知限制
 
-- 仅提供自助注册（登录页 `POST /api/auth/register`，字段 `username` / `name` / `password`，可选 `email`），暂无找回密码、修改密码、账号停用与账号管理后台；这些操作目前需直接维护 `users` 表。项目成员与角色通过项目内成员接口管理。
+- 提供自助注册（登录页 `POST /api/auth/register`，字段 `username` / `name` / `password`，可选 `email`），登录后可在账号设置中自助编辑个人资料、校验当前密码后修改密码（保留当前会话、撤销其他设备会话）以及查看并退出其他登录设备；暂无找回密码、邮箱验证、账号停用与管理员后台，这些操作仍需直接维护数据库。项目成员与角色通过项目内成员接口管理。
 - 不内置 TLS 与静态托管，均由 Nginx 承担；后端不启用 CORS，要求同源部署。
 - 单机单体：会话表 + MySQL，无 Redis / 共享会话，不支持多实例水平扩展。
-- 成果附件使用本地磁盘（单节点）；不支持多实例共享对象存储、断点续传、在线预览、OCR 或病毒扫描；产品内导出/备份不包含文件本体，跨机迁移或容灾必须按第 7 节同时迁移附件目录。
+- 成果附件使用本地磁盘（单节点）；不支持多实例共享对象存储、断点续传、在线预览、OCR 或病毒扫描；项目 JSON/CSV 与普通 JSON 备份不包含文件本体。项目级跨机迁移可在设置页下载含附件备份包（ZIP，owner、校验清单与每个附件 SHA-256，包 96 MB/单附件 20 MB/合计 64 MB）并从包恢复；整库迁移或容灾仍须按第 7 节同时迁移 MySQL 备份与 `HESIO_FILES_DIR` 附件目录，含附件 ZIP 不替代数据库备份。
 - 旧的 Node/SQLite 一键部署（`scripts/deploy.sh`、`/opt/hesio/server` 的 `node dist/index.js`、`/var/lib/hesio/hesio.db`、`aiplat` 站点）已随本版切换废弃，请勿混用。

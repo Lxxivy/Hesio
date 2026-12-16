@@ -2,6 +2,7 @@ package com.hesio.api.data;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.hesio.api.items.DeliverableStorage;
 import com.hesio.api.projects.ProjectsService;
 import com.hesio.common.ApiException;
 import com.hesio.common.AuditEntry;
@@ -10,15 +11,24 @@ import com.hesio.common.AuthUser;
 import com.hesio.common.Ids;
 import com.hesio.common.Json;
 import org.springframework.dao.DataAccessException;
+import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,6 +36,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * FR-12 项目数据可携带：导出（JSON/CSV）、 owner 备份（带校验和）与备份恢复。
@@ -40,7 +53,17 @@ import java.util.TreeSet;
 public class ProjectDataService {
     public static final String EXPORT_FORMAT = "hesio.export.v1";
     public static final String BACKUP_FORMAT = "hesio.backup.v1";
+    public static final String PACKAGE_FORMAT = "hesio.backup.package.v1";
     public static final int BACKUP_VERSION = 1;
+    public static final int PACKAGE_VERSION = 1;
+
+    /** 含附件备份包的边界：清单保持 JSON 可读，附件仍遵守单文件 20 MiB 的原上传上限。 */
+    public static final long PACKAGE_MAX_ATTACHMENT_BYTES = DeliverableStorage.MAX_BYTES;
+    public static final long PACKAGE_MAX_ATTACHMENTS_BYTES = 64L * 1024L * 1024L;
+    public static final long PACKAGE_MAX_MANIFEST_BYTES = 32L * 1024L * 1024L;
+    public static final long PACKAGE_MAX_ZIP_BYTES = 96L * 1024L * 1024L;
+    private static final String PACKAGE_MANIFEST_NAME = "backup.json";
+    private static final String PACKAGE_ATTACHMENT_PREFIX = "attachments/";
 
     private static final Set<String> ITEM_TYPES = Set.of("task", "milestone", "decision");
     private static final Set<String> ITEM_STATUSES = Set.of("draft", "todo", "doing", "review", "done", "cancelled");
@@ -52,11 +75,14 @@ public class ProjectDataService {
     private final JdbcTemplate jdbc;
     private final AuditService audit;
     private final ProjectsService projects;
+    private final DeliverableStorage deliverableStorage;
 
-    public ProjectDataService(JdbcTemplate jdbc, AuditService audit, ProjectsService projects) {
+    public ProjectDataService(JdbcTemplate jdbc, AuditService audit, ProjectsService projects,
+                              DeliverableStorage deliverableStorage) {
         this.jdbc = jdbc;
         this.audit = audit;
         this.projects = projects;
+        this.deliverableStorage = deliverableStorage;
     }
 
     // ------------------------------------------------------------------ export
@@ -93,6 +119,98 @@ public class ProjectDataService {
         out.put("checksum", checksum(data));
         out.put("data", data);
         return out;
+    }
+
+    /**
+     * 生成含成果附件本体的 ZIP 备份包。清单是带 SHA-256 校验和的 {@value #PACKAGE_FORMAT}，
+     * 二进制只以交付物来源 ID 命名，不包含数据库中的随机存储键；恢复时为文件重新生成随机键。
+     * 旧 JSON 备份保持原样，仍是不含附件本体的数据快照。
+     */
+    @Transactional(readOnly = true)
+    public byte[] backupPackage(String projectId, AuthUser actor) {
+        Map<String, Object> data = collectData(projectId, true);
+        List<Map<String, Object>> attachments = collectDeliverableFiles(projectId);
+        data.put("deliverableFiles", attachments);
+        Map<String, Object> project = castMap(data.get("project"));
+        LinkedHashMap<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("format", PACKAGE_FORMAT);
+        manifest.put("version", PACKAGE_VERSION);
+        manifest.put("exportedAt", Ids.nowIso());
+        manifest.put("exportedBy", briefUser(actor));
+        manifest.put("project", projectHeader(project));
+        manifest.put("summary", summaryOf(data));
+        manifest.put("checksum", checksum(data));
+        manifest.put("data", data);
+        String manifestText = Json.write(manifest);
+        if (manifestText.getBytes(StandardCharsets.UTF_8).length > PACKAGE_MAX_MANIFEST_BYTES) {
+            throw packageTooLarge("项目数据清单超过 32 MB，无法生成含附件的备份包");
+        }
+        Map<String, String> storageKeys = new HashMap<>();
+        for (Map<String, Object> r : jdbc.queryForList(
+                "SELECT f.deliverable_id, f.storage_key FROM item_deliverable_files f "
+                        + "JOIN item_deliverables d ON d.id = f.deliverable_id JOIN items i ON i.id = d.item_id "
+                        + "WHERE i.project_id = ? ORDER BY i.position ASC, i.code ASC, d.created_at ASC", projectId)) {
+            storageKeys.put(str(r.get("deliverable_id")), str(r.get("storage_key")));
+        }
+        long total = 0;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
+            zip.putNextEntry(new ZipEntry(PACKAGE_MANIFEST_NAME));
+            zip.write(manifestText.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            for (Map<String, Object> row : attachments) {
+                String oldId = str(row.get("deliverable_id"));
+                String storageKey = storageKeys.get(oldId);
+                Resource resource;
+                try {
+                    resource = deliverableStorage.load(storageKey);
+                } catch (IOException e) {
+                    throw ApiException.of(409, "deliverable_file_unavailable",
+                            "交付物附件文件缺失，无法生成包含附件的备份包：" + oldId);
+                }
+                long declaredSize = longVal(row.get("file_size"), -1);
+                long availableSize;
+                try {
+                    availableSize = resource.contentLength();
+                } catch (IOException e) {
+                    availableSize = -1;
+                }
+                if (availableSize < 0 || availableSize != declaredSize || declaredSize < 0
+                        || declaredSize > PACKAGE_MAX_ATTACHMENT_BYTES) {
+                    throw ApiException.of(409, "deliverable_file_corrupt",
+                            "交付物附件文件与清单不一致，无法生成包含附件的备份包：" + oldId);
+                }
+                total += declaredSize;
+                if (total > PACKAGE_MAX_ATTACHMENTS_BYTES) {
+                    throw packageTooLarge("含附件备份包中的附件合计超过 64 MB，暂不支持生成");
+                }
+                zip.putNextEntry(new ZipEntry(PACKAGE_ATTACHMENT_PREFIX + oldId + ".bin"));
+                MessageDigest digest;
+                try {
+                    digest = MessageDigest.getInstance("SHA-256");
+                } catch (Exception e) {
+                    throw new IllegalStateException("SHA-256 不可用", e);
+                }
+                long actualSize = 0;
+                try (InputStream in = new DigestInputStream(resource.getInputStream(), digest)) {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        actualSize += read;
+                        zip.write(buffer, 0, read);
+                    }
+                }
+                zip.closeEntry();
+                String actualSha = HexFormat.of().formatHex(digest.digest());
+                if (actualSize != declaredSize || !actualSha.equalsIgnoreCase(str(row.get("sha256")))) {
+                    throw ApiException.of(409, "deliverable_file_corrupt",
+                            "交付物附件文件与清单不一致，无法生成包含附件的备份包：" + oldId);
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("生成含附件备份包失败", e);
+        }
+        return bytes.toByteArray();
     }
 
     /** 仅导出事项明细的扁平 CSV（UTF-8 BOM 便于表格软件识别中文）。 */
@@ -171,7 +289,7 @@ public class ProjectDataService {
             throw invalidBackup("备份数据结构无法解析");
         }
         try {
-            return restoreVerified(actor, root, source, actual, ip);
+            return restoreVerified(actor, root, source, actual, ip, null);
         } catch (DataAccessException e) {
             Throwable cause = e.getMostSpecificCause() != null ? e.getMostSpecificCause() : e;
             String msg = cause.getMessage() == null ? "数据约束冲突" : cause.getMessage().split("\n")[0];
@@ -179,8 +297,102 @@ public class ProjectDataService {
         }
     }
 
+    /**
+     * 从含成果附件本体的 ZIP 备份包恢复。只接受本服务生成的包装格式和校验和；zip 内只允许
+     * 根清单 backup.json 与 attachments/{旧交付物ID}.bin，不接受目录、未知条目或重复条目。
+     * 恢复始终新建项目和全新文件；任一步失败会回滚数据库并清理本次已写入的随机命名文件。
+     */
+    @Transactional
+    public Map<String, Object> restorePackage(AuthUser actor, byte[] raw, String ip) {
+        if (raw == null || raw.length == 0) throw invalidBackup("备份包为空，请选择有效的 Hesio 含附件备份 ZIP 文件");
+        if (raw.length > PACKAGE_MAX_ZIP_BYTES) throw packageTooLarge("含附件备份包超过 96 MB，无法恢复");
+        JsonNode root;
+        byte[] manifestBytes = null;
+        Map<String, byte[]> attachments = new LinkedHashMap<>();
+        long totalAttachmentBytes = 0;
+        try (ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(raw), StandardCharsets.UTF_8)) {
+            ZipEntry entry;
+            while ((entry = zin.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (entry.isDirectory()) throw invalidBackup("备份包格式不正确：不允许目录条目");
+                if (PACKAGE_MANIFEST_NAME.equals(name)) {
+                    if (manifestBytes != null) throw invalidBackup("备份包包含重复的 backup.json 清单");
+                    manifestBytes = readPackageEntry(zin, PACKAGE_MAX_MANIFEST_BYTES,
+                            "备份包内的项目数据清单超过 32 MB，无法恢复");
+                } else if (name.startsWith(PACKAGE_ATTACHMENT_PREFIX) && name.endsWith(".bin")) {
+                    String oldId = name.substring(PACKAGE_ATTACHMENT_PREFIX.length(), name.length() - 4);
+                    if (!oldId.matches("[A-Za-z0-9_-]{1,80}")) {
+                        throw invalidBackup("备份包包含不安全的附件文件名");
+                    }
+                    if (attachments.containsKey(oldId)) throw invalidBackup("备份包包含重复的附件：" + oldId);
+                    byte[] payload = readPackageEntry(zin, PACKAGE_MAX_ATTACHMENT_BYTES,
+                            "备份包中的单个附件超过 20 MB 上限");
+                    totalAttachmentBytes += payload.length;
+                    if (totalAttachmentBytes > PACKAGE_MAX_ATTACHMENTS_BYTES) {
+                        throw packageTooLarge("含附件备份包中的附件合计超过 64 MB，无法恢复");
+                    }
+                    attachments.put(oldId, payload);
+                } else {
+                    throw invalidBackup("备份包包含未知条目：" + slice(name, 120));
+                }
+            }
+        } catch (ApiException e) {
+            throw e;
+        } catch (IOException e) {
+            throw invalidBackup("备份包不是有效的 ZIP 文件");
+        }
+        if (manifestBytes == null) throw invalidBackup("备份包缺少 backup.json 数据清单");
+        try {
+            root = Json.M.readTree(new String(manifestBytes, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw invalidBackup("备份包内的数据清单不是有效的 JSON");
+        }
+        if (root == null || !root.isObject()) throw invalidBackup("备份包内的数据清单格式不正确");
+        String format = root.path("format").asText("");
+        if (!PACKAGE_FORMAT.equals(format)) {
+            throw invalidBackup("不支持的备份包格式：仅接受 Hesio 生成的 " + PACKAGE_FORMAT + " 文件");
+        }
+        if (root.path("version").asInt(0) != PACKAGE_VERSION) throw invalidBackup("不支持的备份包版本");
+        JsonNode dataNode = root.get("data");
+        if (dataNode == null || !dataNode.isObject()) throw invalidBackup("备份包缺少 data 数据");
+        String actual = checksumNode(dataNode);
+        String given = root.path("checksum").asText("");
+        if (given.isEmpty() || !MessageDigest.isEqual(given.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8))) {
+            throw invalidBackup("备份包校验失败：数据清单可能已被修改或损坏");
+        }
+        Map<String, Object> source;
+        try {
+            source = Json.M.convertValue(dataNode, new TypeReference<LinkedHashMap<String, Object>>() {});
+        } catch (Exception e) {
+            throw invalidBackup("备份包数据结构无法解析");
+        }
+        if (!(source.get("deliverableFiles") instanceof List<?>)) {
+            throw invalidBackup("备份包清单缺少交付物附件元数据");
+        }
+        try {
+            return restoreVerified(actor, root, source, actual, ip, attachments);
+        } catch (DataAccessException e) {
+            Throwable cause = e.getMostSpecificCause() != null ? e.getMostSpecificCause() : e;
+            String msg = cause.getMessage() == null ? "数据约束冲突" : cause.getMessage().split("\n")[0];
+            throw invalidBackup("备份包无法恢复：" + msg);
+        }
+    }
+
+    private static byte[] readPackageEntry(ZipInputStream zin, long maxBytes, String tooLargeMessage) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        long total = 0;
+        int read;
+        while ((read = zin.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) throw packageTooLarge(tooLargeMessage);
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
+    }
+
     private Map<String, Object> restoreVerified(AuthUser actor, JsonNode root, Map<String, Object> data,
-                                                 String checksum, String ip) {
+                                                 String checksum, String ip, Map<String, byte[]> attachments) {
         Map<String, Object> srcProject = mapOf(data, "project");
         if (srcProject.isEmpty()) throw invalidBackup("备份文件缺少项目信息");
         String now = Ids.nowIso();
@@ -338,17 +550,26 @@ public class ProjectDataService {
                     Ids.newId("acc"), itemId, nowOr(a.get("text"), ""), flag(a.get("done")),
                     intVal(a.get("sort_order"), 0), nowOr(a.get("created_at"), now), nowOr(a.get("updated_at"), now));
         }
+        Map<String, String> deliverableMap = new LinkedHashMap<>();
         for (Map<String, Object> d : rowsOf(data, "deliverables")) {
             String itemId = itemMap.get(str(d.get("item_id")));
             if (itemId == null) continue;
+            String sourceDeliverableId = str(d.get("id"));
+            String deliverableId = Ids.newId("del");
+            if (sourceDeliverableId != null && deliverableMap.put(sourceDeliverableId, deliverableId) != null) {
+                throw invalidBackup("备份数据中的交付物标识重复：" + sourceDeliverableId);
+            }
             String status = str(d.get("status"));
             if (status == null || !Set.of("draft", "submitted", "accepted", "rejected").contains(status)) status = "submitted";
             jdbc.update("INSERT INTO item_deliverables (id, item_id, version, name, size, uploaded_by, uploaded_at, status, "
                             + "notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    Ids.newId("del"), itemId, nowOr(d.get("version"), "v1"), nowOr(d.get("name"), "交付物"), str(d.get("size")),
+                    deliverableId, itemId, nowOr(d.get("version"), "v1"), nowOr(d.get("name"), "交付物"), str(d.get("size")),
                     mapUser(str(d.get("uploaded_by")), snapshot, targetIdByUsername, targetUsernameById),
                     str(d.get("uploaded_at")), status, str(d.get("notes")),
                     nowOr(d.get("created_at"), now), nowOr(d.get("updated_at"), now));
+        }
+        if (attachments != null) {
+            restoreDeliverableFiles(data, attachments, deliverableMap, now, newId);
         }
         for (Map<String, Object> d : rowsOf(data, "dependencies")) {
             String itemId = itemMap.get(str(d.get("item_id")));
@@ -662,6 +883,8 @@ public class ProjectDataService {
         restoredCounts.put("items", count("SELECT COUNT(*) FROM items WHERE project_id = ?", newId));
         restoredCounts.put("acceptance", count("SELECT COUNT(*) FROM item_acceptance a JOIN items i ON i.id = a.item_id WHERE i.project_id = ?", newId));
         restoredCounts.put("deliverables", count("SELECT COUNT(*) FROM item_deliverables d JOIN items i ON i.id = d.item_id WHERE i.project_id = ?", newId));
+        restoredCounts.put("deliverableFiles", count("SELECT COUNT(*) FROM item_deliverable_files f "
+                + "JOIN item_deliverables d ON d.id = f.deliverable_id JOIN items i ON i.id = d.item_id WHERE i.project_id = ?", newId));
         restoredCounts.put("dependencies", count("SELECT COUNT(*) FROM item_dependencies d JOIN items i ON i.id = d.item_id WHERE i.project_id = ?", newId));
         restoredCounts.put("discussions", count("SELECT COUNT(*) FROM discussions WHERE project_id = ?", newId));
         restoredCounts.put("messages", count("SELECT COUNT(*) FROM messages m JOIN discussions d ON d.id = m.discussion_id WHERE d.project_id = ?", newId));
@@ -683,6 +906,7 @@ public class ProjectDataService {
         info.put("sourceProjectName", sourceName);
         info.put("backupExportedAt", root.path("exportedAt").asText(null));
         info.put("checksum", checksum);
+        info.put("backupPackage", attachments != null);
         info.put("restored", restoredCounts);
         info.put("skippedMembers", skippedMembers);
         info.put("skippedAgents", skippedAgents);
@@ -695,12 +919,93 @@ public class ProjectDataService {
         String label = newKey + " · " + name;
         audit.recordDiff(AuditEntry.of(actor.id, actor.name, "create", label)
                         .target("project", newId, label).project(newId).ip(ip),
-                "从备份恢复项目", null, info, null);
+                attachments == null ? "从备份恢复项目" : "从含附件备份包恢复项目", null, info, null);
 
         LinkedHashMap<String, Object> out = new LinkedHashMap<>();
         out.put("project", projects.getProjectDetail(newId, "owner"));
         out.put("restore", info);
         return out;
+    }
+
+    /**
+     * 只在含附件备份包恢复时调用：所有附件必须与清单一一对应；文件本体按持久化规则重新生成
+     * 随机存储键，复核 SHA-256 后才登记数据库；事务未提交时删除本次已写文件。
+     */
+    private void restoreDeliverableFiles(Map<String, Object> data, Map<String, byte[]> attachments,
+                                         Map<String, String> deliverableMap, String now, String newProjectId) {
+        Set<String> metadataIds = new LinkedHashSet<>();
+        for (Map<String, Object> f : rowsOf(data, "deliverableFiles")) {
+            String oldDeliverableId = str(f.get("deliverable_id"));
+            if (oldDeliverableId == null || oldDeliverableId.isBlank()) {
+                throw invalidBackup("附件元数据缺少所属交付物标识");
+            }
+            if (!metadataIds.add(oldDeliverableId)) {
+                throw invalidBackup("附件元数据包含重复的交付物：" + oldDeliverableId);
+            }
+            String deliverableId = deliverableMap.get(oldDeliverableId);
+            if (deliverableId == null) {
+                throw invalidBackup("备份包附件没有对应的交付物：" + oldDeliverableId);
+            }
+            byte[] payload = attachments.get(oldDeliverableId);
+            if (payload == null) throw invalidBackup("备份包缺少附件文件：" + oldDeliverableId);
+            if (payload.length > PACKAGE_MAX_ATTACHMENT_BYTES) {
+                throw packageTooLarge("备份包中的单个附件超过 20 MB 上限");
+            }
+            long declaredSize = longVal(f.get("file_size"), -1);
+            if (declaredSize < 0 || declaredSize != payload.length) {
+                throw invalidBackup("附件大小与清单不一致：" + oldDeliverableId);
+            }
+            String declaredSha = str(f.get("sha256"));
+            if (declaredSha == null || !declaredSha.matches("[0-9a-fA-F]{64}")) {
+                throw invalidBackup("附件校验和格式不正确：" + oldDeliverableId);
+            }
+            String originalName = restoredFileName(str(f.get("original_name")));
+            if (originalName == null) throw invalidBackup("附件元数据缺少有效文件名：" + oldDeliverableId);
+            String mimeType = restoredMimeType(str(f.get("mime_type")));
+            DeliverableStorage.StoredFile stored = deliverableStorage.store(new ByteArrayInputStream(payload));
+            cleanupRestoredFileAfterRollback(stored.key());
+            if (stored.size() != payload.length || !stored.sha256().equalsIgnoreCase(declaredSha)) {
+                throw invalidBackup("附件校验和不匹配：" + oldDeliverableId);
+            }
+            jdbc.update("INSERT INTO item_deliverable_files (deliverable_id, original_name, mime_type, file_size, "
+                            + "sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    deliverableId, originalName, mimeType, (long) payload.length, stored.sha256(), stored.key(),
+                    nowOr(f.get("created_at"), now));
+        }
+        for (String extra : attachments.keySet()) {
+            if (!metadataIds.contains(extra)) {
+                throw invalidBackup("备份包包含未在清单登记的附件：" + extra);
+            }
+        }
+    }
+
+    private void cleanupRestoredFileAfterRollback(String storageKey) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("附件恢复必须在数据库事务内执行");
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != TransactionSynchronization.STATUS_COMMITTED) deliverableStorage.delete(storageKey);
+            }
+        });
+    }
+
+    private static String restoredFileName(String raw) {
+        if (raw == null) return null;
+        String name = raw.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        name = name.replaceAll("\\p{Cntrl}", "").trim();
+        if (name.isEmpty()) return null;
+        return name.length() <= 255 ? name : name.substring(0, 255);
+    }
+
+    private static String restoredMimeType(String raw) {
+        if (raw == null) return "application/octet-stream";
+        String value = raw.replaceAll("[\\r\\n\\p{Cntrl}]", "").trim();
+        if (value.isEmpty()) return "application/octet-stream";
+        return value.length() <= 100 ? value : value.substring(0, 100);
     }
 
     // ------------------------------------------------------------------ data collection
@@ -748,6 +1053,15 @@ public class ProjectDataService {
             data.put("auditLog", jdbc.queryForList("SELECT * FROM audit_log WHERE project_id = ? ORDER BY created_at ASC, id ASC", projectId));
         }
         return data;
+    }
+
+    /** 含附件备份包的交付物文件清单（不含随机 storage_key，恢复时按新随机键保存）。 */
+    private List<Map<String, Object>> collectDeliverableFiles(String projectId) {
+        return jdbc.queryForList(
+                "SELECT f.deliverable_id, f.original_name, f.mime_type, f.file_size, f.sha256, f.created_at "
+                        + "FROM item_deliverable_files f JOIN item_deliverables d ON d.id = f.deliverable_id "
+                        + "JOIN items i ON i.id = d.item_id WHERE i.project_id = ? "
+                        + "ORDER BY i.position ASC, i.code ASC, d.created_at ASC", projectId);
     }
 
     /**
@@ -872,7 +1186,7 @@ public class ProjectDataService {
     private static Map<String, Object> summaryOf(Map<String, Object> data) {
         LinkedHashMap<String, Object> s = new LinkedHashMap<>();
         for (String key : List.of("stages", "members", "projectAgents", "agentDelegations", "items", "acceptance",
-                "deliverables", "dependencies", "discussions", "messages", "changeRequests", "changeRequestItems",
+                "deliverables", "deliverableFiles", "dependencies", "discussions", "messages", "changeRequests", "changeRequestItems",
                 "contributionRows", "canvasNodes", "resources", "resourceLinks", "departments", "departmentMembers",
                 "departmentUndertakings", "departmentAssignments", "auditLog")) {
             Object v = data.get(key);
@@ -905,6 +1219,10 @@ public class ProjectDataService {
 
     private static ApiException invalidBackup(String message) {
         return ApiException.of(400, "invalid_backup", message);
+    }
+
+    private static ApiException packageTooLarge(String message) {
+        return ApiException.of(413, "package_too_large", message);
     }
 
     private String uniqueProjectKey(String base) {
@@ -1028,6 +1346,16 @@ public class ProjectDataService {
 
     private static String num(Object v) {
         return v instanceof Number n ? String.valueOf(n.longValue()) : (v == null ? "0" : String.valueOf(v));
+    }
+
+    private static long longVal(Object v, long def) {
+        if (v instanceof Number n) return n.longValue();
+        if (v == null) return def;
+        try {
+            return Long.parseLong(String.valueOf(v).trim());
+        } catch (Exception e) {
+            return def;
+        }
     }
 
     private static String slice(String s, int max) {

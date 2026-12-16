@@ -48,6 +48,7 @@ import { runLifecycleChecks } from './e2e/lifecycle-checks.mjs';
 import { runPlanVersionChecks } from './e2e/plan-version-checks.mjs';
 import { runDepartmentsChecks } from './e2e/departments-checks.mjs';
 import { runDeliverableFileChecks } from './e2e/deliverable-file-checks.mjs';
+import { runBackupPackageChecks } from './e2e/backup-package-checks.mjs';
 import { runDateChecks } from './e2e/date-checks.mjs';
 import { runAccountChecks } from './e2e/account-checks.mjs';
 import { runProfileChecks } from './e2e/profile-checks.mjs';
@@ -421,6 +422,8 @@ async function main() {
     await runDepartmentsChecks();
     // --- FR-17 成果附件（上传持久化 / 独立鉴权下载 / 旧版本不可覆盖 / 权限与归档 / 大小边界） ---
     await runDeliverableFileChecks();
+    // --- FR-12 含附件备份包（owner 专属 ZIP 下载 / 清单校验 / 附件往返恢复 / 拒绝与回滚） ---
+    await runBackupPackageChecks();
     // --- 日期输入可靠性（项目/事项/规划变更：拒绝不存在的日历日，真实闰日与 null 保持可用） ---
     await runDateChecks();
     // --- 账户安全（登录设备列表与隔离 / 撤销其他设备 / 修改密码校验、会话撤销与旧密码失效） ---
