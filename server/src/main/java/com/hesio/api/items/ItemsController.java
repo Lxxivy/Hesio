@@ -44,6 +44,8 @@ public class ItemsController {
     private static final List<String> ITEM_QUERY_STATUSES = List.of("draft", "todo", "doing", "review", "done", "cancelled");
     private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
     private static final List<String> DELIVERABLE_STATUSES = List.of("draft", "submitted", "accepted", "rejected");
+    private static final List<String> BATCH_EDITABLE_FIELDS = List.of("ownerId", "reviewerId", "stageId", "dueDate");
+    private static final int BATCH_ITEM_LIMIT = 50;
 
     private final ItemsService items;
     private final ImpactService impactService;
@@ -440,6 +442,42 @@ public class ItemsController {
         return out;
     }
 
+    /** Validate the selection of a batch edit request; duplicate ids are rejected instead of silently collapsed. */
+    private static List<String> parseBatchItemIds(V v, Map<String, Object> raw) {
+        List<String> ids = new ArrayList<>();
+        Object rawIds = raw.get("itemIds");
+        if (!(rawIds instanceof List<?> list) || list.isEmpty()) {
+            v.add("itemIds", "必须选择至少一个事项");
+            return ids;
+        }
+        if (list.size() > BATCH_ITEM_LIMIT) {
+            v.add("itemIds", "一次最多批量修改 " + BATCH_ITEM_LIMIT + " 个事项");
+        }
+        for (int i = 0; i < list.size(); i++) {
+            Object value = list.get(i);
+            String path = "itemIds[" + i + "]";
+            if (!(value instanceof String text)) {
+                v.add(path, "Invalid input: expected string, received " + jsType(value));
+                continue;
+            }
+            String id = trimJs(text);
+            if (id.isEmpty()) {
+                v.add(path, "事项 ID 不能为空");
+                continue;
+            }
+            if (id.length() > 64) {
+                v.add(path, "Too big: expected string to have <=64 characters");
+                continue;
+            }
+            if (ids.contains(id)) {
+                v.add(path, "同一事项不能重复选择");
+                continue;
+            }
+            ids.add(id);
+        }
+        return ids;
+    }
+
     /** Parses {dependsOn?, dependsOnItemId?}; returns the effective dependency id. */
     private static String parseDependencyBody(V v, Map<String, Object> raw) {
         String a = str(v, "dependsOn", raw, "dependsOn", false, false, false);
@@ -561,6 +599,53 @@ public class ItemsController {
         Map<String, Object> item = items.createItem(actor, project, input, Web.ip(request));
         notifications.notifyItemAssigned(actor, item, null);
         return ResponseEntity.status(201).body(item);
+    }
+
+    /** 列表批量编辑：仅允许负责人、验收人、阶段与截止日期，整批原子提交。 */
+    @PatchMapping("/items/batch")
+    public Object batchUpdateItems(@RequestBody(required = false) Map<String, Object> rawBody,
+                                   HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> raw = emptyIfNull(rawBody);
+        V v = new V();
+        for (String key : raw.keySet()) {
+            if (!"itemIds".equals(key) && !"changes".equals(key)) {
+                v.add(key, "批量编辑不支持该字段");
+            }
+        }
+        List<String> itemIds = parseBatchItemIds(v, raw);
+
+        Map<String, Object> rawChanges = new LinkedHashMap<>();
+        Object rawChangesObj = raw.get("changes");
+        if (!(rawChangesObj instanceof Map<?, ?> changeMap)) {
+            v.add("changes", "必须提供要修改的字段");
+        } else {
+            for (Map.Entry<?, ?> entry : changeMap.entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                if (!BATCH_EDITABLE_FIELDS.contains(key)) {
+                    v.add("changes." + key, "批量编辑不支持该字段");
+                    continue;
+                }
+                rawChanges.put(key, entry.getValue());
+            }
+            if (changeMap.isEmpty()) {
+                v.add("changes", "至少选择一个要修改的字段");
+            }
+        }
+        v.fail();
+
+        Map<String, Object> changes = parseUpdateItemBody(rawChanges);
+        if (changes.isEmpty()) throw ApiException.badRequest("至少选择一个要修改的字段");
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (String id : itemIds) {
+            rows.add(items.requireItemAccess(id, actor.id, WRITE_ROLES));
+        }
+        List<Map<String, Object>> updated = items.batchUpdateItems(actor, rows, changes, Web.ip(request));
+        LinkedHashMap<String, Object> result = new LinkedHashMap<>();
+        result.put("updatedCount", updated.size());
+        result.put("items", updated);
+        return result;
     }
 
     @PatchMapping("/items/{itemId}")

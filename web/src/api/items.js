@@ -28,6 +28,11 @@ export function updateItem(itemId, payload) {
   return http.patch(endpoints.items.update(itemId), payload)
 }
 
+/** PATCH /api/items/batch：{ itemIds, changes: { ownerId?, reviewerId?, stageId?, dueDate? } }，整批原子提交。 */
+export function batchUpdateItems(payload) {
+  return http.patch(endpoints.items.batchUpdate(), payload)
+}
+
 /** POST /api/items/:id/cancel { reason, downstreamAction?: 'detach'|'retain' } */
 export function cancelItem(itemId, payload) {
   return http.post(endpoints.items.cancel(itemId), payload)

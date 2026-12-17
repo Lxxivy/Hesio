@@ -511,7 +511,7 @@ export async function runUiChecks() {
     }
 
     // --- 路由守卫：未登录访问受保护路由 → /login?redirect=…；重新登录后进入贡献页（规范路由为单数 /contribution） ---
-    await runCheck(G, 'UI-LIST', '列表视图：六视图切换含「列表」并高亮、8 列表头、状态快速筛选写回 URL 且仅显示已完成', async (c) => {
+    await runCheck(G, 'UI-LIST', '列表视图：六视图切换含「列表」并高亮、写角色 9 列表头、状态快速筛选写回 URL 且仅显示已完成', async (c) => {
       if (!loginSucceeded) {
         c.fail(`前置页面登录未成功，无法验证列表视图：${loginFailure}`);
         return;
@@ -549,7 +549,7 @@ export async function runUiChecks() {
         : null;
       c.eq(JSON.stringify(view?.tabs), JSON.stringify(['看板', '时间轴', '关系图', '列表', '自由画布', '项目资料']), '六视图切换项');
       c.eq(view?.active, '列表', '高亮的视图页签');
-      c.eq(JSON.stringify(view?.cols), JSON.stringify(['事项', '状态', '负责人', '阶段', '截止日期', '验收进度', '依赖', '验收人']), '列表表头 8 列');
+      c.eq(JSON.stringify(view?.cols), JSON.stringify(['', '事项', '状态', '负责人', '阶段', '截止日期', '验收进度', '依赖', '验收人']), '写角色列表表头 9 列（首列为批量选择复选框）');
       c.ok((view?.chips?.length ?? 0) >= 6, `状态快速筛选条应有至少 6 项（全部/待开始/处理中/待验收/已完成/草稿），实际 ${JSON.stringify(view?.chips ?? [])}`);
       c.eq(view?.group, 'none', '默认分组');
       c.eq(view?.sort, 'updated_desc', '默认排序');

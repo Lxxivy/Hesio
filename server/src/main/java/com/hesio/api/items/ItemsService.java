@@ -964,6 +964,27 @@ public class ItemsService {
         return toItemDto(updated);
     }
 
+    /**
+     * 列表批量编辑：对同一次请求中的每个事项复用单条更新规则，并在同一事务内原子提交。
+     * 负责人发生实际变化时，为每个新负责人发送一条分配通知；任一事项校验失败则整批回滚。
+     */
+    @Transactional
+    public List<Map<String, Object>> batchUpdateItems(AuthUser actor, List<Map<String, Object>> rows,
+                                                       Map<String, Object> input, String ip) {
+        List<Map<String, Object>> updatedItems = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            String previousOwnerId = Json.str(row.get("owner_id"));
+            Map<String, Object> updated = updateItem(actor, row, input, ip);
+            Object newOwner = input.get("ownerId");
+            if (newOwner instanceof String ownerId && !ownerId.isEmpty()
+                    && !ownerId.equals(previousOwnerId)) {
+                notifications.notifyItemAssigned(actor, updated, previousOwnerId);
+            }
+            updatedItems.add(updated);
+        }
+        return updatedItems;
+    }
+
     @Transactional
     public Map<String, Object> blockItem(AuthUser actor, Map<String, Object> item,
                                          String reason, String waitingOn, String releaseCondition, String ip) {

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
@@ -206,6 +206,20 @@ loadConfig()
 
 /* ---------- 数据加载 ---------- */
 const canWrite = computed(() => Boolean(project.value) && project.value.role !== 'viewer' && project.value.status !== 'archived')
+const selectedIds = ref([])
+const selectedSet = computed(() => new Set(selectedIds.value))
+const batchDialog = ref(null)
+const batch = reactive({
+  open: false,
+  submitting: false,
+  error: '',
+  notice: '',
+  ownerId: '',
+  reviewerId: '',
+  stageId: '',
+  dueMode: '',
+  dueDate: '',
+})
 
 function serverQuery() {
   const query = { project: projectId.value }
@@ -236,6 +250,8 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   loadError.value = ''
+  selectedIds.value = []
+  batch.notice = ''
   try {
     const [projectData, itemList] = await Promise.all([
       projectsApi.getProject(projectId.value),
@@ -398,6 +414,18 @@ function compareItems(a, b) {
 }
 
 const sortedItems = computed(() => afterStatus.value.slice().sort(compareItems))
+const editableItems = computed(() => sortedItems.value.filter((item) => item.status !== 'cancelled'))
+const allEditableSelected = computed(
+  () => editableItems.value.length > 0 && editableItems.value.every((item) => selectedSet.value.has(item.id)),
+)
+const someEditableSelected = computed(() => editableItems.value.some((item) => selectedSet.value.has(item.id)))
+
+// 只对当前列表可见且允许批量编辑的事项保持勾选；筛选/排序后自动清理已不可见的选择。
+watch(sortedItems, (list) => {
+  const allowed = new Set(list.filter((item) => item.status !== 'cancelled').map((item) => item.id))
+  const next = selectedIds.value.filter((id) => allowed.has(id))
+  if (next.length !== selectedIds.value.length) selectedIds.value = next
+})
 
 const stageList = computed(() =>
   [...(project.value?.stages || [])].sort((a, b) => Number(a.order ?? 0) - Number(b.order ?? 0)),
@@ -412,6 +440,14 @@ const ownerOptions = computed(() => {
   if (ownerFilter.value && !seen.has(ownerFilter.value)) {
     const fallback = items.value.find((item) => item.owner?.id === ownerFilter.value)?.owner
     seen.set(ownerFilter.value, fallback?.name || ownerFilter.value)
+  }
+  return [...seen.entries()].map(([id, name]) => ({ id, name }))
+})
+
+const memberOptions = computed(() => {
+  const seen = new Map()
+  for (const member of project.value?.members || []) {
+    if (member?.user?.id) seen.set(member.user.id, member.user.name || member.user.shortName || '成员')
   }
   return [...seen.entries()].map(([id, name]) => ({ id, name }))
 })
@@ -492,6 +528,103 @@ function openItem(item) {
 function goCreate() {
   const query = { ...route.query, new: '1' }
   router.push({ path: `/project/${projectId.value}/board`, query })
+}
+
+/* ---------- 列表批量编辑 ---------- */
+function toggleSelected(id, checked) {
+  if (checked) {
+    if (!selectedIds.value.includes(id)) selectedIds.value = [...selectedIds.value, id]
+  } else {
+    selectedIds.value = selectedIds.value.filter((value) => value !== id)
+  }
+}
+
+function toggleSelectAll(checked) {
+  if (!checked) {
+    selectedIds.value = []
+    return
+  }
+  const current = new Set(selectedIds.value)
+  for (const item of editableItems.value) current.add(item.id)
+  selectedIds.value = [...current]
+}
+
+function clearSelection() {
+  if (batch.submitting) return
+  selectedIds.value = []
+}
+
+function openBatchEdit() {
+  if (!canWrite.value || !selectedIds.value.length) return
+  batch.ownerId = ''
+  batch.reviewerId = ''
+  batch.stageId = ''
+  batch.dueMode = ''
+  batch.dueDate = ''
+  batch.error = ''
+  batch.notice = ''
+  batch.open = true
+}
+
+function closeBatchEdit() {
+  if (batch.submitting) return
+  batch.open = false
+  batch.error = ''
+}
+
+watch(
+  () => batch.open,
+  async (open) => {
+    if (!open) return
+    await nextTick()
+    batchDialog.value?.focus()
+  },
+)
+
+function buildBatchChanges() {
+  const changes = {}
+  if (batch.ownerId) changes.ownerId = batch.ownerId
+  if (batch.reviewerId === '__clear__') changes.reviewerId = null
+  else if (batch.reviewerId) changes.reviewerId = batch.reviewerId
+  if (batch.stageId === '__clear__') changes.stageId = null
+  else if (batch.stageId) changes.stageId = batch.stageId
+  if (batch.dueMode === '__clear__') changes.dueDate = null
+  else if (batch.dueMode === 'set') {
+    if (!batch.dueDate) {
+      batch.error = '请选择新的截止日期'
+      return null
+    }
+    changes.dueDate = batch.dueDate
+  }
+  if (!Object.keys(changes).length) {
+    batch.error = '请至少选择一项要修改的字段'
+    return null
+  }
+  return changes
+}
+
+async function submitBatchEdit() {
+  if (batch.submitting) return
+  batch.error = ''
+  const changes = buildBatchChanges()
+  if (!changes) return
+  const ids = [...selectedIds.value]
+  if (!ids.length) {
+    batch.error = '请先选择要编辑的事项'
+    return
+  }
+  batch.submitting = true
+  try {
+    const result = await itemsApi.batchUpdateItems({ itemIds: ids, changes })
+    const count = Number(result?.updatedCount ?? ids.length)
+    batch.open = false
+    await load()
+    batch.notice = `已批量更新 ${count} 个事项`
+  } catch (error) {
+    batch.error = error?.message || '批量更新失败，请稍后重试'
+  } finally {
+    batch.submitting = false
+  }
 }
 </script>
 
@@ -673,6 +806,25 @@ function goCreate() {
       <span class="status-tip">分组、排序与密度为本视图专属配置，保存在本机</span>
     </div>
 
+    <div v-if="canWrite && sortedItems.length" class="lv-batch-bar" :class="{ 'has-selection': selectedIds.length }">
+      <div class="lv-batch-info">
+        <span class="lv-batch-count">已选择 <strong class="num">{{ selectedIds.length }}</strong> / {{ editableItems.length }} 项</span>
+        <span v-if="!selectedIds.length" class="lv-batch-hint">勾选事项后可批量修改负责人、验收人、阶段或截止日期。已取消事项不可批量编辑。</span>
+        <span v-else class="lv-batch-hint">仅更新所选事项；未选择的字段保持不变。</span>
+      </div>
+      <div class="lv-batch-actions">
+        <button v-if="selectedIds.length" type="button" class="btn btn--sm btn--ghost" :disabled="batch.submitting" @click="clearSelection">取消选择</button>
+        <button type="button" class="btn btn--sm btn--primary lv-batch-open" :disabled="!selectedIds.length" @click="openBatchEdit">
+          <Icon name="edit" :size="13" />
+          批量编辑
+        </button>
+      </div>
+    </div>
+    <p v-if="batch.notice" class="note note--info lv-batch-notice" role="status">
+      <Icon name="check" :size="14" />
+      {{ batch.notice }}
+    </p>
+
     <div v-if="loading && !items.length" class="panel lv-state" aria-live="polite">
       <Icon name="clock" :size="18" />
       <span>正在加载事项…</span>
@@ -715,6 +867,18 @@ function goCreate() {
           <table class="lv-table" :aria-label="group.label ? `${group.label} 事项` : '事项列表'">
             <thead>
               <tr>
+                <th v-if="canWrite" class="col-pick" scope="col">
+                  <input
+                    type="checkbox"
+                    class="lv-check lv-check--head"
+                    :checked="allEditableSelected"
+                    :indeterminate.prop="someEditableSelected && !allEditableSelected"
+                    :disabled="!editableItems.length"
+                    aria-label="选择当前列表全部可编辑事项"
+                    title="全选当前列表可编辑事项"
+                    @change="toggleSelectAll($event.target.checked)"
+                  />
+                </th>
                 <th class="col-main" scope="col">事项</th>
                 <th class="col-status" scope="col">状态</th>
                 <th class="col-owner" scope="col">负责人</th>
@@ -729,14 +893,25 @@ function goCreate() {
               <tr
                 v-for="item in group.items"
                 :key="item.id"
-              class="lv-row"
-              :class="{ 'is-cancelled': item.status === 'cancelled' }"
+                class="lv-row"
+                :class="{ 'is-cancelled': item.status === 'cancelled', 'is-selected': selectedSet.has(item.id) }"
                 tabindex="0"
                 :data-item-id="item.id"
                 @click="openItem(item)"
                 @keydown.enter="openItem(item)"
                 @keydown.space.prevent="openItem(item)"
               >
+                <td v-if="canWrite" class="col-pick" @click.stop @keydown.stop>
+                  <input
+                    type="checkbox"
+                    class="lv-check"
+                    :checked="selectedSet.has(item.id)"
+                    :disabled="item.status === 'cancelled'"
+                    :aria-label="`选择 ${item.code || item.title}`"
+                    :title="item.status === 'cancelled' ? '已取消事项不可批量编辑' : `选择 ${item.code || item.title}`"
+                    @change="toggleSelected(item.id, $event.target.checked)"
+                  />
+                </td>
                 <td class="col-main">
                   <div class="item-line">
                     <span class="lv-code num">{{ item.code }}</span>
@@ -842,6 +1017,80 @@ function goCreate() {
         </p>
       </div>
     </div>
+  </div>
+
+  <div v-if="batch.open" class="lv-batch-mask" @click.self="closeBatchEdit">
+    <section
+      ref="batchDialog"
+      class="lv-batch-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="lv-batch-title"
+      tabindex="-1"
+      @keydown.esc.stop="closeBatchEdit"
+    >
+      <header class="lv-modal-head">
+        <div>
+          <h3 id="lv-batch-title" class="lv-modal-title">批量编辑事项</h3>
+          <p class="lv-modal-sub">已选择 {{ selectedIds.length }} 项。仅填写需要修改的字段，其他内容保持不变。</p>
+        </div>
+        <button type="button" class="btn btn--sm btn--ghost lv-modal-close" aria-label="关闭批量编辑" :disabled="batch.submitting" @click="closeBatchEdit">
+          <Icon name="x" :size="14" />
+        </button>
+      </header>
+      <div class="lv-modal-body">
+        <p class="note note--info lv-batch-tip">
+          将修改 <strong class="num">{{ selectedIds.length }}</strong> 个事项；任一事项不满足权限、状态或字段校验时，整批不会保存。已取消事项不可批量编辑。
+        </p>
+        <div class="lv-batch-grid">
+          <label class="lv-batch-field">
+            <span>负责人</span>
+            <select v-model="batch.ownerId" class="field" :disabled="batch.submitting" aria-label="批量修改负责人">
+              <option value="">不修改负责人</option>
+              <option v-for="member in memberOptions" :key="member.id" :value="member.id">{{ member.name }}</option>
+            </select>
+          </label>
+          <label class="lv-batch-field">
+            <span>验收人</span>
+            <select v-model="batch.reviewerId" class="field" :disabled="batch.submitting" aria-label="批量修改验收人">
+              <option value="">不修改验收人</option>
+              <option value="__clear__">清空验收人</option>
+              <option v-for="member in memberOptions" :key="member.id" :value="member.id">{{ member.name }}</option>
+            </select>
+          </label>
+          <label class="lv-batch-field">
+            <span>阶段</span>
+            <select v-model="batch.stageId" class="field" :disabled="batch.submitting" aria-label="批量修改阶段">
+              <option value="">不修改阶段</option>
+              <option value="__clear__">清空阶段（未分阶段）</option>
+              <option v-for="stage in stageList" :key="stage.id" :value="stage.id">{{ stage.name }}</option>
+            </select>
+          </label>
+          <label class="lv-batch-field">
+            <span>截止日期</span>
+            <select v-model="batch.dueMode" class="field" :disabled="batch.submitting" aria-label="批量修改截止日期方式">
+              <option value="">不修改截止日期</option>
+              <option value="__clear__">清空截止日期</option>
+              <option value="set">设为新截止日期</option>
+            </select>
+          </label>
+          <label v-if="batch.dueMode === 'set'" class="lv-batch-field lv-batch-field--wide">
+            <span>新截止日期</span>
+            <input v-model="batch.dueDate" type="date" class="field" :disabled="batch.submitting" aria-label="新的截止日期" />
+          </label>
+        </div>
+        <p v-if="batch.error" class="note note--warn lv-batch-error" role="alert">{{ batch.error }}</p>
+      </div>
+      <footer class="lv-modal-foot">
+        <span class="lv-modal-foot-hint">更新会为每个事项写入审计日志。</span>
+        <div class="lv-modal-foot-actions">
+          <button type="button" class="btn btn--sm" :disabled="batch.submitting" @click="closeBatchEdit">取消</button>
+          <button type="button" class="btn btn--sm btn--primary lv-batch-submit" :disabled="batch.submitting" @click="submitBatchEdit">
+            {{ batch.submitting ? '正在更新…' : '确认批量更新' }}
+          </button>
+        </div>
+      </footer>
+    </section>
   </div>
 </template>
 
@@ -1099,6 +1348,78 @@ function goCreate() {
   white-space: nowrap;
 }
 
+/* ---------- 列表批量编辑 ---------- */
+.lv-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-card);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.lv-batch-bar.has-selection {
+  border-color: var(--line-2);
+  background: var(--brand-soft);
+}
+
+.lv-batch-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.lv-batch-count {
+  font-size: 12px;
+  color: var(--txt-2);
+  white-space: nowrap;
+}
+
+.lv-batch-count strong {
+  color: var(--txt);
+  font-weight: 600;
+}
+
+.lv-batch-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--txt-3);
+}
+
+.lv-batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.lv-batch-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lv-batch-actions .btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lv-batch-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 12px;
+}
+
 /* ---------- 列表容器 ---------- */
 .table-wrap {
   flex: 1 1 auto;
@@ -1172,6 +1493,12 @@ function goCreate() {
 .col-main {
   width: auto;
 }
+.col-pick {
+  width: 38px;
+  padding-left: 10px !important;
+  padding-right: 4px !important;
+  text-align: center !important;
+}
 .col-status {
   width: 122px;
 }
@@ -1222,8 +1549,38 @@ function goCreate() {
   background: var(--bg-card-2);
 }
 
+.lv-row.is-selected td {
+  background: var(--brand-soft);
+}
+
+.lv-row.is-selected:hover td {
+  background: var(--brand-soft);
+}
+
 .lv-row:focus-visible td {
   background: var(--brand-soft);
+}
+
+.lv-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  vertical-align: middle;
+  cursor: pointer;
+  /* base.css 对所有 input 重置了 appearance，复选框须显式恢复原生控件外观，否则勾选框不可见 */
+  appearance: auto;
+  -webkit-appearance: auto;
+  accent-color: var(--brand);
+}
+
+.lv-check:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.lv-check--head {
+  display: block;
+  margin: 0 auto;
 }
 
 .lv-table tbody tr:last-child td {
@@ -1486,9 +1843,149 @@ function goCreate() {
   font-weight: 500;
 }
 
+.lv-batch-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--overlay);
+}
+
+.lv-batch-modal {
+  width: min(600px, 100%);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-pop);
+  outline: none;
+}
+
+.lv-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lv-modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--txt);
+}
+
+.lv-modal-sub {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--txt-3);
+}
+
+.lv-modal-close {
+  flex: 0 0 auto;
+  padding: 4px;
+}
+
+.lv-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  overflow-y: auto;
+}
+
+.lv-batch-tip {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.lv-batch-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 14px;
+}
+
+.lv-batch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--txt-2);
+}
+
+.lv-batch-field--wide {
+  grid-column: 1 / -1;
+}
+
+.lv-batch-field .field {
+  width: 100%;
+  height: 34px;
+  font-size: 12.5px;
+}
+
+.lv-batch-error {
+  margin: 0;
+  font-size: 12px;
+}
+
+.lv-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.lv-modal-foot-hint {
+  font-size: 11px;
+  color: var(--txt-3);
+}
+
+.lv-modal-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.lv-modal-foot .btn:disabled,
+.lv-modal-close:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (max-width: 1180px) {
   .status-tip {
     display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .lv-batch-mask {
+    padding: 14px;
+  }
+
+  .lv-batch-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .lv-modal-head,
+  .lv-modal-body,
+  .lv-modal-foot {
+    padding-left: 16px;
+    padding-right: 16px;
   }
 }
 </style>

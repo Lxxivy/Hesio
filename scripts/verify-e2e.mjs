@@ -54,6 +54,7 @@ import { runAccountChecks } from './e2e/account-checks.mjs';
 import { runProfileChecks } from './e2e/profile-checks.mjs';
 import { runCalendarChecks } from './e2e/calendar-checks.mjs';
 import { runBlockReleaseChecks } from './e2e/block-release-checks.mjs';
+import { runBatchEditChecks } from './e2e/batch-edit-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 import { runDeliverableUiChecks } from './e2e/ui-deliverable-checks.mjs';
@@ -61,6 +62,7 @@ import { runAccountUiChecks } from './e2e/ui-account-checks.mjs';
 import { runProfileUiChecks } from './e2e/ui-profile-checks.mjs';
 import { runCalendarUiChecks } from './e2e/ui-calendar-checks.mjs';
 import { runBlockReleaseUiChecks } from './e2e/ui-block-release-checks.mjs';
+import { runBatchEditUiChecks } from './e2e/ui-batch-edit-checks.mjs';
 
 const USAGE = [
   'Hesio 端到端验证脚本（Spring Boot + MySQL 8）',
@@ -438,6 +440,8 @@ async function main() {
     await runCalendarChecks();
     // --- 第 8 轮：阻塞解除条件与依据（条件裁剪/可见性与影响分析/有依据方能解除/审计/备份恢复/旧接口兼容） ---
     await runBlockReleaseChecks();
+    // --- 第 9 轮：列表批量编辑（多事项多字段原子更新 / 校验 / 权限 / 回滚 / 审计与通知） ---
+    await runBatchEditChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
@@ -457,6 +461,8 @@ async function main() {
       await runCalendarUiChecks();
       // --- 第 8 轮 阻塞解除条件与依据真实浏览器全流程（登记必填 / 依据留痕 / 旧阻塞兼容 / 只读角色） ---
       await runBlockReleaseUiChecks();
+      // --- 第 9 轮 列表批量编辑真实浏览器全流程（多选/全选/弹层/成功刷新/409 回滚/只读） ---
+      await runBatchEditUiChecks();
     } else {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端全部主路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }

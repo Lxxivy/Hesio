@@ -45,6 +45,7 @@ export const endpoints = {
   items: {
     list: () => '/items',
     create: () => '/items',
+    batchUpdate: () => '/items/batch',
     detail: (itemId) => `/items/${seg(itemId)}`,
     update: (itemId) => `/items/${seg(itemId)}`,
     cancel: (itemId) => `/items/${seg(itemId)}/cancel`,
