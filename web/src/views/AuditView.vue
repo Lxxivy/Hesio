@@ -7,6 +7,7 @@ import StatusPill from '@/components/StatusPill.vue'
 import { downloadAuditCsv, listAuditLogs } from '@/api/audit'
 import { getArchiveCheck, listProjects, updateProject } from '@/api/projects'
 import { useToast } from '@/composables/useToast'
+import { csvText } from '@/utils/csv'
 
 const route = useRoute()
 const router = useRouter()
@@ -399,13 +400,8 @@ function exportCsv() {
     l.ip || '',
     l.detail || '',
   ])
-  // Prevent spreadsheet formula execution for user-controlled text as well as CSV quoting.
-  const esc = (v) => {
-    let s = String(v ?? '')
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`
-    return `"${s.replace(/"/g, '""')}"`
-  }
-  const csv = [header, ...rows].map((line) => line.map(esc).join(',')).join('\r\n')
+  // 统一进行 RFC 4180 转义并中和表格公式（详情列等可为用户输入）。
+  const csv = csvText([header, ...rows])
   const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
   saveBlob(blob, `审计日志-${new Date().toISOString().slice(0, 10)}.csv`)
   notifySuccess('已导出当前页审计日志')

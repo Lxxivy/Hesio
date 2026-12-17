@@ -58,6 +58,7 @@ import { runBatchEditChecks } from './e2e/batch-edit-checks.mjs';
 import { runAuditChecks } from './e2e/audit-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
+import { runContributionCsvChecks } from './e2e/contribution-csv-checks.mjs';
 import { runDeliverableUiChecks } from './e2e/ui-deliverable-checks.mjs';
 import { runAccountUiChecks } from './e2e/ui-account-checks.mjs';
 import { runProfileUiChecks } from './e2e/ui-profile-checks.mjs';
@@ -468,6 +469,8 @@ async function main() {
       await runBatchEditUiChecks();
       // --- 第 10 轮 审计筛选与导出真实浏览器全流程（动作标签/日期边界/本页与全量 CSV/viewer 错误态） ---
       await runAuditUiChecks();
+      // --- 第 11 轮 贡献复盘 CSV 表格公式中和真实浏览器回归（= + - @ 引导字段/引号、逗号、换行/14 列） ---
+      await runContributionCsvChecks();
     } else {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端全部主路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }

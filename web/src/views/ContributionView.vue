@@ -19,6 +19,7 @@ import { getProject, listProjects, listMembers } from '@/api/projects'
 import { listItems } from '@/api/items'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
+import { csvText } from '@/utils/csv'
 
 const route = useRoute()
 const router = useRouter()
@@ -670,7 +671,6 @@ function exportCsv() {
     return
   }
   const header = ['项目', '成员', '标题', '摘要', '来源', '修订', '事项', '类型', '事实记录数', '状态', '备注', '佐证', '提交人', '更新时间']
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
   const text = rows.value.map((r) => [
     projectName.value,
     r.member?.name || '',
@@ -687,7 +687,8 @@ function exportCsv() {
     r.submittedBy?.name || '',
     r.updatedAt ? toLocal(r.updatedAt) : '',
   ])
-  const csv = [header, ...text].map((line) => line.map(esc).join(',')).join('\r\n')
+  // 复盘 CSV 的多数列可由成员自由填写，统一引号转义并中和表格公式。
+  const csv = csvText([header, ...text])
   const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
