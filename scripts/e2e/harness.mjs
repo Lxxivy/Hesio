@@ -264,12 +264,41 @@ export async function startStaticProxy(distDir, apiBase) {
           body = Buffer.concat(chunks);
           if (body.length === 0) body = undefined;
         }
+        const wantsEventStream = /text\/event-stream/i.test(String(req.headers.accept ?? ''));
+        const controller = new AbortController();
         const upstream = await fetch(`${apiBase}${parsed.pathname}${parsed.search}`, {
           method: req.method,
           headers,
           body,
-          signal: AbortSignal.timeout(20_000),
+          // SSE 是长连接：不能沿用普通 API 的 20s 超时，也不可等待完整响应体后再转发。
+          signal: wantsEventStream ? controller.signal : AbortSignal.timeout(20_000),
         });
+        if (wantsEventStream && upstream.ok && /^text\/event-stream\b/i.test(upstream.headers.get('content-type') ?? '')) {
+          res.writeHead(upstream.status, {
+            'content-type': upstream.headers.get('content-type') ?? 'text/event-stream;charset=UTF-8',
+            'cache-control': upstream.headers.get('cache-control') ?? 'no-cache, no-transform',
+            'x-accel-buffering': upstream.headers.get('x-accel-buffering') ?? 'no',
+          });
+          res.flushHeaders();
+          res.on('close', () => controller.abort());
+          try {
+            for await (const chunk of upstream.body) {
+              if (res.destroyed) break;
+              if (!res.write(Buffer.from(chunk))) {
+                await new Promise((resolve, reject) => {
+                  res.once('drain', resolve);
+                  res.once('close', () => reject(new Error('client closed SSE proxy stream')));
+                });
+              }
+            }
+            if (!res.writableEnded) res.end();
+          } catch {
+            if (!res.destroyed) res.end();
+          } finally {
+            controller.abort();
+          }
+          return;
+        }
         const outHeaders = {
           'content-type': upstream.headers.get('content-type') ?? 'application/json; charset=utf-8',
           'cache-control': 'no-store',
@@ -312,6 +341,11 @@ export async function startStaticProxy(distDir, apiBase) {
       });
       res.end(readFileSync(file));
     } catch (error) {
+      if (res.destroyed) return;
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
       res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: { code: 'proxy_error', message: String(error?.message ?? error) } }));
     }

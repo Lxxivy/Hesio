@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import HelpDialog from './HelpDialog.vue'
-import { listNotifications } from '@/api/notifications'
 import { useAuth } from '@/composables/useAuth'
+import { useNotificationRealtime } from '@/composables/useNotificationStream'
 
 defineProps({
   crumb: { type: String, default: '' },
@@ -25,26 +25,42 @@ const isMac =
 
 /* ------------------------------ 未读角标 ------------------------------ */
 
-const unread = ref(0)
+// 共享实时客户端：TopBar 只消费未读数与连接状态；连接生命周期（登录才连、登出断开、
+// 单例引用计数、自动重连/对账）由 useNotificationRealtime 统一维护。
+const realtime = useNotificationRealtime()
+const unread = realtime.unread
+const streamStatus = realtime.status
 
-/** 拉取未读数；失败时静默（角标不能阻断导航）。 */
-async function loadUnread() {
-  if (!user.value) {
-    unread.value = 0
-    return
+const streamHint = computed(() => {
+  if (!user.value) return ''
+  switch (streamStatus.value) {
+    case 'live':
+      return ''
+    case 'connecting':
+      return '正在连接实时通知…'
+    case 'reconnecting':
+      return '实时连接中断，重连中…'
+    case 'offline':
+      return '实时通知不可用，可手动刷新'
+    case 'disabled':
+      return '实时通知未启用，可手动刷新'
+    default:
+      return ''
   }
-  try {
-    const data = await listNotifications({ limit: 1 })
-    unread.value = Math.max(0, Number(data?.unread) || 0)
-  } catch {
-    /* 静默：下一次事件或刷新时会重试 */
-  }
-}
+})
 
+const bellTitle = computed(() => {
+  const base = unread.value ? `通知（${unread.value} 条未读）` : '通知'
+  return streamHint.value ? `${base} · ${streamHint.value}` : base
+})
+
+const bellAriaLabel = computed(() => (unread.value ? `通知（${unread.value} 条未读）` : '通知'))
+
+/** 兼容旧的本地事件：detail.unread 为数字时采用；否则重新对账未读数。 */
 function onNotificationsChanged(event) {
   const next = event?.detail?.unread
-  if (typeof next === 'number') unread.value = Math.max(0, next)
-  else loadUnread()
+  if (typeof next === 'number' && Number.isFinite(next)) realtime.setUnreadFromLegacy(next)
+  else if (user.value) realtime.refreshUnread()
 }
 
 /* ------------------------------ 菜单 / 弹窗 ------------------------------ */
@@ -121,7 +137,6 @@ function onOpenHelpEvent() {
 }
 
 onMounted(() => {
-  loadUnread()
   window.addEventListener('hesio:notifications-changed', onNotificationsChanged)
   window.addEventListener('hesio:open-help', onOpenHelpEvent)
   window.addEventListener('keydown', onKeydown)
@@ -135,7 +150,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', onDocumentClick)
 })
 
-watch(() => user.value?.id, loadUnread)
 watch(() => route.fullPath, () => {
   menuOpen.value = false
 })
@@ -159,13 +173,17 @@ watch(() => route.fullPath, () => {
     <div class="tb-right">
       <button
         type="button"
-        class="tb-icon"
-        :title="unread ? `通知（${unread} 条未读）` : '通知'"
-        aria-label="通知"
+        class="tb-icon tb-notify"
+        data-notify-bell
+        :data-stream-status="streamStatus"
+        :data-unread="unread"
+        :title="bellTitle"
+        :aria-label="bellAriaLabel"
         @click="goNotifications"
       >
         <Icon name="bell" :size="16" />
         <i v-if="unread > 0" class="dot" />
+        <i v-if="user" class="stream-dot" :class="`is-${streamStatus}`" aria-hidden="true" />
       </button>
       <button type="button" class="tb-icon" title="帮助与快捷键" aria-label="帮助" @click="openHelp">
         <Icon name="help" :size="16" />
@@ -317,6 +335,31 @@ watch(() => route.fullPath, () => {
   border-radius: 50%;
   background: var(--st-block-fg);
   box-shadow: 0 0 0 2px var(--bg-page);
+}
+
+/* 实时连接状态：极小圆点，不打扰现有布局；在线为绿色，重连/离线提示可能延迟 */
+.tb-icon .stream-dot {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--txt-3);
+  box-shadow: 0 0 0 1.5px var(--bg-page);
+  opacity: 0.8;
+  pointer-events: none;
+  transition: background var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+
+.tb-icon .stream-dot.is-live {
+  background: var(--ok-fg);
+}
+
+.tb-icon .stream-dot.is-reconnecting,
+.tb-icon .stream-dot.is-offline {
+  background: var(--warn-fg);
+  opacity: 0.95;
 }
 
 .me-wrap {

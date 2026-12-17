@@ -72,6 +72,7 @@ export const endpoints = {
 
   notifications: {
     list: () => '/notifications',
+    events: () => '/notifications/events',
     read: (notificationId) => `/notifications/${seg(notificationId)}/read`,
     unread: (notificationId) => `/notifications/${seg(notificationId)}/unread`,
     readAll: () => '/notifications/read-all',

@@ -824,7 +824,7 @@ interface AuditLogDto {
 - **从包恢复** `POST /api/projects/restore-package`：请求体是 ZIP 原始字节（`application/zip`），任意已登录人类账号可用，AI 协作成员账号 `403 forbidden`，未登录 `401`。空体 `400 invalid_backup`；ZIP 文件本体超过 96 MB 或解压后单附件超过 20 MB / 全部附件超过 64 MB / 清单超过 32 MB 返回 `413 package_too_large`。只允许根 `backup.json` 一次和 `attachments/<旧deliverableId>.bin`（ID 限 `[A-Za-z0-9_-]{1,80}`）；目录条目、重复清单或重复附件、未知条目、越界路径、伪 ZIP、非 ZIP 条目均 `400 invalid_backup`。解包后重新校验清单的 `format`/`version`/`data`/`checksum`，并要求 `deliverableFiles` 为数组且逐项对应清单中的交付物（原交付物存在、名称合法、文件尺寸与 SHA-256 与实际条目一致；缺附件、多余附件、重复交付物均拒绝整份包）。
 - **恢复语义**：所有校验通过后才在一个事务中调用普通恢复的新项目映射逻辑，并同步为每个附件经 `DeliverableStorage` 生成**新随机存储键**写入新实例 `HESIO_FILES_DIR`，在 `item_deliverable_files` 重建原文件名、大小、SHA-256 与登记时间；历史无文件的元数据交付物保持 `hasFile=false`。原项目与原附件文件不变，失败回滚并删除本次已写出的新文件，不留孤儿记录。成功 `201 application/json`：结构与 §13.2 JSON 恢复相同，`restore.backupPackage:true`、`restored.deliverableFiles` 为新保存的附件数（旧元数据不计），`restore.aiSettingsRestored:false`；新项目只追加一条 `create` 审计（`target_type=project`，说明来自含附件备份包）。JSON 恢复保持 `restore.backupPackage:false`、`restored.deliverableFiles:0` 且不恢复任何附件本体。通知、AI 设置/建议/运行、钱包与额度流水仍不恢复。
 - **前端设置页**：`.data-backup-package`「下载含附件备份包（ZIP）」仅 owner 可点，非 owner disabled 并显示原因；`.data-restore-package-btn`「从含附件备份包恢复…」+ 隐藏 `.data-restore-package-input`（accept `.zip,application/zip,application/x-zip-compressed`）选择 ZIP，前端读取上限 96 MB，恢复中显示「正在校验含附件备份包、恢复项目并保存附件，请稍候…」，成功后 toast 摘要包含 `restored.deliverableFiles` 的「N 个成果附件」并跳转到新项目看板。数据说明区分：JSON 备份只保留附件登记元数据，含附件 ZIP 才包含文件本体并附 SHA-256 校验；显示包 96 MB / 单附件 20 MB / 合计 64 MB 上限，损坏/缺失/超限不会静默跳过；`.data-format-note` 文案「JSON / CSV / ZIP · 备份 SHA-256 校验」。
-- **自动化**：`scripts/e2e/backup-package-checks.mjs` 的 `BP-01`（下载权限/响应头/条目白名单/字节一致/清单格式与校验稳定/无存储键或无正文，普通 JSON 与备份保持不变）、`BP-02`（新项目、新主键与新存储键、角色降级与隔离、实际下载字节与原名/大小/SHA-256、新旧文件互不影响、单条 create 审计、旧元数据与 JSON 恢复不携带附件）、`BP-03`（匿名/空体/伪 ZIP/重复或未知条目/越界/目录/清单篡改/缺或多余附件/哈希不符等拒绝且无新项目、无残留文件）已注册全量验证。`scripts/e2e/ui-deliverable-checks.mjs` 的 `UI-DELIVERABLE` 真实浏览器验证 owner 下载 ZIP、恢复为新项目、详情「资料」页列出附件并下载得到相同字节、视图无溢出和控制台零异常；最新全量 **184/184 PASS**。
+- **自动化**：`scripts/e2e/backup-package-checks.mjs` 的 `BP-01`（下载权限/响应头/条目白名单/字节一致/清单格式与校验稳定/无存储键或无正文，普通 JSON 与备份保持不变）、`BP-02`（新项目、新主键与新存储键、角色降级与隔离、实际下载字节与原名/大小/SHA-256、新旧文件互不影响、单条 create 审计、旧元数据与 JSON 恢复不携带附件）、`BP-03`（匿名/空体/伪 ZIP/重复或未知条目/越界/目录/清单篡改/缺或多余附件/哈希不符等拒绝且无新项目、无残留文件）已注册全量验证。`scripts/e2e/ui-deliverable-checks.mjs` 的 `UI-DELIVERABLE` 真实浏览器验证 owner 下载 ZIP、恢复为新项目、详情「资料」页列出附件并下载得到相同字节、视图无溢出和控制台零异常；最新全量 **189/189 PASS**。
 
 ---
 
@@ -1257,7 +1257,7 @@ interface AuditLogDto {
 
 - 后端：`ItemsService.cancelItem/reopenItem/directDownstream/notifyItemLifecycle`、`ItemsController` 的 `/items/{itemId}/cancel` 与 `/items/{itemId}/reopen` 及参数校验、`NotificationsService.notifyItemLifecycle/notifyItemBlocked`、`schema.sql` 与 `DatabaseInitializer` 列迁移、依赖新增/创建中的已取消上游保护。
 - 前端：`web/src/api/items.js` 的 `cancelItem/reopenItem`、`ItemDetailView.vue` 取消/重开弹层与只读/等待横幅、`StatusPill.vue` 已取消样式、`BoardView.vue` 只读已取消列，以及列表/时间轴/关系图/画布/工作台的状态与入口适配。
-- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 184/184 通过。
+- 契约回归：`scripts/e2e/lifecycle-checks.mjs` 的 `LC-01`～`LC-06`（`FR-08 取消与重开`）已接入 `scripts/verify-e2e.mjs` 与 `pnpm run e2e`。覆盖：取消阻塞中 doing 的清理/审计/通知/detach、retain 的未满足前置与新依赖拒绝、401/403/400/409 与归档保护、todo 取消与 `blocked` 通知/订阅退订恢复、done 重开重算依赖并再次执行、搜索/JSON/CSV/导出审计；全量 `verify-e2e` 最新 189/189 通过。
 - 真实浏览器：`scripts/e2e/ui-lifecycle-checks.mjs` 独立运行于本地 dev 栈（`HESIO_API` / `HESIO_WEB` 可覆盖），注册隔离临时用户/项目并验证 28 项断言（owner 真实表单登录、空原因拦截、detach 默认/retain、取消后只读与验收不可点、下游等待警示、重开空值拦截/回待开始/重算提示、viewer 无写按钮与运行时零异常），截图输出 `.runtime/shots/lifecycle-*.png`。该 UI 专项不计入 `verify-e2e` 自动计数。
 
 ## 22. 计划变更基线、版本快照与依赖校验（FR-09，`ChangesService`）
@@ -1334,7 +1334,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - **API 客户端**：`web/src/api/changes.js` 增加 `rebaseChange(changeId)`（POST rebase、空对象体）与 `listPlanVersions(projectId)`；既有 `getChange/listChanges` DTO 自动带新字段。
 - **页面**：`web/src/views/ChangeRequestView.vue` 详情顶部 `.pv-bar` 展示 `当前计划 vN`、待审批的 `申请基线 vX` 或 `历史申请 · 未记录基线`、已批准 `已应用为 vN`、一致/陈旧提示；`baselineReview.stale` 时 `.baseline-alert[role=alert]` 列出 `.baseline-diffs/.baseline-diff-item`，`canRebase` 为申请人或 owner 时出现 `.btn-rebase`，按钮文案为「按当前计划重新核对」，其余写角色看到 `.baseline-hint`（提示等待申请人或 owner 核对）。rebase 调用成功后以返回 DTO 刷新并把基线条带置为一致；失败内联错误保留详情。版本历史位于详情下部 `<section class="block version-history">` 的 `.pv-history/.pv-entry` 列表（仅已有版本时显示），展示每个版本的 v 号、来源申请编号/标题、创建人与时间、`pv-summary` 摘要；展开 `.pv-details` 可查看 `snapshot` 每个事项的编号/标题/状态/负责人及依赖（`dependsOn` 为空显示无前置）。申请表单对每个目标事项提供依赖选择器 `.dep-builder-row/.dep-builder-item`：勾选事项后先加载其现有前置并显示 `.dep-builder-status`，失败显示 `.dep-builder-error[role=alert]` 且禁用选择器；加载完成后 `.dep-chip.is-original`（带 `.dep-chip-mark`「已有」）列出全部现有前置，可用 `.dep-chip-x` 移除，也可通过 `.create-dep-select` 添加新增前置（带 `+` 标记）；未改动不显示 `.dep-builder-note`，有变动时提示依赖调整将在提交后进入待审批、批准时统一校验并生效。表单提交完整目标集合 `items[].dependsOnItemIds`（包括空数组以清空前置），批准后依赖才真正生效。
 - **路由/权限**：计划版本列表在变更页内展示，无需新路由；只读 viewer 可读版本历史但所有决策、rebase 和创建入口仍受项目写角色约束。归档只读屏障沿用统一服务端规则。
-- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 184 项全 PASS（184/184/0 SKIP）。
+- **契约回归**：`scripts/e2e/plan-version-checks.mjs` 以组「FR-09 计划版本与依赖变更」注册 5 个用例并接入 `scripts/verify-e2e.mjs`：空态/创建基线与新依赖校验、批准生成 v1 快照与响应字段、直接改动或新批准导致陈旧后批准 `409` 不落库/不升版、owner 或申请人 rebase 保留原目标并写审计、退回不升版以及重新核对后批准生成 v2 并冻结 v1 等。全量 `verify-e2e --local` 189 项全 PASS（189/189/0 SKIP）。
 - **真实浏览器专项**：`scripts/e2e/ui-plan-version-checks.mjs` 面向本地 dev 栈的隔离临时账号/项目，通过真实登录、页面操作和 API 辅助验证：发起带依赖申请、待审批基线与版本条、审批生成 v1 及历史快照、直接编辑/批准造成基线陈旧差异提示、member 只读/owner rebase、批准生成 v2 后 v1 冻结、退回不升版；并回归「保留已有前置并追加新前置」和「仅移除已有前置」两条增量编辑路径，确认提交完整目标集合、批准后的依赖与版本摘要一致。脚本共 36 条断言全 PASS 并输出 12 张截图到 `.runtime/shots/plan-version-*.png`，不并入 `verify-e2e` 自动计数。运行环境变量、隔离账号与清理方式遵循其他 UI 专项脚本约定。
 
 ## 23. 事项层级与分解（FR-03 事项分解与归属关系，`ItemsService`）
@@ -1390,7 +1390,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - `web/src/api/items.js` 通过既有 `createItem`/`updateItem` 原样传递 `parentId`；无需新增端点。
 - `web/src/views/ItemDetailView.vue`：右栏新增 `.hier-panel` 展示上级（`.hier-parent`）或顶层空态、直接子事项（`.hier-child`）与已完成子事项计数；只有写权限且非归档时显示 `.hier-add`「新建子事项」，点击跳看板 `?new=1&parent=<id>`；「编辑事项」弹层增加 `#edit-item-parent`，候选取完整项目事项（分页取全，排除当前事项及其全部后代），允许「无上级（顶层事项）」，保存发送 `parentId:null` 或目标 ID；加载候选失败仍保留当前上级显示，不静默清空。修复详情 `ownerId/reviewerId` 从嵌套 `owner/reviewer` 对象回填，否则编辑会丢负责人。事项详情「在事项板查看」和「新建子事项」使用命名路由 `board` with projectId + query，不再跳到旧 `/board` 路径。
 - `web/src/views/BoardView.vue`：`?new=1` 打开新建弹层，`&parent=<id>` 预选上级并显示提示；新建弹层新增 `#np-parent`（「无上级（顶层事项）」+项目事项，取全量项目事项而非当前筛选结果）；提交创建带 `parentId`；从子事项详情跳看板不会跳错路由。
-- **自动化**：`scripts/e2e/hierarchy-checks.mjs` 以组「FR-03 事项层级」注册并接入 `verify-e2e.mjs`：`HI-01`（父子/祖孙 DTO、创建审计 parentId、只读/非成员读取、父引用实时更新）、`HI-02`（自环/后代环 409、跨项目/不存在/空串/超长 400、只读 403、成员建子事项、子树移动、null 解绑、省略字段保持、审计）、`HI-03`（CSV 上级列、JSON/备份 parent_id、恢复重映射与不引用旧 ID、DB 约束/迁移可重复）。全量 `verify-e2e --local` 184/184 PASS；真实 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 PASS（覆盖层级展示/计数、详情→看板新建预选、编辑改挂/解绑、候选排除后代、只读视图与零控制台异常），不并入自动计数。
+- **自动化**：`scripts/e2e/hierarchy-checks.mjs` 以组「FR-03 事项层级」注册并接入 `verify-e2e.mjs`：`HI-01`（父子/祖孙 DTO、创建审计 parentId、只读/非成员读取、父引用实时更新）、`HI-02`（自环/后代环 409、跨项目/不存在/空串/超长 400、只读 403、成员建子事项、子树移动、null 解绑、省略字段保持、审计）、`HI-03`（CSV 上级列、JSON/备份 parent_id、恢复重映射与不引用旧 ID、DB 约束/迁移可重复）。全量 `verify-e2e --local` 189/189 PASS；真实 Chrome 专项 `.runtime/ui-hierarchy-check.mjs` 34 项断言 PASS（覆盖层级展示/计数、详情→看板新建预选、编辑改挂/解绑、候选排除后代、只读视图与零控制台异常），不并入自动计数。
 
 ## 24. 部门承接与子事项指派（FR-13 / UC-09，`DepartmentsService`）
 
@@ -1461,8 +1461,8 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 ### 24.7 前端接入与验证
 
 - 前端 `web/src/views/DepartmentsView.vue`（路由 `/departments?project=…`，侧栏「部门承接」）：四格统计（子事项指派数仅计生效指派）、部门卡片、负责人可用的新增/编辑/删除弹层、开放事项的承接登记弹层、承接卡上的子事项指派弹层与撤回指派弹层；负责人可管理岗位与登记承接，负责人和普通成员可代办指派与撤回，只读成员与已归档项目有只读提示且不提供写入口。指派历史中生效行显示 `data-action="revoke-assignment"`「撤回指派」，点击打开 `aria-label="撤回部门指派"` 的弹层：显示撤回边界与将恢复的原负责人、必填撤回原因（≤500、实时字数、为空提交时显示「请填写撤回原因」，输入即清除该提示）、取消与 `data-action="submit-revoke"`「确认撤回指派」，保存中禁用。撤回成功后 toast 区分「负责人已恢复为 …」或「负责人已被改派，保留当前负责人」并刷新；已撤回行显示 `data-assignment-status="revoked"`、`is-revoked` 虚线样式、徽标「已撤回」、撤回时间/操作人/原因，不显示撤回按钮；卡片标头 `data-role="active-assignment-count"` 只数生效指派，指派下拉过滤掉当前已有生效指派的行。`web/src/api/endpoints.js` 注册 `departments/{list,create,detail,update,remove,undertakings,assign,revoke}`，`web/src/api/departments.js` 封装 `listDepartments/createDepartment/updateDepartment/deleteDepartment/listDepartmentUndertakings/createDepartmentUndertaking/assignDepartmentChild/revokeDepartmentAssignment`。
-- 后端契约测试：`scripts/e2e/departments-checks.mjs` 的组「FR-13 部门承接与指派」含 `DP-A0`（事项夹具）与 `DP-01`～`DP-05`，覆盖部门 CRUD/人类或只读 AI 拒绝/重名/审计、仅 owner 承接及经理改派通知/审计、成员代办与范围/授权拒绝审计、任职调整后历史快照与删除保护、归档只读不变量；`DP-06`/`DP-07` 覆盖四表随 JSON 导出/完整备份携带、checksum 变化与稳定性、恢复为独立新项目后的主键重映射、部门/成员/承接/指派快照与真实计数、改挂后保留历史指派、源项目不被修改、无法映射的经理/成员/发起人等记录逐个跳过报告、源重复 ID 或重复部门名/重复承接/重复指派防护、非法备份仍整份拒绝；`DP-08` 覆盖撤回权限与拒绝审计、原因校验、不存在/重复撤回/关闭事项/归档拒绝、a→revoked 的历史保留与审计/通知、原负责人仍为成员时的恢复、人工改派后保留现负责人、同子项重新指派及生效唯一性、备份恢复保留撤回人与原因及原负责人并允许在恢复副本重新指派。已接入 `scripts/verify-e2e.mjs`。全量 `node scripts/verify-e2e.mjs --local` 共 184/184 PASS（含主路由检查 `UI-ROUTE-19`），明细见 `docs/design/verification.md`。
-- 真实浏览器：`scripts/e2e/ui-departments-check.mjs`（无头 Chrome/CDP，独立夹具与随机端口，输出 16 张截图到 `.runtime/shots/departments-<STAMP>-*.png`）167 条断言全通过，覆盖 owner 创建/编辑部门、承接及指派流程、成员变更快照、member 代办、viewer 只读、owner 撤回与重新指派（空原因拦截、输入后错误提示消失、已撤回行、生效计数/下拉释放、历史保留与重新指派新行）及归档只读，浏览器零控制台异常；该脚本不并入 `verify-e2e` 的 184 项计数，独立执行 `node scripts/e2e/ui-departments-check.mjs`。设置页恢复摘要与说明文案随部门可携带同步更新（`SettingsView.vue`，实际恢复操作由后端 `restore` 接口验证）。
+- 后端契约测试：`scripts/e2e/departments-checks.mjs` 的组「FR-13 部门承接与指派」含 `DP-A0`（事项夹具）与 `DP-01`～`DP-05`，覆盖部门 CRUD/人类或只读 AI 拒绝/重名/审计、仅 owner 承接及经理改派通知/审计、成员代办与范围/授权拒绝审计、任职调整后历史快照与删除保护、归档只读不变量；`DP-06`/`DP-07` 覆盖四表随 JSON 导出/完整备份携带、checksum 变化与稳定性、恢复为独立新项目后的主键重映射、部门/成员/承接/指派快照与真实计数、改挂后保留历史指派、源项目不被修改、无法映射的经理/成员/发起人等记录逐个跳过报告、源重复 ID 或重复部门名/重复承接/重复指派防护、非法备份仍整份拒绝；`DP-08` 覆盖撤回权限与拒绝审计、原因校验、不存在/重复撤回/关闭事项/归档拒绝、a→revoked 的历史保留与审计/通知、原负责人仍为成员时的恢复、人工改派后保留现负责人、同子项重新指派及生效唯一性、备份恢复保留撤回人与原因及原负责人并允许在恢复副本重新指派。已接入 `scripts/verify-e2e.mjs`。全量 `node scripts/verify-e2e.mjs --local` 共 189/189 PASS（含主路由检查 `UI-ROUTE-19`），明细见 `docs/design/verification.md`。
+- 真实浏览器：`scripts/e2e/ui-departments-check.mjs`（无头 Chrome/CDP，独立夹具与随机端口，输出 16 张截图到 `.runtime/shots/departments-<STAMP>-*.png`）167 条断言全通过，覆盖 owner 创建/编辑部门、承接及指派流程、成员变更快照、member 代办、viewer 只读、owner 撤回与重新指派（空原因拦截、输入后错误提示消失、已撤回行、生效计数/下拉释放、历史保留与重新指派新行）及归档只读，浏览器零控制台异常；该脚本不并入 `verify-e2e` 的 189 项计数，独立执行 `node scripts/e2e/ui-departments-check.mjs`。设置页恢复摘要与说明文案随部门可携带同步更新（`SettingsView.vue`，实际恢复操作由后端 `restore` 接口验证）。
 
 ---
 
@@ -1510,7 +1510,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 
 - **资料页**：事项详情「资料」标签的交付物列表与「关联资料」上方「提交成果」弹层支持真实文件选择（`<input type="file">`）、成果名称、备注、只读自动版本号；选择文件后立即显示真实文件名与精确字节数；弹层明示「不超过 20 MB」与「项目 JSON 导出与普通备份只保留附件登记信息；含附件备份包（ZIP）可携带文件本体」。带附件行显示原始文件名、字节数、上传人、待验收状态与「下载附件」；旧元数据行标注「仅元数据记录，无附件文件」且不显示下载按钮。下载通过认证 `fetch` 取 Blob，按服务端 `Content-Disposition` 中的 UTF-8 原始名保存并显示成功 toast。`viewer` 无「提交成果」入口但可下载；归档后隐藏上传入口、保留下载入口与全部历史版本。
 - **接口验证 DF-01～DF-04**：`DF-01` multipart 真实上传、落盘字节一致、SHA-256、中文原名、自动版本 `v2`、版本元数据/备注/上传人及旧记录 `hasFile=false`；`DF-02` 旧版本永不被覆盖、显式版本/缺省名、`..`/反斜杠 basename、HTML 强制附件响应头、owner/member/viewer 独立下载 200 与非成员/不存在统一 404、非法上传不追加；`DF-03` 20 MB 上限 JSON 413 且无版本/无磁盘/无记录副作用、空/无文件 400、取消与归档写入屏障、归档后读下载保留；`DF-04` 上传仅一条 `create` 审计且含 SHA-256 不含正文、JSON/完整备份不含存储键与二进制但仍保留交付物元数据行、附件元数据表独立保留。`DF-01`～`DF-04` 已注册到 `scripts/verify-e2e.mjs`。
-- **真实浏览器 UI-DELIVERABLE**：`scripts/e2e/ui-deliverable-checks.mjs` 已并入 `verify-e2e` 前端渲染组，覆盖 owner 真实选文件上传 v2 → 中文原名下载且逐字节一致 → member 追加 v3 → viewer 只读仍可下载 → 归档后只读、无提交入口、历史 3 行/下载保留 → 设置页 owner 下载含附件 ZIP 备份包 → 上传该 ZIP 从包恢复（toast 与跳转到新项目、原 owner 降为 member）→ 新项目「资料」标签列出 3 个交付物（2 个真实附件）→ 下载恢复后的附件且与原始字节一致、旧项目保持不变 → 820px 无横向溢出 → 零控制台异常；截图输出 `.runtime/shots/deliverable-<STAMP>-*.png`。含附件 ZIP 的后端边界由 `scripts/e2e/backup-package-checks.mjs` 的 `BP-01`～`BP-03` 覆盖（见 §13.6），也已注册 `verify-e2e`。全量最新结果 **184/184 PASS（FAIL 0 / SKIP 0）**，见 `docs/design/verification.md`。界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.17 与设置页数据说明 §9.5。
+- **真实浏览器 UI-DELIVERABLE**：`scripts/e2e/ui-deliverable-checks.mjs` 已并入 `verify-e2e` 前端渲染组，覆盖 owner 真实选文件上传 v2 → 中文原名下载且逐字节一致 → member 追加 v3 → viewer 只读仍可下载 → 归档后只读、无提交入口、历史 3 行/下载保留 → 设置页 owner 下载含附件 ZIP 备份包 → 上传该 ZIP 从包恢复（toast 与跳转到新项目、原 owner 降为 member）→ 新项目「资料」标签列出 3 个交付物（2 个真实附件）→ 下载恢复后的附件且与原始字节一致、旧项目保持不变 → 820px 无横向溢出 → 零控制台异常；截图输出 `.runtime/shots/deliverable-<STAMP>-*.png`。含附件 ZIP 的后端边界由 `scripts/e2e/backup-package-checks.mjs` 的 `BP-01`～`BP-03` 覆盖（见 §13.6），也已注册 `verify-e2e`。全量最新结果 **189/189 PASS（FAIL 0 / SKIP 0）**，见 `docs/design/verification.md`。界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.17 与设置页数据说明 §9.5。
 
 ## 26. 业务日期合法性校验（可靠性回归）
 
@@ -1555,7 +1555,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 
 - **登录与安全**：`SettingsView.vue` 的 `#settings-security` 面板加载 `GET /api/auth/sessions` 展示 `.sec-device` 卡片（当前设备/其他设备徽标、IP、签发与到期时间、浏览器友好名称）；非当前设备显示 `button[data-action="revoke-session"]`「退出该设备」，成功后 toast、重新拉取列表并移除被撤销设备，已失效设备不再可操作；当前设备不提供该按钮，改由「退出登录」结束。另有刷新设备、加载/错误/空态与内联错误提示；列表明文不含会话令牌。
 - **修改密码弹层**：`data-action="open-password-dialog"` 打开 Teleport 到 body 的 `role="dialog" aria-modal="true"` 弹层（`data-dialog="change-password"`），含当前密码/新密码/确认密码三输入框（对应 `autocomplete`、`aria-invalid` 与字段错误提示），Esc 或背景点击可关闭（提交中禁用）。前端校验空值、100/6～100 长度、与旧密码相同、确认不一致；服务端 `invalid_current_password` / `password_unchanged` 及字段 details 映射到对应字段。成功后 toast 区分「密码已修改」与「密码已修改，已退出其他 N 台设备」，关层清空并刷新设备列表；当前会话保持登录。取消重开会清空字段和错误；390px 移动视口弹层内容可滚动、页面不横向溢出。
-- **自动化**：`ACCT-01` 验证本人设备隔离、只返回有效会话、列表不含令牌、撤销后旧会话即时失效、当前会话受保护 `409`、他人/不存在 `404`、撤销写审计；`ACCT-02` 验证旧密码错误/字段校验/新旧相同、成功后旧密码失效、新密码可登录、其他会话全部撤销、当前会话保留、BCrypt 落库且审计不泄密。`UI-ACCOUNT` 已并入 `verify-e2e` 前端组：真实 Chrome 中由多个独立会话模拟其他设备，执行展示、退出其他设备、改密校验、服务端错误回显、成功改密、旧/新密码登录、刷新与 390px 移动视口，监控控制台/运行时异常，输出 `.runtime/shots/account-<STAMP>-*.png`（6 张）。全量 `node scripts/verify-e2e.mjs --local` 为 **184/184 PASS**，报告见 `docs/design/verification.md`；页面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.19。
+- **自动化**：`ACCT-01` 验证本人设备隔离、只返回有效会话、列表不含令牌、撤销后旧会话即时失效、当前会话受保护 `409`、他人/不存在 `404`、撤销写审计；`ACCT-02` 验证旧密码错误/字段校验/新旧相同、成功后旧密码失效、新密码可登录、其他会话全部撤销、当前会话保留、BCrypt 落库且审计不泄密。`UI-ACCOUNT` 已并入 `verify-e2e` 前端组：真实 Chrome 中由多个独立会话模拟其他设备，执行展示、退出其他设备、改密校验、服务端错误回显、成功改密、旧/新密码登录、刷新与 390px 移动视口，监控控制台/运行时异常，输出 `.runtime/shots/account-<STAMP>-*.png`（6 张）。全量 `node scripts/verify-e2e.mjs --local` 为 **189/189 PASS**，报告见 `docs/design/verification.md`；页面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.19。
 
 ## 28. 个人资料：姓名与邮箱自助更新
 
@@ -1578,7 +1578,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 
 - **设置页入口**：`SettingsView.vue` 的账号卡片底部 `.acc-foot-actions` 内新增 `data-action="open-profile"`「编辑资料」按钮（与「退出登录」并列）。点击打开 `.sec-dialog-backdrop` 内的 `.sec-dialog`：`data-dialog="edit-profile"`、`role="dialog"`、`aria-modal="true"`，标题「编辑个人资料」；姓名输入 `#profile-name`（`maxlength="40"`、`autocomplete="name"`），邮箱 `#profile-email`（`type="email"`、`maxlength="255"`、`autocomplete="email"`），下方提示「修改邮箱后将使用新邮箱登录，旧邮箱不再有效；留空表示清除邮箱。」及 `.sec-dialog-note` 的简称说明。打开时预填当前值并聚焦姓名框，Esc、右上角关闭按钮（`aria-label="关闭编辑个人资料"`）或点击遮罩可取消（保存中禁用）。取消按钮 `data-action="cancel-profile"`；提交 `data-action="submit-profile"`，按钮平时为「保存资料」，提交中禁用并显示「正在保存…」。
 - **前端校验与反馈**：提交时在 `novalidate` 表单中由脚本校验：空姓名显示「请输入姓名」，超过 40 显示「姓名不能超过 40 个字符」；非空邮箱格式不合法或超过 255 显示「邮箱格式不正确（留空表示不填写邮箱）」。调用 `PATCH /api/auth/me`；`email_taken` 映射为邮箱字段错误「邮箱已被注册」并保留用户输入，字段级 `validation_error` 映射到相应输入框，其他错误显示在总错误区 `.sec-form-error`。取消或重开会恢复原值并清除错误。成功后关闭弹层、显示 toast「个人资料已更新」，并用更新响应刷新全局用户状态及账号卡片；清空邮箱后卡片显示「未填写」。若资料没有变化，提示「个人资料没有变化」并结束，不生成审计；浏览器导航/刷新后资料仍保持。
-- **响应式与自动化**：390×844 下账号卡片与编辑弹层无横向溢出，弹层内容可滚动；1440 桌面与窄屏均由真实无头 Chrome 验证。后端 `scripts/e2e/profile-checks.mjs` 的 `PROF-01`/`PROF-02` 覆盖匿名、白名单拒绝、原子性、姓名/邮箱校验、邮箱冲突/清空/无变化、简称同步、新旧邮箱及用户名登录、审计与会话保持；前端 `scripts/e2e/ui-profile-checks.mjs` 的 `UI-PROFILE` 覆盖弹层预填、本地与服务端校验、取消重开、保存后刷新持久化、新邮箱登录、清空邮箱、移动端与零控制台异常并截图至 `.runtime/shots/profile-<STAMP>-*.png`。两项接入 `scripts/verify-e2e.mjs`，全量最新 **184/184 PASS**。
+- **响应式与自动化**：390×844 下账号卡片与编辑弹层无横向溢出，弹层内容可滚动；1440 桌面与窄屏均由真实无头 Chrome 验证。后端 `scripts/e2e/profile-checks.mjs` 的 `PROF-01`/`PROF-02` 覆盖匿名、白名单拒绝、原子性、姓名/邮箱校验、邮箱冲突/清空/无变化、简称同步、新旧邮箱及用户名登录、审计与会话保持；前端 `scripts/e2e/ui-profile-checks.mjs` 的 `UI-PROFILE` 覆盖弹层预填、本地与服务端校验、取消重开、保存后刷新持久化、新邮箱登录、清空邮箱、移动端与零控制台异常并截图至 `.runtime/shots/profile-<STAMP>-*.png`。两项接入 `scripts/verify-e2e.mjs`，全量最新 **189/189 PASS**。
 
 ## 29. 项目日历 .ics 导出（第 7 轮）
 
@@ -1603,7 +1603,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - 设置页 `web/src/views/SettingsView.vue`「数据导出、备份与恢复」面板在 `.data-export-csv` 之后、完整备份按钮之前新增 `.data-export-calendar`（`type="button"`）：「导出项目日历（.ics）」，标题提示按事项截止日期导出 RFC 5545 并排除已取消事项。按钮在无项目或任何数据操作进行中禁用；点击时 `dataBusy='calendar'`，文案变「正在生成日历…」，并调用 `downloadProjectCalendar(project.id)` 取 Blob（成功才触发浏览器下载），随后 `triggerBrowserDownload`，文件名优先采用服务端响应名，回退 `hesio-calendar-<项目名片段>.ics`。成功 toast「已导出项目日历（.ics），可导入到日历应用」；失败 `notifyError` 显示服务端可读消息，`finally` 恢复按钮。
 - 日历导出不改变现有角色文案或备份限制：owner 可导出 JSON/CSV、备份、附件包与日历；member/viewer 的 `.data-backup` 与 `.data-backup-package` 仍禁用，但 CSV 与日历可用。切换项目只刷新面板数据；不新增路由、不在前端持久化任何日历数据。日历请求的忙碌状态与现有导出/备份/恢复共用互斥，防止并发写下载。
 - 后端验证 `scripts/e2e/calendar-checks.mjs`：`CAL-01` 用含特殊字符（分号、逗号、反斜杠、换行、中文、超长标题）的任务、里程碑、闰日与取消/无截止日事项校验外壳、转义、折行字节数、次日 DTEND、过滤、排序及 `scope=open` 差异；`CAL-02` 覆盖匿名 401、非成员 403、member/viewer 200、不存在项目 404、非法 scope 400、归档项目仍可导出、空项目无 VEVENT。`CAL-01`/`CAL-02` 已注册进 `scripts/verify-e2e.mjs` 的「项目日历导出（第 7 轮）」组。
-- 浏览器验证 `scripts/e2e/ui-calendar-checks.mjs` 的 `UI-CALENDAR`：真实无头 Chrome 分别以 owner、member、viewer 登录 `/settings` 选择该随机项目后点击 `.data-export-calendar`，通过 CDP 下载目录读取真实 `.ics`（3 个未取消且有截止日事件、CRLF、日期与标题及 UID、取消项排除）；同时验证按钮在 CSV 之后、可见可用、忙碌态文案与恢复、成功 toast、成员/只读成员的备份按钮仍禁用、console/runtime 无异常，截图 `.runtime/shots/calendar-<STAMP>-*.png`。最终 `node scripts/verify-e2e.mjs --local` 计入 2 项 API 与 1 项浏览器检查后为 **184/184 PASS（SKIP 0）**。
+- 浏览器验证 `scripts/e2e/ui-calendar-checks.mjs` 的 `UI-CALENDAR`：真实无头 Chrome 分别以 owner、member、viewer 登录 `/settings` 选择该随机项目后点击 `.data-export-calendar`，通过 CDP 下载目录读取真实 `.ics`（3 个未取消且有截止日事件、CRLF、日期与标题及 UID、取消项排除）；同时验证按钮在 CSV 之后、可见可用、忙碌态文案与恢复、成功 toast、成员/只读成员的备份按钮仍禁用、console/runtime 无异常，截图 `.runtime/shots/calendar-<STAMP>-*.png`。最终 `node scripts/verify-e2e.mjs --local` 计入 2 项 API 与 1 项浏览器检查后为 **189/189 PASS（SKIP 0）**。
 
 ## 30. 事项阻塞的解除条件与解除依据（第 8 轮）
 
@@ -1632,7 +1632,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - `web/src/api/items.js` 增加/使用 `unblockItem(itemId, evidence)`（POST JSON，而非 DELETE）；`endpoints.js` 的 `items.unblock` 指向 `/items/:id/unblock`。详情页 `ItemDetailView.vue`：登记阻塞表单的「解除条件（必填）」textarea/输入、可空说明及前端缺失/超长提示；阻塞卡 `.bc-release` 与 `.bc-release--missing` 展示条件值或「登记时未填写解除条件」，只读成员也能看到。拥有写权限时点击解除按钮先打开 `aria-label="解除阻塞"` 的确认弹层，显示当前条件并收集「解除依据（必填）」（`.unblock-evidence`，maxlength 1000）；缺值在前端拦截并显示「请填写解除依据」，确认成功 toast「阻塞已解除」并刷新。已取消、只读/归档等场景沿用现有禁用策略。测试可用的稳定 class：`.block-release-condition`、`.unblock-evidence`、`.bc-release`。
 - 自动化后端 `scripts/e2e/block-release-checks.mjs`（4 项，组「第 8 轮阻塞解除条件与依据」）注册到 `verify-e2e`：`BR-01` 登记入参规范/裁剪/必填/1000 字边界、DTO/列表/影响分析回显、写角色与只读隔离；`BR-02` 旧 DELETE 对有条件阻塞 `409 release_evidence_required`、POST 依据必填/长度/权限/当前未阻塞冲突、成功清除条件并写审计 `extra.releaseEvidence` 与不泄露到通知；`BR-03` 项目备份原样携带条件到新项目，恢复后仍不能无依据解除、可凭依据解除；`BR-04` 无/空白条件旧式阻塞 DELETE 兼容、1000 字边界与无法解除的重复冲突、取消/重开清除条件，以及旧客户端与数据关闭快照一致。
 - 浏览器 `scripts/e2e/ui-block-release-checks.mjs`（`UI-BLOCK-RELEASE`，并入 `verify-e2e` 前端组）真实无头 Chrome：登记带条件阻塞时双必填与报错、详情阻塞卡展示解除条件与等待对象；填写依据解除成功与 toast；旧式无条件阻塞显示 `bc-release--missing` 缺失提示，界面同样只走带依据的解除弹层（不调用旧 DELETE）；viewer 无写按钮/无入口且无控制台运行时异常，截图 `.runtime/shots/block-release-<STAMP>-*.png`。
-- 全量 `node scripts/verify-e2e.mjs --local`（含构建）为 **184/184 PASS（FAIL 0 / SKIP 0）**。若加 `--skip-build`，两项构建检查记为 SKIP，即 184 项中 PASS 182 / SKIP 2；本文与 README 中历史轮次的总数已同步到当前 184 项口径，具体运行模式以 `docs/design/verification.md` 最新报告为准。界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.22；README 范围为更新后的第 8 轮章节。
+- 全量 `node scripts/verify-e2e.mjs --local`（含构建）为 **189/189 PASS（FAIL 0 / SKIP 0）**。若加 `--skip-build`，两项构建检查记为 SKIP，即 189 项中 PASS 187 / SKIP 2；本文与 README 中历史轮次的总数已同步到当前 189 项口径，具体运行模式以 `docs/design/verification.md` 最新报告为准。界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.22；README 范围为更新后的第 8 轮章节。
 
 ## 31. 事项列表批量编辑（第 9 轮）
 
@@ -1664,7 +1664,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 
 - 后端契约 `scripts/e2e/batch-edit-checks.mjs`（组「FR-01 批量编辑」）已注册进 `verify-e2e`：`BE-01` 用真实 member 对两事项批量改负责人/验收人/阶段/截止日期，验证未选字段与未选事项不变、每项恰好一条 update 审计（操作者/IP/差异）及各自新负责人收到一条指派通知；`BE-02` 覆盖缺失/错误类型/重复/空串/越界/非法引用/日期等 12 类参数与 51 项上限均为 `400 validation_error` 并定位字段、原事项不变；`BE-03` viewer/非成员匿名隔离与不存在 ID 的 404、不泄漏他人事项/不改审计；`BE-04` [丁, 已取消事项, 戊] 批次 `409 invalid_transition` 整批回滚，先处理的丁与戊也不留负责人/日期/审计/通知副作用；`BE-05` owner 同批将甲/乙的验收人、阶段、截止日期置空并保留负责人不变，验证可空语义、不重复指派通知与审计继续追加。
 - 真实浏览器 `scripts/e2e/ui-batch-edit-checks.mjs`（`UI-BATCH-EDIT`，已并入 `verify-e2e` 前端渲染组）独立创建随机项目与账号，用无头 Chrome 验证表头/行复选框可见且已取消项禁选、初始 `0/3` 计数、全选只选 2 个可编辑项、打开弹层焦点与 `role="dialog"`、未选字段/空日期前端拦截并弹层不关闭、owner 提交后行与 API 更新及成功 toast、未操作丙不变；再在弹层打开期间由 API 取消乙后提交，看到含「已取消」错误且弹层保持打开，甲截止日期保持上一轮值并核对 API 证明整批回滚；刷新后乙仍禁选、表头全选仅取剩余可编辑项；viewer 无批量条/无 checkbox/无弹层、浏览器无控制台异常。证据截图 `.runtime/shots/batch-edit-<STAMP>-*.png`（selected/filled/updated/server-error；STAMP 代表当次运行标识）。截图检查还发现了 `.lv-check` 视觉问题（已在上节修复并重新构建、复跑）。
-- 全量 `node scripts/verify-e2e.mjs --local`（含构建）为 **184/184 PASS（FAIL 0 / SKIP 0）**；`--skip-build` 模式为 **PASS 182 / FAIL 0 / SKIP 2**（2 项 skip 为跳过构建项），两种口径的失败数均为 0。本轮总记为第 9 轮，API 见本节，UI 细节见 `docs/design/Hesio-UI原型设计说明.md` §9.23，README 有新章节与范围边界；此前兼容的「等待谁」等旧字段/客户端规则没有改变。
+- 全量 `node scripts/verify-e2e.mjs --local`（含构建）为 **189/189 PASS（FAIL 0 / SKIP 0）**；`--skip-build` 模式为 **PASS 187 / FAIL 0 / SKIP 2**（2 项 skip 为跳过构建项），两种口径的失败数均为 0。本轮总记为第 9 轮，API 见本节，UI 细节见 `docs/design/Hesio-UI原型设计说明.md` §9.23，README 有新章节与范围边界；此前兼容的「等待谁」等旧字段/客户端规则没有改变。
 
 ## 32. 操作审计的筛选词表、时间边界与 CSV 导出（第 10 轮）
 
@@ -1698,7 +1698,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - 真实浏览器中只读成员直接打开 `/audit?project=...`：加载列表收到 `403`，表格显示错误态「当前项目角色无权执行此操作」，无数据行；「导出本页 CSV」「导出全部筛选结果」均 `disabled`，失败请求不会下载文件，页面无 console/runtime 异常。仅 owner 可在下拉看到自己的项目。
 - 自动化：`scripts/e2e/audit-checks.mjs`（组「操作审计筛选与导出（第 10 轮）」）的 `AU-01` 验证 12 个动作在 `/audit` 与遗留项目级接口均 `200` 且只含匹配 `action`，真实生成 `create/update×104/delete/cancel/reopen` 记录，非法 action 为 400 且详情列全词表；`AU-02` 用真实 delete 审计行的 `createdAt` 验证精确毫秒闭区间、`+08:00` 同一时刻、±1ms 排除，以及 `2026-02-30`、`2026-13-01`、`2026-00-10`、`not-a-date`、`2025-02-29` 均 400；`AU-03` 产生 >100 条 update 审计（列表单页最多 100）并验证导出跨页全量、头 11 列/action 标签/排序、BOM 与 RFC4180、含 `=+`、引号与逗号的 owner 显示姓名被中和且解析回单格、组合过滤与 `/audit.total` 一致、未指定 project 仅含本人 owner 项目；`AU-04` 验证匿名401、viewer403无附件头/无表头、非法 action 与日期400、viewer 列表仍403。全部已注册 `verify-e2e`。
 - 浏览器：`scripts/e2e/ui-audit-checks.mjs` 的 `UI-AUDIT` 已并入 `verify-e2e` 前端渲染组，使用真实无头 Chrome 和 CDP 下载目录，在随机 owner/viewer、项目和事项夹具上验证 12 类动作选项、`cancel` 与 `reopen` 真实筛选/徽标、`update` 跨两页时总数/本页/页码、本地 `to=昨天` 排除今天和 `from=今天` 包含今天、真实点击下载本页 CSV 仅 20 行加 7 列头，以及「导出全部筛选结果」为筛选总数、11 列表头、带 BOM、跨页全量；再以 viewer 直接访问确认仅有无权错误态、两个导出按钮禁用、无控制台/运行时异常。截图输出 `.runtime/shots/audit-ui-<STAMP>-*.png`（owner 初始/筛选/下载与 viewer 无权态）。
-- 本轮全量 `node scripts/verify-e2e.mjs --local`（含构建）为 **184/184 PASS**，结果见 `docs/design/verification.md`；界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.24，README 有第 10 轮章节与范围边界。此前 API 的其它端点、数据库结构、审计不可变性与权限范围均未改变；本轮没有新增迁移、没有修改审计历史数据。
+- 本轮全量 `node scripts/verify-e2e.mjs --local`（含构建）为 **189/189 PASS**，结果见 `docs/design/verification.md`；界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.24，README 有第 10 轮章节与范围边界。此前 API 的其它端点、数据库结构、审计不可变性与权限范围均未改变；本轮没有新增迁移、没有修改审计历史数据。
 
 ## 33. 客户端贡献复盘 CSV 的公式中和（第 11 轮，2026-12-17）
 
@@ -1708,7 +1708,7 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 - **共享实现**：`web/src/utils/csv.js` 导出纯函数 `csvCell(value)`、`csvText(rows)`。`csvCell` 对 `String(value ?? '')` 在首字符命中 `/^[=+\-@\t\r]/` 时前置 `'`，随后按 RFC 4180 将整个值用双引号包裹并翻倍内部双引号；`csvText` 逐行 `map(csvCell).join(',')` 并用 CRLF 连接行。`ContributionView.vue`（复盘 14 列）与 `AuditView.vue`（审计本页 7 列）共同调用 `csvText`；全量审计 CSV 仍由服务端按 §32 的同等规则生成。
 - **不变式**：复盘文件名 `贡献确认-<项目名||项目>.csv`、UTF-8 BOM、CRLF、14 列「项目、成员、标题、摘要、来源、修订、事项、类型、事实记录数、状态、备注、佐证、提交人、更新时间」及按钮行为保持；审计本页仍仅当前页最多 20 条与 7 列。中和只发生在客户端生成的 CSV 文本，`GET /api/contributions` 与数据库保存/返回的字段值不加前导单引号。全量导出不写审计、不改变贡献状态或通知。
 - **自动化**：`scripts/e2e/contribution-csv-checks.mjs` 的 `UI-CONTRIB-CSV` 已接入 `verify-e2e` 的前端组。夹具中负责人/成员显示名分别以 `@`/`+` 开头，项目名、事项标题以 `=` 开头，贡献标题、摘要、佐证、ref 与异议备注混有 `-`、`@`、`+` 及逗号、双引号、LF；真实浏览器登录贡献确认页后点击导出，读取 Chrome 下载目录的 `贡献确认-=项目<STAMP>.csv`，以独立 RFC 4180 解析器验证 BOM、14 列表头、两条记录各 14 列、所有触发格前置 `'`、原始引号/逗号/换行保留、普通列不受污染、API 原文无前导 `'`、无控制台/运行时异常。纯函数断言另覆盖六类引导字符。
-- **边界与结果**：`-1` 等正常负数也会作为文本带 `'` 显示，这是接受的安全取舍；该防护不等同于内容审核或防恶意宏。新增该项后，`node scripts/verify-e2e.mjs --local`（含构建）全量 **184/184 PASS（FAIL 0 / SKIP 0）**，`--skip-build` 为 PASS 182 / FAIL 0 / SKIP 2。详细界面证据见 `docs/design/Hesio-UI原型设计说明.md` §9.25，决策说明见 README 第 11 轮章节。
+- **边界与结果**：`-1` 等正常负数也会作为文本带 `'` 显示，这是接受的安全取舍；该防护不等同于内容审核或防恶意宏。新增该项后，`node scripts/verify-e2e.mjs --local`（含构建）全量 **189/189 PASS（FAIL 0 / SKIP 0）**，`--skip-build` 为 PASS 187 / FAIL 0 / SKIP 2。详细界面证据见 `docs/design/Hesio-UI原型设计说明.md` §9.25，决策说明见 README 第 11 轮章节。
 
 ## 34. 问题类型、开始处理、验收条件整单维护与贡献定位（第 12 轮，2026-12-17）
 
@@ -1739,4 +1739,38 @@ CREATE TABLE IF NOT EXISTS plan_versions (
 ### 34.5 自动化与结果
 
 - 新增 `scripts/e2e/issue-acceptance-checks.mjs` 的 `R12-ISSUE-01`、`R12-ISSUE-02`、`R12-ACC-01`、`R12-ACC-02`、`R12-AI-01`，覆盖问题类型创建/查询/PATCH/讨论转换与非法拒绝（含 viewer `403`）、JSON/CSV/ICS/JSON备份与恢复、整单替换保留已满足/新增/删除/重排/幂等/审计/权限、13 类非法请求与未知 id 整单回滚、以及 OpenAI 兼容 stub 提取 `issue` 后采纳为问题事项；`scripts/e2e/ui-issue-acceptance-checks.mjs` 的 `UI-ISSUE-ACCEPT` 使用真实无头 Chrome 覆盖列表/详情问题标签与筛选、开始处理、验收弹层新增/改文/上移/移除并保留勾选且刷新持久化、焦点/Esc、viewer 只读、工作台待确认行点击聚焦贡献记录、无效 query 清理与零控制台异常。六项均已注册 `scripts/verify-e2e.mjs`。
-- 全量 `node scripts/verify-e2e.mjs --local --report …`（含前后端构建）为 **184/184 PASS（FAIL 0 / SKIP 0）**；`--skip-build` 为 PASS 182 / SKIP 2。报告见 `docs/design/verification.md`，界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.26，README 有第 12 轮章节与范围边界。
+- 全量 `node scripts/verify-e2e.mjs --local --report …`（含前后端构建）为 **189/189 PASS（FAIL 0 / SKIP 0）**；`--skip-build` 为 PASS 187 / SKIP 2。报告见 `docs/design/verification.md`，界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.26，README 有第 12 轮章节与范围边界。
+
+## 35. 通知实时事件流（SSE，FR-11，第 13 轮）
+
+本章是在既有通知数据、REST 读写与分发规则之上新增的可选实时推送通道，供已登录用户的顶栏角标与通知中心在业务事务提交后即时更新。它不新增业务通知类型、不改变已读/未读、订阅、归档或导出规则，也没有新增业务数据表、列或迁移；通知记录及历史仍只通过既有 REST 读取。
+
+### 35.1 `GET /api/notifications/events`
+
+- **认证与频道**：必须携带有效登录会话，匿名或失效会话按统一鉴权返回 `401 unauthorized` JSON；服务端仅以 `AuthContext` 解析出的当前用户 id 订阅，不接受 `userId` 等参数切换频道，查询参数即使带其他用户 id 也只会收到本人的事件。成功响应切换为 `Content-Type: text/event-stream;charset=UTF-8`，并带 `Cache-Control: no-cache, no-transform`、`X-Accel-Buffering: no`。非成功路径仍按统一 JSON 错误体返回，不在 SSE 流中返回业务错误。
+- **握手首帧**：建立连接后立即发送 `event: ready`，`data` 为 JSON `{ "type": "ready", "unread": <非负整数>, "heartbeatMs": <毫秒>, "connectionId": "sse_<12位十六进制>" }`。`unread` 是服务端在频道锁内实时查询当前用户全部未读通知的权威计数，不受列表 `limit` 等筛选影响；`connectionId` 仅用于保活/日志排障，不含用户 id、令牌或会话；`heartbeatMs` 反映本次实例配置。握手写入与后续通知分发在同一用户频道锁内串行，避免首帧覆盖较新的通知事件。
+- **通知事件**：命名事件 `notification` 的 `data` 为 JSON `{ "type": "notification", "action": "created" | "read" | "unread" | "read-all", "unread": <非负整数>, … }`。`created`、`read`、`unread` 带 `"notification": NotificationDto`（沿用 §16.2 完整字段，无新增敏感字段）；`read-all` 带 `"updated": <本次数据库实际更新的行数>`，不带单个通知。每帧 `unread` 均为发送前重新查询的权威未读总数。
+- **连接错误（切换 SSE 响应前）**：超过每用户并发上限时返回 `429`、`code=too_many_event_streams`，消息说明上限，属于普通 JSON 错误（不是 SSE 事件）；服务端禁用 SSE 时返回 `503 event_stream_disabled`；分发器正在关闭/计数失败等不可用状态返回 `503 event_stream_unavailable`。单条连接后续写失败只静默移除该连接并结束它，不会向该 HTTP 流补写 JSON 错误；客户端以连接错误/关闭和重新拉取 REST 对账。认证拒绝、并发上限及首帧内容由 `SSE-01`、`SSE-04` 等自动化验证。
+
+### 35.2 提交后投递与只推送真实变化
+
+- **事务边界**：`NotificationsService` 仅在真实写入通知或真实改变已读状态后发布进程内领域事件 `NotificationChangeEvent(userId, action, notification, updated)`；`NotificationEventListener` 使用 `@TransactionalEventListener(phase = AFTER_COMMIT, fallbackExecution = true)` 投递给 `NotificationEventHub.broadcast`。因此嵌套调用方事务回滚、通知写入失败或校验失败不会出现“幽灵推送”；无事务同步的立即提交路径仍可投递。入队为尽力而为的旁路，发布/投递异常只记录日志，不反向影响业务写入、列表或已读接口成功返回。
+- **产生事件的准确条件**：
+  - `created`：`notify` 完成插入并成功读回 DTO 后发布；通知服务原有的去重命中（返回既有通知）、空标题/订阅暂停/接收人已非成员等跳过路径不插入也不发布。
+  - `read` / `unread`：标记已读/退回未读使用带当前读状态条件的原子更新，仅实际变更行数大于 0 才发布；原本即为目标状态的重放、重复点击、并发重复请求不会重复广播；越权或不存在通知仍按原契约 `404`，不发布给目标用户或攻击者。
+  - `read-all`：仅在当前用户实际有未读被置已读（`updated > 0`）时发布，带 `updated`；无未读时不发布。它只触达本人频道，与原有返回 `{ updated }`、只改本人通知表行的语义一致。
+- **顺序与权威值**：同一用户频道的未读计数、首帧和逐连接发送在频道锁内串行；事件由一个容量 **4096** 的单线程有界队列分发。生产端并发提交可能使事件顺序与到达队列的先后一致而非按业务时间重新排序，因此事件携带重算的权威 `unread`，客户端不可用 `+1/-1` 猜总数；列表行状态更新与幂等按事件动作及最新 DTO 处理。实时通道不保证跨用户或跨连接全局顺序、不保证每个事件恰好到达一次或永久保留。
+- **尽力而为与恢复**：分发队列满时丢弃待分发实时事件并记日志；无历史事件表、无 `Last-Event-ID` 重放、无离线缓存。断线期间遗漏的新建/已读事件不会补播，客户端重连收到新的 `ready.unread` 并重新调用 `GET /api/notifications`（必要时分页/按项目筛选）以服务端数据对账；因此实时通道可延迟或不可用但不改变通知持久化事实。
+
+### 35.3 连接生命周期、限流与配置
+
+- 每个用户默认最多 **32** 条并发 SSE；检查名额、初始未读查询及 `ready` 写入在频道锁内，占满后新的连接在切换响应前得到 `429 too_many_event_streams`，不挤出已有连接。正常完成、超时（若设置）、错误回调及发送失败会移除订阅并释放名额，空频道从映射清理。对于半开连接，Tomcat 未必能在客户端断开时立即触发回调；实现通过每轮心跳写失败识别并释放，上限约为一个心跳周期（默认 5 秒），测试以最多两次心跳等待重连验证。
+- 心跳由守护调度线程按 `heartbeat-ms` 向所有存活连接发送 SSE 注释帧 `: ping <当前毫秒时间戳>`（EventSource 自动忽略注释，不作为 `notification` 派发），用于保活与探测断线。默认 `timeout-ms=0` 不主动超时；设为正数时由 `SseEmitter` 异步超时并清理。
+- 配置位于 `server/src/main/resources/application.yml` 的 `hesio.notifications.sse`，均可由对应环境变量覆盖：`enabled`/`HESIO_NOTIFICATIONS_SSE_ENABLED`（默认 `true`；为 `false` 时不启动心跳与分发线程、端点返回 `503 event_stream_disabled`）；`heartbeat-ms`/`HESIO_NOTIFICATIONS_SSE_HEARTBEAT_MS`（默认 `5000`，代码最小钳制 100）；`timeout-ms`/`HESIO_NOTIFICATIONS_SSE_TIMEOUT_MS`（默认 `0`，负值钳制 0）；`max-connections-per-user`/`HESIO_NOTIFICATIONS_SSE_MAX_CONNECTIONS_PER_USER`（默认 `32`，小于 1 时钳制 1）。停机时关闭调度/分发线程并结束本 JVM 内存中的 SSE 连接，不修改数据库。
+- **代理与单实例边界**：生产 Nginx 的 `/api/` 必须保持 SSE 流式透传并关闭该路径的代理缓冲（后端已发 `X-Accel-Buffering: no`，部署手册的 location 片段也显式配置）；若前置代理积压首帧超过客户端等待窗口，客户端会按失败重连并可退回 REST 手动对账。连接/分发状态全部在本 Spring Boot JVM 内存，适用于现有单实例部署；多实例之间不会经数据库或消息总线转发事件，若未来扩展多实例需要另设共享消息通道（本轮不实现，也不把单个实例的连接数当作集群全局上限）。
+
+### 35.4 权限、兼容性与自动化
+
+- 实时通道只增强 FR-11 通知的读取展示：仍无新的通知识别类型、业务写入权限、跨用户访问、订阅修改或审计副作用；SSE 推送的 DTO 与本人通过 `GET /api/notifications` 可读到的内容同等范围。既有 REST 端点的路径、请求、响应形状与幂等结果保持不变；`markRead`/`markUnread`/`markAllRead` 增加事务和条件更新只为保证实际状态迁移与事件一致，返回仍为最新 DTO / `{updated}`。不修改章节 16 的数据模型、迁移、订阅和备份导出边界；通知与 SSE 连接状态仍不进入 FR-12 备份/恢复。
+- **代码落点**：服务端新增 `notifications/NotificationEventHub.java`、`notifications/NotificationChangeEvent.java`、`notifications/NotificationEventListener.java`，扩展 `notifications/NotificationsController.java`（`GET /events`）、`notifications/NotificationsService.java`（条件更新/事务/发布）、`resources/application.yml`；前端新增 `web/src/composables/useNotificationStream.js`，扩展 `web/src/api/notifications.js`（`buildNotificationEventsUrl`、列表请求选项）、`web/src/api/endpoints.js`、`web/src/components/TopBar.vue`、`web/src/views/SearchView.vue`；测试设施扩展 `scripts/e2e/harness.mjs`（SSE 无总超时流式透传、普通 API 保留 20 秒超时）与 `scripts/verify-e2e.mjs`。
+- **回归与证据**：新增 `scripts/e2e/notification-stream-checks.mjs`（`SSE-01`～`SSE-04`，注册于 API 契约组）覆盖匿名拒绝、合法会话首帧与权威未读、跨用户隔离、真实事务提交后 `created`、`read`/`unread`/`read-all` 推送与幂等/越权不推送、按用户并发上限与第 `max+1` 条 429 JSON、断开后释放重连与心跳注释保活。新增 `scripts/e2e/ui-notification-stream-checks.mjs`（`UI-SSE`，注册于真实浏览器组）覆盖共享唯一 SSE、跨端新通知即时到达、已读跳转/退回未读/全部已读与列表及角标同步、断网退避重连并对账、仅阻断 SSE 时降级且仍可 REST 手动刷新、恢复后实时重新有效及零控制台异常。两项接入后全量 `node scripts/verify-e2e.mjs --local --report …`（含前后端构建）为 **189/189 PASS（FAIL 0 / SKIP 0）**，报告见 `docs/design/verification.md`；自行复核可用 `node scripts/e2e/notification-stream-checks.mjs`，界面说明见 `docs/design/Hesio-UI原型设计说明.md` §9.27，README 有第 13 轮章节。

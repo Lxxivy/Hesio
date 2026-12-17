@@ -4,6 +4,9 @@ import com.hesio.common.ApiException;
 import com.hesio.common.AuthUser;
 import com.hesio.common.Ids;
 import com.hesio.common.Json;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,6 +28,8 @@ import java.util.Set;
  */
 @Service
 public class NotificationsService {
+    private static final Logger log = LoggerFactory.getLogger(NotificationsService.class);
+
     /** `read` is a MySQL reserved word and must stay backticked. */
     private static final String NOTIFICATION_SELECT =
             "SELECT id, user_id, project_id, kind, title, detail, link_to, `read`, created_at, read_at FROM notifications";
@@ -52,9 +57,24 @@ public class NotificationsService {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private final JdbcTemplate jdbc;
+    private final ApplicationEventPublisher events;
 
-    public NotificationsService(JdbcTemplate jdbc) {
+    public NotificationsService(JdbcTemplate jdbc, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
+        this.events = events;
+    }
+
+    /**
+     * 发布通知变更领域事件。监听器在事务提交后（无事务时立即）才投递实时通道；
+     * 发布/推送异常只是旁路失败，必须吞掉并记日志，绝不影响通知写入或已读/全部已读接口结果。
+     */
+    private void publishChange(NotificationChangeEvent event) {
+        try {
+            events.publishEvent(event);
+        } catch (Exception e) {
+            log.warn("failed to publish notification change {} for user {}: {}",
+                    event.action(), event.userId(), e.toString());
+        }
     }
 
     /** Cross-module notification payload (mirrors the legacy NotifyInput object). */
@@ -299,7 +319,11 @@ public class NotificationsService {
                 id, input.userId, projectId, input.kind, title, input.detail, input.linkTo, now);
 
         Map<String, Object> row = getNotificationRow(id);
-        return row == null ? null : toNotificationDto(row);
+        if (row == null) return null;
+        Map<String, Object> dto = toNotificationDto(row);
+        // 仅在真正插入新行后发布；去重命中、空白标题、成员/订阅校验失败都在上方提前返回，不推送。
+        publishChange(NotificationChangeEvent.created(input.userId, dto));
+        return dto;
     }
 
     public List<Map<String, Object>> listNotifications(String userId, boolean unreadOnly, Integer limit) {
@@ -330,37 +354,53 @@ public class NotificationsService {
         return rows.stream().map(this::toNotificationDto).toList();
     }
 
+    /**
+     * 标为已读。仅当本次调用确实把未读行改为已读（影响行数 > 0）才发布实时事件；
+     * 幂等重复调用、非本人/不存在通知均不推送，且不改变既有返回值/DTO。
+     */
+    @Transactional
     public Map<String, Object> markRead(String userId, String notificationId) {
         Map<String, Object> row = getNotificationRow(notificationId);
         if (row == null || !String.valueOf(row.get("user_id")).equals(userId)) {
             throw ApiException.notFound("通知不存在");
         }
-        if (!Json.bool(row.get("read"))) {
-            jdbc.update("UPDATE notifications SET `read` = 1, read_at = ? WHERE id = ?", Ids.nowIso(), row.get("id"));
-        }
+        // 条件更新保证并发重复标已读只有一次真正发生状态迁移，事件不会重复。
+        int changed = jdbc.update(
+                "UPDATE notifications SET `read` = 1, read_at = ? WHERE id = ? AND `read` = 0",
+                Ids.nowIso(), row.get("id"));
         Map<String, Object> updated = getNotificationRow(String.valueOf(row.get("id")));
         if (updated == null) throw new IllegalStateException("notification disappeared after update");
-        return toNotificationDto(updated);
+        Map<String, Object> dto = toNotificationDto(updated);
+        if (changed > 0) publishChange(NotificationChangeEvent.read(userId, dto));
+        return dto;
     }
 
     /** FR-11：已读可回退为未读（仅影响通知已读状态，不改变任何事项状态）。 */
+    @Transactional
     public Map<String, Object> markUnread(String userId, String notificationId) {
         Map<String, Object> row = getNotificationRow(notificationId);
         if (row == null || !String.valueOf(row.get("user_id")).equals(userId)) {
             throw ApiException.notFound("通知不存在");
         }
-        if (Json.bool(row.get("read"))) {
-            jdbc.update("UPDATE notifications SET `read` = 0, read_at = NULL WHERE id = ?", row.get("id"));
-        }
+        // 仅已读 -> 未读才算状态迁移；原本未读的幂等调用影响 0 行、不推送。
+        int changed = jdbc.update(
+                "UPDATE notifications SET `read` = 0, read_at = NULL WHERE id = ? AND `read` = 1",
+                row.get("id"));
         Map<String, Object> updated = getNotificationRow(String.valueOf(row.get("id")));
         if (updated == null) throw new IllegalStateException("notification disappeared after update");
-        return toNotificationDto(updated);
+        Map<String, Object> dto = toNotificationDto(updated);
+        if (changed > 0) publishChange(NotificationChangeEvent.unread(userId, dto));
+        return dto;
     }
 
+    /** 全部标已读；仅实际更新了行才广播 read-all 事件（updated 为受影响行数）。 */
+    @Transactional
     public int markAllRead(String userId) {
-        return jdbc.update(
+        int updated = jdbc.update(
                 "UPDATE notifications SET `read` = 1, read_at = ? WHERE user_id = ? AND `read` = 0",
                 Ids.nowIso(), userId);
+        if (updated > 0) publishChange(NotificationChangeEvent.readAll(userId, updated));
+        return updated;
     }
 
     public int unreadCount(String userId) {

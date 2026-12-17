@@ -57,6 +57,7 @@ import { runBlockReleaseChecks } from './e2e/block-release-checks.mjs';
 import { runBatchEditChecks } from './e2e/batch-edit-checks.mjs';
 import { runAuditChecks } from './e2e/audit-checks.mjs';
 import { runIssueAcceptanceChecks } from './e2e/issue-acceptance-checks.mjs';
+import { runNotificationStreamChecks } from './e2e/notification-stream-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 import { runContributionCsvChecks } from './e2e/contribution-csv-checks.mjs';
@@ -68,6 +69,7 @@ import { runBlockReleaseUiChecks } from './e2e/ui-block-release-checks.mjs';
 import { runBatchEditUiChecks } from './e2e/ui-batch-edit-checks.mjs';
 import { runAuditUiChecks } from './e2e/ui-audit-checks.mjs';
 import { runIssueAcceptanceUiChecks } from './e2e/ui-issue-acceptance-checks.mjs';
+import { runNotificationRealtimeUiChecks } from './e2e/ui-notification-stream-checks.mjs';
 
 const USAGE = [
   'Hesio 端到端验证脚本（Spring Boot + MySQL 8）',
@@ -450,6 +452,8 @@ async function main() {
     await runAuditChecks();
     // --- 第 12 轮第一批：问题类型 / 验收条件整单维护 / AI 问题提取 ---
     await runIssueAcceptanceChecks();
+    // --- 第 13 轮：通知 SSE 实时通道（认证 / 握手 / 提交后事件 / 幂等隔离 / 并发上限释放 / 心跳） ---
+    await runNotificationStreamChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
@@ -477,6 +481,8 @@ async function main() {
       await runContributionCsvChecks();
       // --- 第 12 轮 问题类型 / 开始处理 / 验收条件可维护 / 工作台直达贡献定位 真实浏览器全流程 ---
       await runIssueAcceptanceUiChecks();
+      // --- 第 13 轮 通知 SSE 实时通道真实浏览器全流程（自动重连/实时角标/列表即时更新/降级与手动对账） ---
+      await runNotificationRealtimeUiChecks();
     } else {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端全部主路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }

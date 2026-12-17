@@ -44,6 +44,16 @@ hesio:
   files:
     # FR-17：成果附件保存根目录（实际文件位于 deliverables/ 子目录）；测试会指向临时目录。
     dir: ${HESIO_FILES_DIR:./data/files}
+  notifications:
+    # 通知中心实时事件流（GET /api/notifications/events，SSE）。默认启用；仅单实例内存广播，不保存历史事件。
+    sse:
+      enabled: ${HESIO_NOTIFICATIONS_SSE_ENABLED:true}
+      # 保活注释心跳间隔（毫秒）；EventSource 会忽略注释帧，仅用于探活/发现断线。
+      heartbeat-ms: ${HESIO_NOTIFICATIONS_SSE_HEARTBEAT_MS:5000}
+      # SseEmitter 异步超时（毫秒）；0 表示不主动超时（长连接，建议由容器/客户端断线重连控制生命周期）。
+      timeout-ms: ${HESIO_NOTIFICATIONS_SSE_TIMEOUT_MS:0}
+      # 每个用户最大同时 SSE 连接数；超过时 GET /api/notifications/events 返回 JSON 429（code=too_many_event_streams）。
+      max-connections-per-user: ${HESIO_NOTIFICATIONS_SSE_MAX_CONNECTIONS_PER_USER:32}
   ai:
     # 用于加密「自定义 API Key」的密钥（AES-256-GCM；生产环境请用环境变量覆盖）。
     secret: ${HESIO_AI_SECRET:hesio-dev-ai-secret}

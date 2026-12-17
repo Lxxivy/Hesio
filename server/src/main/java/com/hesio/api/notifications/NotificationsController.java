@@ -3,6 +3,9 @@ package com.hesio.api.notifications;
 import com.hesio.common.ApiException;
 import com.hesio.common.AuthContext;
 import com.hesio.common.AuthUser;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -11,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,9 +27,11 @@ import java.util.Map;
 @RequestMapping("/api")
 public class NotificationsController {
     private final NotificationsService notifications;
+    private final NotificationEventHub eventHub;
 
-    public NotificationsController(NotificationsService notifications) {
+    public NotificationsController(NotificationsService notifications, NotificationEventHub eventHub) {
         this.notifications = notifications;
+        this.eventHub = eventHub;
     }
 
     @GetMapping("/notifications")
@@ -52,6 +58,26 @@ public class NotificationsController {
         out.put("items", items);
         out.put("unread", notifications.unreadCount(actor.id));
         return out;
+    }
+
+    /**
+     * 当前登录用户的实时通知事件流（SSE，单实例内存广播，不保存历史事件）。
+     * 连接建立后立即推送命名事件 ready，data 为
+     * {"type":"ready","unread":当前未读数,"heartbeatMs":心跳毫秒,"connectionId":"非敏感短id"}；
+     * 之后仅在通知真正新建/标已读/标未读/全部已读且所属事务提交后推送命名事件 notification。
+     * 客户端只能订阅自己的频道（频道键为 AuthContext 解析出的 actor.id，不接受 userId 参数）。
+     */
+    @GetMapping(value = "/notifications/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter events(HttpServletResponse response) {
+        AuthUser actor = AuthContext.require();
+        // 超限、未启用或初始化失败时在这里抛出（此时尚未返回 SSE，也未提交响应/写响应头），交给全局异常处理器返回 JSON。
+        SseEmitter emitter = eventHub.open(actor.id);
+        // 显式设置 SSE 响应头，避免代理缓冲与转换，并确保 Content-Type 精确为 text/event-stream;charset=UTF-8。
+        response.setContentType("text/event-stream;charset=UTF-8");
+        response.setCharacterEncoding("UTF-8");
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-transform");
+        response.setHeader("X-Accel-Buffering", "no");
+        return emitter;
     }
 
     @PostMapping("/notifications/read-all")

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
@@ -13,6 +13,7 @@ import {
   saveNotificationSubscriptions,
 } from '@/api/notifications'
 import { useToast } from '@/composables/useToast'
+import { useNotificationRealtime } from '@/composables/useNotificationStream'
 
 const route = useRoute()
 const router = useRouter()
@@ -136,11 +137,61 @@ function pickRecent(keyword) {
 
 /* ------------------------------ 通知 ------------------------------ */
 
+// 共享实时客户端（单例引用计数）：SearchView 与 TopBar 共用同一条 SSE 连接与权威未读数
+const realtime = useNotificationRealtime()
+const streamStatus = realtime.status
 const notices = ref([])
-const unread = ref(0)
+const unread = realtime.unread
 const notifLoading = ref(false)
 const unreadOnly = ref(false)
 const kindFilter = ref('')
+const markingAll = ref(false)
+const pendingNoticeIds = reactive(new Set())
+
+let disposed = false
+let loadSerial = 0
+let reconcileQueued = false
+
+/** 当前页已收到的 SSE notification 事件计数：用来判断本地 POST 响应是否已被更新的广播超越。 */
+let streamTick = 0
+const rowStreamTick = new Map()
+/** 每个 id 最近一次 read/unread 广播所代表的已读状态（防乱序：迟到的 created 不得回退它）。 */
+const rowReadState = new Map()
+let readAllStreamTick = 0
+
+const streamStatusText = computed(() => {
+  switch (streamStatus.value) {
+    case 'live':
+      return '实时已连接'
+    case 'connecting':
+      return '正在连接实时通知…'
+    case 'reconnecting':
+      return '重连中…'
+    case 'offline':
+      return '实时通知不可用，可手动刷新'
+    case 'disabled':
+      return '实时通知未启用，可手动刷新'
+    default:
+      return '实时通知状态未知'
+  }
+})
+
+const streamStatusTitle = computed(() => {
+  switch (streamStatus.value) {
+    case 'live':
+      return '新通知会自动同步到此列表'
+    case 'connecting':
+      return '正在建立实时通知连接'
+    case 'reconnecting':
+      return '连接中断，正在自动重连；恢复后会重新拉取通知'
+    case 'offline':
+      return '实时连接不可用，可点击“刷新通知”手动同步'
+    case 'disabled':
+      return '当前未启用实时通知，可手动刷新'
+    default:
+      return ''
+  }
+})
 
 const fallbackKinds = [
   { key: 'assign', label: '事项指派' },
@@ -173,36 +224,201 @@ const kindDot = {
   delegation: 'd-review',
 }
 
-async function loadNotifications() {
-  notifLoading.value = true
-  try {
-    const data = await listNotifications({ limit: 50 })
-    notices.value = data?.items || []
-    unread.value = Number(data?.unread) || 0
-    emitUnread()
-  } catch (err) {
-    notifyError(err)
-  } finally {
-    notifLoading.value = false
-  }
-}
-
 /** 通知已读状态变化后通知顶栏刷新角标。 */
 function emitUnread() {
   window.dispatchEvent(new CustomEvent('hesio:notifications-changed', { detail: { unread: unread.value } }))
 }
 
+/* ------------------------------ 通知实时事件与竞态控制 ------------------------------ */
+
+function sameNoticeId(a, b) {
+  return a === b || (a !== undefined && a !== null && b !== undefined && b !== null && String(a) === String(b))
+}
+
+function normalizeNotice(row) {
+  if (!row || typeof row !== 'object') return null
+  if (row.id === undefined || row.id === null) return null
+  return { ...row, read: Boolean(row.read) }
+}
+
+/** 以 id 去重并归一化 read，避免重复行/字符串布尔值。 */
+function normalizeNoticeList(items) {
+  const seen = new Set()
+  const out = []
+  for (const raw of Array.isArray(items) ? items : []) {
+    const row = normalizeNotice(raw)
+    if (!row) continue
+    const key = String(row.id)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(row)
+  }
+  return out
+}
+
+/** 某行/全部已读是否在 sinceTick 之后收到过更新的 SSE 广播。 */
+function rowTouchedByStream(id, sinceTick) {
+  return (rowStreamTick.get(String(id)) || 0) > sinceTick || readAllStreamTick > sinceTick
+}
+
+function applyCreatedNotification(incoming) {
+  const idx = notices.value.findIndex((it) => sameNoticeId(it.id, incoming.id))
+  if (idx === -1) {
+    const row = normalizeNotice(incoming)
+    const knownRead = rowReadState.get(String(row.id))
+    if (knownRead === true) {
+      // 极端乱序：read 广播先于 created 到达时，以更新的已读状态为准
+      row.read = true
+      row.readAt = row.readAt ?? null
+    } else if (knownRead === false) {
+      row.read = false
+      row.readAt = null
+    }
+    // 新通知未读且最新：直接置顶（符合后端未读优先/最新在前的排序）
+    notices.value = [row, ...notices.value]
+    return
+  }
+  const prev = notices.value[idx]
+  const merged = { ...prev, ...incoming }
+  if (prev.read && incoming.read !== true) {
+    // 同 id 的重复/乱序 created 不得把已读行改回未读
+    merged.read = true
+    merged.readAt = prev.readAt ?? incoming.readAt ?? null
+  } else {
+    merged.read = Boolean(incoming.read ?? prev.read)
+    if (merged.read) merged.readAt = merged.readAt ?? prev.readAt ?? null
+  }
+  notices.value = notices.value.map((it, i) => (i === idx ? merged : it))
+}
+
+function applyReadStateNotification(incoming, read) {
+  const now = new Date().toISOString()
+  notices.value = notices.value.map((it) => {
+    if (!sameNoticeId(it.id, incoming.id)) return it
+    return {
+      ...it,
+      ...incoming,
+      read,
+      readAt: read ? incoming.readAt || it.readAt || now : null,
+    }
+  })
+}
+
+/** 处理共享实时客户端广播：notification 做行级幂等更新；resync 触发列表对账。 */
+function onStreamEvent(event) {
+  if (!event || typeof event !== 'object') return
+  if (event.type === 'resync') {
+    requestReconcile()
+    return
+  }
+  if (event.type !== 'notification') return
+
+  streamTick += 1
+  const tick = streamTick
+  const incoming =
+    event.notification && typeof event.notification === 'object' ? event.notification : null
+  if (event.action === 'read-all') {
+    readAllStreamTick = tick
+    const now = new Date().toISOString()
+    notices.value = notices.value.map((it) =>
+      it.read ? it : { ...it, read: true, readAt: it.readAt || now },
+    )
+  } else if (incoming && incoming.id !== undefined && incoming.id !== null) {
+    rowStreamTick.set(String(incoming.id), tick)
+    if (event.action === 'created') {
+      applyCreatedNotification(incoming)
+    } else if (event.action === 'read' || event.action === 'unread') {
+      rowReadState.set(String(incoming.id), event.action === 'read')
+      applyReadStateNotification(incoming, event.action === 'read')
+    }
+  }
+  emitUnread()
+}
+
+/** resync（ready/online/visible 等）时对账列表；若已有加载在途，合并为结束后的一次尾随加载。 */
+function requestReconcile() {
+  if (disposed) return
+  if (notifLoading.value) {
+    reconcileQueued = true
+    return
+  }
+  loadNotifications()
+}
+
+/**
+ * 拉取通知列表并对账：
+ * - serial：只有最新一次 load 的响应可以写列表（新 load 覆盖旧 load）；
+ * - snapshot.listVersion：请求期间收到 SSE / 本地成功变更，则丢弃本次旧列表并立即重新对账；
+ * - snapshot 同时用于未读：若期间已有更权威的未读或本地确认结果，旧 unread 不覆盖新值。
+ */
+async function loadNotifications() {
+  if (disposed) return
+  const serial = ++loadSerial
+  reconcileQueued = false
+  const snapshot = realtime.captureSnapshot()
+  notifLoading.value = true
+  try {
+    const data = await listNotifications({ limit: 50 })
+    if (disposed || serial !== loadSerial) return
+    if (snapshot.epoch !== realtime.state.epoch) return
+    if (snapshot.listVersion !== realtime.state.listVersion) {
+      // 旧响应：期间已有 SSE 事件或本地状态变更，丢弃并重新对账
+      reconcileQueued = true
+      return
+    }
+    notices.value = normalizeNoticeList(data?.items)
+    realtime.applyUnreadSnapshot(data?.unread, snapshot)
+    emitUnread()
+  } catch (err) {
+    if (disposed || serial !== loadSerial) return
+    notifyError(err)
+  } finally {
+    if (serial === loadSerial) {
+      if (reconcileQueued && !disposed) {
+        reconcileQueued = false
+        loadNotifications()
+      } else {
+        notifLoading.value = false
+      }
+    }
+  }
+}
+
+/** 非实时连接时，本地操作成功后主动拉一次未读数（实时连接时由 SSE 权威 unread 更新）。 */
+function reconcileUnreadAfterMutation() {
+  if (realtime.state.status !== 'live') realtime.refreshUnread()
+}
+
 async function openNotice(n) {
-  if (!n) return
+  if (!n || pendingNoticeIds.has(n.id)) return
   if (!n.read) {
+    const id = n.id
+    const tickAtStart = streamTick
+    const snapshot = realtime.captureSnapshot()
+    pendingNoticeIds.add(id)
     try {
-      await markNotificationRead(n.id)
-      notices.value = notices.value.map((it) => (it.id === n.id ? { ...it, read: true } : it))
-      unread.value = Math.max(0, unread.value - 1)
+      const dto = await markNotificationRead(id)
+      if (disposed) return
+      if (snapshot.epoch === realtime.state.epoch && !rowTouchedByStream(id, tickAtStart)) {
+        // 该行此后没有更新的 SSE 广播：应用服务端返回的 DTO（不手工加减未读数）
+        realtime.noteLocalMutation()
+        notices.value = notices.value.map((it) => {
+          if (!sameNoticeId(it.id, id)) return it
+          return {
+            ...it,
+            ...(dto && typeof dto === 'object' ? dto : {}),
+            read: true,
+            readAt: (dto && dto.readAt) || it.readAt || new Date().toISOString(),
+          }
+        })
+      }
+      reconcileUnreadAfterMutation()
       emitUnread()
     } catch (err) {
-      notifyError(err)
+      if (!disposed) notifyError(err)
       return
+    } finally {
+      pendingNoticeIds.delete(id)
     }
   }
   if (n.linkTo) router.push(n.linkTo)
@@ -210,28 +426,70 @@ async function openNotice(n) {
 
 /** FR-11：把已读通知标回未读——只影响通知状态，不改变事项。 */
 async function markNoticeUnread(n) {
-  if (!n || !n.read) return
+  if (!n || !n.read || pendingNoticeIds.has(n.id)) return
+  const id = n.id
+  const tickAtStart = streamTick
+  const snapshot = realtime.captureSnapshot()
+  pendingNoticeIds.add(id)
   try {
-    await markNotificationUnread(n.id)
-    notices.value = notices.value.map((it) => (it.id === n.id ? { ...it, read: false, readAt: null } : it))
-    unread.value += 1
+    const dto = await markNotificationUnread(id)
+    if (disposed) return
+    if (snapshot.epoch === realtime.state.epoch && !rowTouchedByStream(id, tickAtStart)) {
+      realtime.noteLocalMutation()
+      notices.value = notices.value.map((it) => {
+        if (!sameNoticeId(it.id, id)) return it
+        return {
+          ...it,
+          ...(dto && typeof dto === 'object' ? dto : {}),
+          read: false,
+          readAt: null,
+        }
+      })
+    }
+    reconcileUnreadAfterMutation()
     emitUnread()
     notifySuccess('已标记为未读')
   } catch (err) {
-    notifyError(err)
+    if (!disposed) notifyError(err)
+  } finally {
+    pendingNoticeIds.delete(id)
   }
 }
 
 async function markAll() {
+  if (markingAll.value) return
+  const snapshot = realtime.captureSnapshot()
+  const tickAtStart = streamTick
+  const ids = new Set(notices.value.map((it) => String(it.id)))
+  markingAll.value = true
   try {
     const data = await markAllNotificationsRead()
-    notices.value = notices.value.map((it) => ({ ...it, read: true }))
-    unread.value = 0
+    if (disposed) return
+    if (snapshot.epoch !== realtime.state.epoch) return
+    // 仅在请求期间没有更新的 SSE/本地变更时，才把未读确认为 0（SSE read-all 到达时已是 0）
+    const appliedZero = realtime.applyLocalUnread(0, snapshot)
+    let changed = false
+    const next = notices.value.map((it) => {
+      // 只标记发起请求时已加载的行；期间新到的 created 行由后续 SSE read-all 决定
+      if (!ids.has(String(it.id)) || it.read) return it
+      if (rowTouchedByStream(it.id, tickAtStart)) return it
+      changed = true
+      return { ...it, read: true, readAt: it.readAt || new Date().toISOString() }
+    })
+    if (changed) {
+      notices.value = next
+      realtime.noteLocalMutation()
+    }
+    if (!appliedZero && readAllStreamTick <= tickAtStart && realtime.state.status !== 'live') {
+      realtime.refreshUnread()
+    }
     unreadOnly.value = false
     emitUnread()
     notifySuccess(`已将 ${data?.updated ?? 0} 条通知标记为已读`)
   } catch (err) {
-    notifyError(err)
+    if (!disposed) notifyError(err)
+  } finally {
+    markingAll.value = false
   }
 }
 
@@ -381,6 +639,9 @@ function onQueryEntry() {
   }
 }
 
+// 订阅共享实时客户端的事件（resync / notification）；订阅本身不建立新连接。
+const stopStreamEvents = realtime.subscribe(onStreamEvent)
+
 onMounted(() => {
   loadNotifications()
   loadSubscriptions()
@@ -391,6 +652,11 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  loadSerial += 1
+  reconcileQueued = false
+  stopStreamEvents()
+  pendingNoticeIds.clear()
   window.removeEventListener('hesio:focus-search', focusSearch)
   window.removeEventListener('hesio:focus-notifications', focusNotifications)
   if (notifTimer) clearTimeout(notifTimer)
@@ -610,15 +876,33 @@ watch(
 
       <!-- 通知 -->
       <aside ref="notifPanel" class="side">
-        <section class="panel" :class="{ 'is-focus': notifFocus }">
+        <section
+          class="panel"
+          :class="{ 'is-focus': notifFocus }"
+          data-notifications-panel
+          :data-stream-status="streamStatus"
+          :data-unread="unread"
+        >
           <header class="panel-head nt-head">
-            <h3 class="panel-title">
-              事件与通知
-              <span class="badge num">{{ unread }}</span>
-            </h3>
+            <div class="nt-head-main">
+              <h3 class="panel-title">
+                事件与通知
+                <span class="badge num">{{ unread }}</span>
+              </h3>
+              <span
+                class="nt-stream"
+                :class="`is-${streamStatus}`"
+                :data-stream-state="streamStatus"
+                role="status"
+                aria-live="polite"
+                :title="streamStatusTitle"
+              >
+                <i class="nt-stream-dot" aria-hidden="true" />{{ streamStatusText }}
+              </span>
+            </div>
             <div class="nt-head-actions">
               <button class="link-btn" type="button" @click="scrollToSubscriptions">订阅设置</button>
-              <button class="link-btn" type="button" :disabled="!unread" @click="markAll">全部已读</button>
+              <button class="link-btn" type="button" :disabled="!unread || markingAll" @click="markAll">全部已读</button>
             </div>
           </header>
           <div class="seg-seg nt-seg">
@@ -634,11 +918,18 @@ watch(
               v-for="n in noticeList"
               :key="n.id"
               class="nt-row"
-              :class="{ 'is-unread': !n.read }"
+              :class="{ 'is-unread': !n.read, 'is-pending': pendingNoticeIds.has(n.id) }"
               :data-kind="n.kind"
               :data-read="n.read ? '1' : '0'"
+              :data-notification-id="n.id"
+              :data-pending="pendingNoticeIds.has(n.id) ? '1' : '0'"
             >
-              <button class="nt nt--btn" type="button" @click="openNotice(n)">
+              <button
+                class="nt nt--btn"
+                type="button"
+                :disabled="pendingNoticeIds.has(n.id)"
+                @click="openNotice(n)"
+              >
                 <span class="nt-dot" :class="kindDot[n.kind] || 'd-todo'" />
                 <div class="nt-main">
                   <div class="nt-title">{{ n.title }}</div>
@@ -653,6 +944,7 @@ watch(
                 v-if="n.read"
                 class="nt-unread-btn"
                 type="button"
+                :disabled="pendingNoticeIds.has(n.id)"
                 :aria-label="`将「${n.title}」标为未读`"
                 @click="markNoticeUnread(n)"
               >标为未读</button>
@@ -1053,6 +1345,57 @@ watch(
   gap: 12px;
 }
 
+.nt-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.nt-head-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 实时连接状态：小号低对比文字，不抢通知内容的视觉层级 */
+.nt-stream {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--txt-3);
+  white-space: nowrap;
+}
+
+.nt-stream-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--txt-3);
+  flex: 0 0 auto;
+}
+
+.nt-stream.is-live {
+  color: var(--ok-fg);
+}
+
+.nt-stream.is-live .nt-stream-dot {
+  background: var(--ok-fg);
+}
+
+.nt-stream.is-reconnecting,
+.nt-stream.is-offline {
+  color: var(--warn-fg);
+}
+
+.nt-stream.is-reconnecting .nt-stream-dot,
+.nt-stream.is-offline .nt-stream-dot {
+  background: var(--warn-fg);
+}
+
 .nt-row {
   display: flex;
   align-items: flex-start;
@@ -1080,6 +1423,12 @@ watch(
 
 .nt--btn:hover {
   background: var(--bg-hover);
+}
+
+.nt--btn:disabled,
+.nt-unread-btn:disabled {
+  cursor: progress;
+  opacity: 0.6;
 }
 
 .nt-unread-btn {
