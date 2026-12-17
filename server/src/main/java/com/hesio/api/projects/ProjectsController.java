@@ -45,7 +45,7 @@ public class ProjectsController {
     private static final List<String> MEMBER_ROLES = List.of("owner", "member", "viewer");
     private static final List<String> ITEM_STATUSES = List.of("draft", "todo", "doing", "review", "done");
     private static final List<String> ITEM_QUERY_STATUSES = List.of("draft", "todo", "doing", "review", "done", "cancelled");
-    private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
+    private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision", "issue");
     private static final Pattern PROJECT_KEY = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9-]{0,23}$");
 
     private final ProjectsService projects;

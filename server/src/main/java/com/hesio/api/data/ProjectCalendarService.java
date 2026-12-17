@@ -25,7 +25,7 @@ public class ProjectCalendarService {
     private static final Map<String, String> STATUS_LABELS = Map.of(
             "draft", "草稿", "todo", "待办", "doing", "进行中", "review", "待验收", "done", "已完成");
     private static final Map<String, String> TYPE_LABELS = Map.of(
-            "task", "任务", "milestone", "里程碑", "decision", "决策");
+            "task", "任务", "milestone", "里程碑", "decision", "决策", "issue", "问题");
 
     private final JdbcTemplate jdbc;
 

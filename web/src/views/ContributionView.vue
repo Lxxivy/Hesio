@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
@@ -50,6 +50,10 @@ const savingId = ref('')
 const busy = ref(false)
 const statusFilter = ref('all')
 const expanded = ref({})
+const focusedContributionId = ref('')
+const contributionListEl = ref(null)
+let focusScrollRun = 0
+let rowsForProject = ''
 
 const disputeTarget = ref(null)
 const disputeNote = ref('')
@@ -118,6 +122,10 @@ function canDecideRow(row) {
   if (role.value !== 'member') return false
   return Boolean(row.member?.id && row.member.id === user.value?.id)
 }
+
+const canDecideAny = computed(() =>
+  rows.value.some((row) => row.status === 'pending' && canDecideRow(row)),
+)
 
 function canEditRow(row) {
   if (!row || row.source === 'legacy') return isOwner.value === true && !row.member?.id
@@ -212,11 +220,84 @@ function toggleHistory(id) {
   expanded.value = { ...expanded.value, [id]: !expanded.value[id] }
 }
 
+function contributionQueryId() {
+  const raw = route.query.contribution
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function clearContributionQuery() {
+  if (!Object.prototype.hasOwnProperty.call(route.query, 'contribution')) return
+  const query = { ...route.query }
+  delete query.contribution
+  router.replace({ query, hash: route.hash }).catch(() => {})
+}
+
+function clearContributionFocus() {
+  focusScrollRun += 1
+  focusedContributionId.value = ''
+}
+
+function findContributionEl(id) {
+  const root = contributionListEl.value
+  if (!root || !id) return null
+  for (const el of root.querySelectorAll('[data-contribution-id]')) {
+    if (el.dataset.contributionId === id) return el
+  }
+  return null
+}
+
+async function applyContributionFocus() {
+  const run = ++focusScrollRun
+  const targetId = contributionQueryId()
+  if (!targetId) {
+    focusedContributionId.value = ''
+    return
+  }
+  const pid = projectId.value
+  // 只有当前项目的贡献列表完整加载后才能判断目标是否有效；加载中由 loadRows 完成后再次调用。
+  if (!pid || loading.value || rowsForProject !== pid) {
+    // 目标已切换（例如从其他通知跳来）时，先撤掉旧目标的高亮，避免加载期间误导。
+    if (focusedContributionId.value && focusedContributionId.value !== targetId) {
+      focusedContributionId.value = ''
+    }
+    return
+  }
+  const row = rows.value.find(
+    (item) => item?.id !== undefined && item?.id !== null && String(item.id) === targetId,
+  )
+  if (!row) {
+    focusedContributionId.value = ''
+    if (run === focusScrollRun) clearContributionQuery()
+    return
+  }
+  focusedContributionId.value = String(row.id)
+  statusFilter.value = 'all'
+  await nextTick()
+  if (run !== focusScrollRun) return
+  if (projectId.value !== pid || contributionQueryId() !== targetId) return
+  const el = findContributionEl(targetId)
+  if (!el || typeof el.scrollIntoView !== 'function') return
+  const reduceMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  try {
+    el.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' })
+  } catch {
+    // 老版本浏览器不支持 scrollIntoView 选项；高亮与筛选状态仍然生效。
+  }
+}
+
 function pickProject(id) {
   if (!id || id === projectId.value) return
   projectId.value = id
+  rowsForProject = ''
+  clearContributionFocus()
   resetTransient()
-  router.replace({ query: { ...route.query, project: id } })
+  const query = { ...route.query, project: id }
+  delete query.contribution
+  router.replace({ query, hash: route.hash }).catch(() => {})
   loadRows()
 }
 
@@ -224,12 +305,28 @@ async function loadProjects() {
   try {
     const list = await listProjects()
     projects.value = list?.items || []
-    const fromQuery = route.query.project
+    const fromQuery = typeof route.query.project === 'string' ? route.query.project : ''
+    const validQueryProject = projects.value.some((p) => p.id === fromQuery)
     const fallback = projects.value[0]?.id || ''
-    const target = projects.value.some((p) => p.id === fromQuery) ? fromQuery : fallback
-    if (target !== projectId.value) {
+    const target = validQueryProject ? fromQuery : fallback
+    const changed = target !== projectId.value
+    if (changed) {
       projectId.value = target
-      if (target && fromQuery !== target) router.replace({ query: { ...route.query, project: target } })
+      rowsForProject = ''
+      clearContributionFocus()
+    }
+    if (!validQueryProject) {
+      // 项目缺省/失效时回退到首个可用项目；contribution 可能属于旧项目或已不存在，一并清理。
+      const hasContributionQuery = Object.prototype.hasOwnProperty.call(route.query, 'contribution')
+      if (hasContributionQuery) clearContributionFocus()
+      const next = { ...route.query }
+      if (target) next.project = target
+      else delete next.project
+      delete next.contribution
+      if (next.project !== route.query.project || hasContributionQuery) {
+        // 等路由先落地，再加载回退项目的贡献，避免把旧项目或失效的定位参数当作有效目标。
+        await Promise.resolve(router.replace({ query: next, hash: route.hash })).catch(() => {})
+      }
     }
   } catch (err) {
     notifyError(err)
@@ -242,11 +339,16 @@ async function loadRows() {
     rows.value = []
     members.value = []
     projectItems.value = []
+    rowsForProject = ''
+    loading.value = false
+    clearContributionFocus()
+    if (Object.prototype.hasOwnProperty.call(route.query, 'contribution')) clearContributionQuery()
     return
   }
   loading.value = true
   loadError.value = ''
   const pid = projectId.value
+  rowsForProject = ''
   try {
     const [detail, list] = await Promise.all([
       getProject(pid),
@@ -255,13 +357,19 @@ async function loadRows() {
     if (pid !== projectId.value) return
     project.value = detail
     rows.value = list?.items || []
+    rowsForProject = pid
   } catch (err) {
+    if (pid !== projectId.value) return
     loadError.value = err?.message || '贡献数据加载失败'
     rows.value = []
+    rowsForProject = ''
     notifyError(err)
   } finally {
-    loading.value = false
+    if (pid === projectId.value) loading.value = false
   }
+  if (pid !== projectId.value) return
+  if (!loadError.value) await applyContributionFocus()
+  else focusedContributionId.value = ''
   try {
     const [mem, items] = await Promise.all([
       listMembers(pid),
@@ -704,11 +812,27 @@ function exportCsv() {
 watch(
   () => route.query.project,
   (id) => {
-    if (id && id !== projectId.value) {
-      projectId.value = id
-      resetTransient()
-      loadRows()
+    if (!id) {
+      // 项目查询被重置时不再保留旧项目的高亮，也清理失去项目上下文的定位参数。
+      clearContributionFocus()
+      if (Object.prototype.hasOwnProperty.call(route.query, 'contribution')) {
+        clearContributionQuery()
+      }
+      return
     }
+    if (typeof id !== 'string' || id === projectId.value) return
+    projectId.value = id
+    rowsForProject = ''
+    clearContributionFocus()
+    resetTransient()
+    loadRows()
+  },
+)
+
+watch(
+  () => route.query.contribution,
+  () => {
+    void applyContributionFocus()
   },
 )
 
@@ -754,7 +878,7 @@ onMounted(async () => {
         </button>
         <button
           class="btn"
-          :disabled="busy || !canDecideAny || !rows.some((r) => r.status === 'pending' && canDecideRow(r))"
+          :disabled="busy || !canDecideAny"
           @click="confirmAll"
         >
           <Icon name="check" :size="14" />
@@ -790,7 +914,7 @@ onMounted(async () => {
     </div>
 
     <div class="cols">
-      <div class="list scroll-y">
+      <div ref="contributionListEl" class="list scroll-y">
         <div class="ce-toolbar">
           <div class="ce-filters">
             <button
@@ -821,7 +945,14 @@ onMounted(async () => {
         </div>
 
         <template v-else>
-          <section v-for="r in filteredRows" :key="r.id" class="panel item-panel">
+          <section
+            v-for="r in filteredRows"
+            :key="r.id"
+            class="panel item-panel"
+            :class="{ 'is-focused': focusedContributionId === String(r.id) }"
+            :data-contribution-id="r.id"
+            :aria-current="focusedContributionId === String(r.id) ? 'true' : undefined"
+          >
             <header class="ip-head">
               <div class="ip-left">
                 <PersonAvatar :name="r.member?.name || '未署名'" :size="26" />
@@ -1348,6 +1479,31 @@ onMounted(async () => {
 
 .item-panel {
   flex: 0 0 auto;
+  scroll-margin-block: 16px;
+}
+
+.item-panel.is-focused {
+  border-color: var(--brand);
+  outline: 2px solid var(--brand);
+  outline-offset: -1px;
+  background: var(--brand-soft);
+  box-shadow: inset 4px 0 0 var(--brand);
+  animation: contribution-focus-in 1.1s ease-out;
+}
+
+@keyframes contribution-focus-in {
+  from {
+    box-shadow: inset 8px 0 0 var(--brand);
+  }
+  to {
+    box-shadow: inset 4px 0 0 var(--brand);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item-panel.is-focused {
+    animation: none;
+  }
 }
 
 .ip-head {

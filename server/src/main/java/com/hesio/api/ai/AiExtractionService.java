@@ -492,7 +492,7 @@ public class AiExtractionService {
                 + "2. 每条建议包含字段：\n"
                 + "   - title：动词开头的短标题，不超过 50 字；\n"
                 + "   - description：2–4 句话，说明要做什么、为什么；\n"
-                + "   - type：task（任务）、milestone（里程碑）、decision（决策）三者之一；\n"
+                + "   - type：task（任务）、milestone（里程碑）、decision（决策）、issue（问题）四者之一；\n"
                 + "   - acceptance：1–3 条可验证的验收标准（字符串数组）；\n"
                 + "   - suggestedOwner：只能从下方项目成员中选择姓名或用户名，无法判断时填空字符串；\n"
                 + "   - dueDate：仅当讨论中明确出现日期时填 YYYY-MM-DD，否则空字符串；\n"
@@ -746,7 +746,7 @@ public class AiExtractionService {
     private static String normalizeType(String t) {
         if (t == null) return null;
         String s = t.trim().toLowerCase(Locale.ROOT);
-        return (s.equals("task") || s.equals("milestone") || s.equals("decision")) ? s : null;
+        return (s.equals("task") || s.equals("milestone") || s.equals("decision") || s.equals("issue")) ? s : null;
     }
 
     private static List<Map<String, Object>> normalizeAcceptance(Object raw) {

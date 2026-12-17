@@ -592,6 +592,7 @@ watch(() => route.params.discussionId, (id) => {
               <label class="label">类型</label>
               <select v-model="convertForm.type" class="field">
                 <option value="task">任务</option>
+                <option value="issue">问题</option>
                 <option value="milestone">里程碑</option>
                 <option value="decision">决策</option>
               </select>

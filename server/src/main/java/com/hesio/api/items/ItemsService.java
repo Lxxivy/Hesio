@@ -1084,6 +1084,124 @@ public class ItemsService {
         return toItemDto(requireItem(itemId));
     }
 
+    /**
+     * 原子替换验收条件（PUT /api/items/{itemId}/acceptance）。
+     *
+     * <p>entries 由控制器校验并已 trim text；顺序即最终顺序，id 为 null 表示新建。带 id 的条目必须是当前事项
+     * 已有条件，保留原 id 与 done 并更新 text / sort_order / updated_at；新条目分配 acc id、done=0。
+     * 请求中省略的旧条目按 item_id 范围删除，最终 sort_order 连续为 0..n-1。先锁事项行并完成全部 id 校验，
+     * 任一未知 id 整单 409 且不产生部分修改。</p>
+     *
+     * <p>与旧 PATCH 的勾选不同，本方法只改验收条件结构，不信任请求里的 done；审计只写一条 target_type='item'
+     * 的 update（before/after 为完整验收快照），绝不写 target_type='acceptance'，否则 toItemDto 会把它误读为
+     * 最近验收人。内容与顺序完全一致的请求为 no-op：不更新任何行、不写审计，直接返回当前 DTO。</p>
+     */
+    @Transactional
+    public Map<String, Object> replaceAcceptance(AuthUser actor, Map<String, Object> item,
+                                                 List<Map<String, Object>> entries, String ip) {
+        assertNotCancelled(item);
+        String itemId = Json.str(item.get("id"));
+        String projectId = Json.str(item.get("project_id"));
+        String code = Json.str(item.get("code"));
+        String title = Json.str(item.get("title"));
+
+        // 锁定事项行，使同一事项的整单替换串行执行，并以锁定时的最新状态复核取消守卫；
+        // 验收条件的读写仍严格限定在该 item_id。
+        List<Map<String, Object>> locked = jdbc.queryForList(
+                "SELECT id, status FROM items WHERE id = ? FOR UPDATE", itemId);
+        if (locked.isEmpty()) throw ApiException.notFound("事项不存在");
+        assertNotCancelled(locked.get(0));
+
+        List<Map<String, Object>> existingRows = jdbc.queryForList(
+                "SELECT id, text, done, sort_order FROM item_acceptance WHERE item_id = ? ORDER BY sort_order ASC, id ASC",
+                itemId);
+        Map<String, Map<String, Object>> existingById = new LinkedHashMap<>();
+        for (Map<String, Object> row : existingRows) existingById.put(Json.str(row.get("id")), row);
+
+        // 先完整校验重复 id 与未知/跨事项 id，再开始任何写操作；缺失的 id 整单 409。
+        Set<String> retainedIds = new HashSet<>();
+        for (Map<String, Object> entry : entries) {
+            String id = Json.str(entry.get("id"));
+            if (id == null) continue;
+            if (!retainedIds.add(id)) throw ApiException.badRequest("验收条件 ID 不能重复");
+            if (!existingById.containsKey(id)) {
+                throw ApiException.conflict("验收条件不存在或不属于当前事项");
+            }
+        }
+
+        List<Map<String, Object>> beforeList = new ArrayList<>();
+        for (Map<String, Object> row : existingRows) {
+            beforeList.add(acceptanceSnapshot(Json.str(row.get("id")), Json.str(row.get("text")),
+                    Json.intOrNull(row.get("sort_order")), Json.bool(row.get("done"))));
+        }
+
+        boolean changed = existingRows.size() != entries.size();
+        if (!changed) {
+            for (int i = 0; i < entries.size(); i++) {
+                Map<String, Object> entry = entries.get(i);
+                String id = Json.str(entry.get("id"));
+                if (id == null || !Objects.equals(id, beforeList.get(i).get("id"))
+                        || !Objects.equals(Json.str(entry.get("text")), beforeList.get(i).get("text"))
+                        || !Objects.equals(i, beforeList.get(i).get("order"))) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        if (changed) {
+            String now = Ids.nowIso();
+            for (Map<String, Object> row : existingRows) {
+                String id = Json.str(row.get("id"));
+                if (retainedIds.contains(id)) continue;
+                jdbc.update("DELETE FROM item_acceptance WHERE id = ? AND item_id = ?", id, itemId);
+            }
+            List<Map<String, Object>> afterList = new ArrayList<>();
+            for (int i = 0; i < entries.size(); i++) {
+                Map<String, Object> entry = entries.get(i);
+                String id = Json.str(entry.get("id"));
+                String text = Json.str(entry.get("text"));
+                boolean done;
+                if (id == null) {
+                    id = Ids.newId("acc");
+                    done = false;
+                    jdbc.update(
+                            "INSERT INTO item_acceptance (id, item_id, text, done, sort_order, created_at, updated_at) "
+                                    + "VALUES (?, ?, ?, 0, ?, ?, ?)",
+                            id, itemId, text, i, now, now);
+                } else {
+                    Map<String, Object> old = existingById.get(id);
+                    done = Json.bool(old.get("done"));
+                    jdbc.update(
+                            "UPDATE item_acceptance SET text = ?, sort_order = ?, updated_at = ? WHERE id = ? AND item_id = ?",
+                            text, i, now, id, itemId);
+                }
+                afterList.add(acceptanceSnapshot(id, text, i, done));
+            }
+
+            // 结构编辑只记事项级审计；target_type='acceptance' 是旧 PATCH 勾选/取消勾选的“经手人”来源，不能复用。
+            audit.recordDiff(
+                    AuditEntry.of(actor.id, actor.name, "update", code + " · 调整验收条件")
+                            .target("item", itemId, code + " · " + title)
+                            .project(projectId).ip(ip),
+                    "调整验收条件",
+                    Maps.of("acceptance", beforeList),
+                    Maps.of("acceptance", afterList),
+                    null);
+        }
+        return toItemDto(requireItem(itemId));
+    }
+
+    /** 验收条件的 item 级审计快照项：id / text / order / done，顺序与 DTO 一致。 */
+    private static Map<String, Object> acceptanceSnapshot(String id, String text, Integer order, boolean done) {
+        LinkedHashMap<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("id", id);
+        snapshot.put("text", text);
+        snapshot.put("order", order == null ? 0 : order);
+        snapshot.put("done", done);
+        return snapshot;
+    }
+
     @Transactional
     public Map<String, Object> appendDeliverable(AuthUser actor, Map<String, Object> item,
                                                  Map<String, Object> input, String ip) {

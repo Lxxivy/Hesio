@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import StatusPill from '@/components/StatusPill.vue'
@@ -72,15 +72,19 @@ const ownerName = computed(() => item.value?.owner?.name || '未指派')
 const reviewerName = computed(() => item.value?.reviewer?.name || '未指定')
 const TYPE_LABEL = {
   task: '任务',
+  issue: '问题',
   '问题': '问题',
   milestone: '里程碑',
   decision: '决策',
   '决策': '决策',
 }
 const typeLabel = computed(() => TYPE_LABEL[item.value?.type] || '任务')
-const typeClass = computed(() =>
-  item.value?.type === 'decision' || item.value?.type === '决策' ? 't-dec' : 't-task',
-)
+const typeClass = computed(() => {
+  const type = item.value?.type
+  if (type === 'issue' || type === '问题') return 't-issue'
+  if (type === 'decision' || type === '决策') return 't-dec'
+  return 't-task'
+})
 
 const relatedChanges = computed(() => {
   const id = item.value?.id
@@ -312,6 +316,106 @@ async function reloadChanges() {
 
 /* ---------- 验收条件 ---------- */
 const savingAcc = ref('')
+const accManageOpen = ref(false)
+const accManageDialog = ref(null)
+const accManageSaving = ref(false)
+const accManageError = ref('')
+const accManageRows = ref([])
+let accDraftSeq = 0
+
+function newAccDraftKey() {
+  accDraftSeq += 1
+  return `acc-draft-${accDraftSeq}`
+}
+
+function openAcceptanceManager() {
+  if (!item.value || !canWrite.value) return
+  accManageRows.value = (item.value.acceptance || []).map((a) => ({
+    key: a.id || newAccDraftKey(),
+    id: a.id || null,
+    text: a.text || '',
+  }))
+  accManageError.value = ''
+  accManageOpen.value = true
+}
+
+function closeAcceptanceManager() {
+  if (accManageSaving.value) return
+  accManageOpen.value = false
+  accManageError.value = ''
+}
+
+watch(accManageOpen, async (open) => {
+  if (!open) return
+  await nextTick()
+  accManageDialog.value?.focus()
+})
+
+function addAcceptanceRow() {
+  if (accManageSaving.value) return
+  if (accManageRows.value.length >= 50) {
+    accManageError.value = '验收条件最多 50 条'
+    return
+  }
+  accManageError.value = ''
+  accManageRows.value.push({ key: newAccDraftKey(), id: null, text: '' })
+}
+
+function removeAcceptanceRow(index) {
+  if (accManageSaving.value || accManageRows.value.length <= 1) return
+  accManageRows.value.splice(index, 1)
+  accManageError.value = ''
+}
+
+function moveAcceptanceRow(index, offset) {
+  if (accManageSaving.value) return
+  const target = index + offset
+  if (target < 0 || target >= accManageRows.value.length) return
+  const rows = [...accManageRows.value]
+  ;[rows[index], rows[target]] = [rows[target], rows[index]]
+  accManageRows.value = rows
+  accManageError.value = ''
+}
+
+async function saveAcceptanceManager() {
+  if (!item.value || accManageSaving.value || !canWrite.value) return
+  if (!accManageRows.value.length) {
+    accManageError.value = '至少保留 1 条验收条件'
+    return
+  }
+  if (accManageRows.value.length > 50) {
+    accManageError.value = '验收条件最多 50 条'
+    return
+  }
+  const cleaned = accManageRows.value.map((row, index) => ({
+    id: row.id || undefined,
+    text: String(row.text || '').trim(),
+    index,
+  }))
+  for (const row of cleaned) {
+    if (!row.text) {
+      accManageError.value = `第 ${row.index + 1} 条验收条件不能为空`
+      return
+    }
+    if (row.text.length > 500) {
+      accManageError.value = `第 ${row.index + 1} 条验收条件不能超过 500 个字符`
+      return
+    }
+  }
+  accManageSaving.value = true
+  accManageError.value = ''
+  try {
+    const payload = cleaned.map((row) => (row.id ? { id: row.id, text: row.text } : { text: row.text }))
+    const updated = await itemsApi.replaceAcceptance(item.value.id, payload)
+    if (updated?.id) item.value = updated
+    accManageOpen.value = false
+    notifySuccess('验收条件已保存')
+  } catch (error) {
+    accManageError.value = error?.message || '保存验收条件失败，请稍后重试'
+  } finally {
+    accManageSaving.value = false
+  }
+}
 
 async function toggleAcceptance(acc) {
   if (!item.value || savingAcc.value || !canWrite.value) return
@@ -361,6 +465,12 @@ async function transition(next, reason) {
 async function submitForReview() {
   const ok = await transition('review')
   if (ok) notifySuccess('已提交验收，等待验收人确认')
+}
+
+async function startItem() {
+  if (item.value?.status !== 'todo') return
+  const ok = await transition('doing')
+  if (ok) notifySuccess('已开始处理，事项进入进行中')
 }
 
 async function acceptItem() {
@@ -787,6 +897,7 @@ const editForm = ref({
 })
 const EDIT_TYPES = [
   { value: 'task', label: '任务' },
+  { value: 'issue', label: '问题' },
   { value: 'milestone', label: '里程碑' },
   { value: 'decision', label: '决策' },
 ]
@@ -835,7 +946,7 @@ async function openEdit() {
   if (!current) return
   editForm.value = {
     title: current.title || '',
-    type: ['task', 'milestone', 'decision'].includes(current.type) ? current.type : 'task',
+    type: ['task', 'issue', 'milestone', 'decision'].includes(current.type) ? current.type : 'task',
     description: current.description || '',
     stageId: current.stageId || '',
     parentId: current.parentId || '',
@@ -1269,7 +1380,20 @@ watch(() => route.params.itemId, loadItem)
           <section class="panel">
             <header class="panel-head">
               <h3 class="panel-title">验收条件</h3>
-              <span class="panel-note">{{ doneCount }} / {{ item.acceptance?.length || 0 }} 已满足</span>
+              <div class="acc-head-tools">
+                <span class="panel-note">{{ doneCount }} / {{ item.acceptance?.length || 0 }} 已满足</span>
+                <button
+                  v-if="canWrite"
+                  type="button"
+                  class="btn btn--sm btn--ghost acc-manage-btn"
+                  data-action="manage-acceptance"
+                  :disabled="statusSaving"
+                  @click="openAcceptanceManager"
+                >
+                  <Icon name="edit" :size="13" />
+                  管理验收条件
+                </button>
+              </div>
             </header>
             <div class="panel-body">
               <div class="acc-bar">
@@ -1294,8 +1418,8 @@ watch(() => route.params.itemId, loadItem)
               </ul>
               <div class="note note--info acc-note">
                 <Icon name="lock" :size="14" />
-                <span v-if="canWrite">点击验收条件即可勾选/取消；勾选会记录验收人并写入审计。</span>
-                <span v-else>当前为只读视图，验收结果仅可查看，不能勾选或取消。</span>
+                <span v-if="canWrite">点击验收条件即可勾选/取消；使用「管理验收条件」可新增、修改、删除或调整顺序，已满足的状态会保留。</span>
+                <span v-else>当前为只读视图，验收结果仅可查看，不能勾选、取消或编辑。</span>
               </div>
             </div>
           </section>
@@ -1919,6 +2043,15 @@ watch(() => route.params.itemId, loadItem)
             >
               提交验收
             </button>
+            <button
+              v-else-if="item.status === 'todo'"
+              class="btn btn--sm btn--primary"
+              data-action="start-item"
+              :disabled="statusSaving"
+              @click="startItem"
+            >
+              {{ statusSaving ? '处理中…' : '开始处理' }}
+            </button>
           </footer>
         </section>
 
@@ -2046,6 +2179,137 @@ watch(() => route.params.itemId, loadItem)
           <button class="btn" :disabled="editSaving" @click="closeEdit">取消</button>
           <button class="btn btn--primary edit-submit" :disabled="editSaving" @click="submitEdit">
             {{ editSaving ? '保存中…' : '保存修改' }}
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- 管理验收条件弹层 -->
+    <div v-if="accManageOpen" class="modal-mask" @click.self="closeAcceptanceManager">
+      <div
+        ref="accManageDialog"
+        class="modal modal--acc-edit"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="acc-edit-title"
+        tabindex="-1"
+        @keydown.esc.stop="closeAcceptanceManager"
+      >
+        <header class="mo-head">
+          <h3 id="acc-edit-title">管理验收条件 · {{ item.code }}</h3>
+          <button
+            type="button"
+            class="mo-x"
+            aria-label="关闭验收条件管理"
+            data-action="close-acceptance-manager"
+            :disabled="accManageSaving"
+            @click="closeAcceptanceManager"
+          >
+            <Icon name="x" :size="16" />
+          </button>
+        </header>
+        <div class="mo-body acc-edit-body">
+          <p class="acc-edit-help">
+            保存时会按下列顺序整体提交。已有条件保留勾选状态；新增条件保存后为「待验证」，移除的条件会从列表中删除。
+          </p>
+          <div class="acc-edit-bar">
+            <span class="acc-edit-count" aria-live="polite">{{ accManageRows.length }} / 50 条</span>
+            <button
+              type="button"
+              class="btn btn--sm acc-add-row"
+              data-action="add-acceptance-row"
+              :disabled="accManageSaving || accManageRows.length >= 50"
+              @click="addAcceptanceRow"
+            >
+              <Icon name="plus" :size="13" />
+              添加条件
+            </button>
+          </div>
+          <div v-if="!accManageRows.length" class="empty acc-edit-empty">
+            <Icon name="list" :size="20" />
+            还没有验收条件，点击「添加条件」新建一条。
+          </div>
+          <div v-else class="acc-edit-list">
+            <div
+              v-for="(row, index) in accManageRows"
+              :key="row.key"
+              class="acc-edit-row"
+              data-acceptance-row
+              :data-acceptance-id="row.id || undefined"
+            >
+              <span class="acc-edit-no num" aria-hidden="true">{{ index + 1 }}</span>
+              <div class="acc-edit-main">
+                <input
+                  v-model="row.text"
+                  type="text"
+                  class="field acc-edit-input"
+                  maxlength="500"
+                  :aria-label="`第 ${index + 1} 条验收条件`"
+                  :placeholder="row.id ? '验收条件内容' : '例如：核心路径通过回归验证'"
+                  :disabled="accManageSaving"
+                  @keydown.enter.prevent
+                />
+                <span class="acc-edit-state" :class="{ 'is-new': !row.id }">
+                  {{ row.id ? '已有条件 · 勾选状态保留' : '新增条件 · 保存后待验证' }}
+                </span>
+              </div>
+              <div class="acc-edit-row-tools">
+                <button
+                  type="button"
+                  class="acc-icon-btn"
+                  data-action="move-acceptance-up"
+                  :aria-label="`上移第 ${index + 1} 条验收条件`"
+                  :title="index === 0 ? '已是第一条' : '上移'"
+                  :disabled="accManageSaving || index === 0"
+                  @click="moveAcceptanceRow(index, -1)"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  class="acc-icon-btn"
+                  data-action="move-acceptance-down"
+                  :aria-label="`下移第 ${index + 1} 条验收条件`"
+                  :title="index === accManageRows.length - 1 ? '已是最后一条' : '下移'"
+                  :disabled="accManageSaving || index === accManageRows.length - 1"
+                  @click="moveAcceptanceRow(index, 1)"
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  class="acc-icon-btn acc-icon-btn--danger"
+                  data-action="remove-acceptance-row"
+                  :aria-label="`移除第 ${index + 1} 条验收条件`"
+                  :title="accManageRows.length <= 1 ? '至少保留一条验收条件' : '移除'"
+                  :disabled="accManageSaving || accManageRows.length <= 1"
+                  @click="removeAcceptanceRow(index)"
+                >
+                  <Icon name="x" :size="14" />
+                </button>
+              </div>
+            </div>
+          </div>
+          <p v-if="accManageError" class="form-error" role="alert">{{ accManageError }}</p>
+        </div>
+        <footer class="mo-foot">
+          <button
+            type="button"
+            class="btn"
+            data-action="cancel-acceptance"
+            :disabled="accManageSaving"
+            @click="closeAcceptanceManager"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="btn btn--primary"
+            data-action="save-acceptance"
+            :disabled="accManageSaving || !accManageRows.length"
+            @click="saveAcceptanceManager"
+          >
+            {{ accManageSaving ? '保存中…' : '保存验收条件' }}
           </button>
         </footer>
       </div>
@@ -4058,6 +4322,152 @@ watch(() => route.params.itemId, loadItem)
   width: 100%;
   justify-content: center;
   margin-top: 12px;
+}
+
+/* ---------- 验收条件管理 ---------- */
+.acc-head-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.acc-manage-btn {
+  gap: 4px;
+}
+
+.modal.modal--acc-edit {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+}
+
+.modal--acc-edit .mo-head,
+.modal--acc-edit .mo-foot {
+  flex: 0 0 auto;
+}
+
+.acc-edit-body {
+  min-height: 0;
+  overflow-y: auto;
+  gap: 12px;
+}
+
+.acc-edit-help {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--txt-3);
+}
+
+.acc-edit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.acc-edit-count {
+  font-size: 12px;
+  color: var(--txt-2);
+}
+
+.acc-add-row {
+  gap: 4px;
+}
+
+.acc-edit-empty {
+  padding: 22px 12px;
+}
+
+.acc-edit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.acc-edit-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+}
+
+.acc-edit-no {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 34px;
+  font-size: 11px;
+  color: var(--txt-3);
+}
+
+.acc-edit-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.acc-edit-input {
+  height: 34px;
+}
+
+.acc-edit-state {
+  padding-left: 2px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--txt-3);
+}
+
+.acc-edit-state.is-new {
+  color: var(--brand);
+}
+
+.acc-edit-row-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.acc-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg-card);
+  color: var(--txt-2);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.acc-icon-btn:hover:not(:disabled) {
+  color: var(--txt);
+  border-color: var(--line-2);
+  background: var(--bg-card-2);
+}
+
+.acc-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.acc-icon-btn--danger:hover:not(:disabled) {
+  color: var(--st-block-fg);
+  border-color: var(--st-block-fg);
+}
+
+.acc-edit-body .form-error {
+  margin: 0;
 }
 
 /* ---------- FR-03 编辑事项弹层 ---------- */

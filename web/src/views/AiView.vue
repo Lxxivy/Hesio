@@ -41,10 +41,11 @@ const TABS = [
 ]
 const TYPE_OPTIONS = [
   { value: 'task', label: '任务' },
+  { value: 'issue', label: '问题' },
   { value: 'milestone', label: '里程碑' },
   { value: 'decision', label: '决策' },
 ]
-const TYPE_LABEL = { task: '任务', milestone: '里程碑', decision: '决策' }
+const TYPE_LABEL = { task: '任务', issue: '问题', milestone: '里程碑', decision: '决策' }
 const ROLE_LABEL = { owner: '负责人', member: '成员', viewer: '只读' }
 const INTERVAL_FALLBACK = [15, 30, 60, 120, 360, 1440]
 
@@ -223,7 +224,7 @@ function toggleReject(p) {
 // ---------------- 提示 ----------------
 const extractHint = computed(() => {
   const provider = settings.value?.provider === 'custom' ? '自定义 API' : '官方 AI'
-  return `使用${provider}分析所选讨论的最近消息。提取出的任务、里程碑或决策先生成待审核建议，由负责人确认后才创建正式事项。`
+  return `使用${provider}分析所选讨论的最近消息。提取出的任务、问题、里程碑或决策先生成待审核建议，由负责人确认后才创建正式事项。`
 })
 
 const providerBlocked = computed(() => {
@@ -1218,6 +1219,10 @@ onMounted(async () => {
 .type-chip.is-task {
   color: var(--brand);
   background: var(--brand-soft);
+}
+.type-chip.is-issue {
+  color: var(--type-issue);
+  background: var(--st-block-bg);
 }
 .type-chip.is-milestone {
   color: var(--st-doing-fg);

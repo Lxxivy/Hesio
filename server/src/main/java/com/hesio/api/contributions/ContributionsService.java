@@ -96,7 +96,7 @@ public class ContributionsService {
         m.put("revision", revisionOf(meta));
         m.put("submittedBy", meta.get("submittedBy"));
         m.put("submittedAt", meta.get("submittedAt"));
-        m.put("items", Json.readList(text(row.get("items_json"))));
+        m.put("items", contributionItems(row));
         m.put("types", types);
         m.put("kinds", deriveKinds(types));
         m.put("evidence", Json.readList(text(row.get("evidence_json"))));
@@ -106,6 +106,30 @@ public class ContributionsService {
         m.put("createdAt", row.get("created_at"));
         m.put("updatedAt", row.get("updated_at"));
         return m;
+    }
+
+    /**
+     * 关联事项在贡献行里以快照 items_json 保存；读取 DTO 时补充实时的可读事项编号，
+     * 兼容历史贡献（旧数据只有 itemId），也避免标题被更正后编号与标题不同步。
+     */
+    private List<Map<String, Object>> contributionItems(Map<String, Object> row) {
+        List<Object> stored = Json.readList(text(row.get("items_json")));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object raw : stored) {
+            if (!(raw instanceof Map<?, ?> source)) continue;
+            Map<String, Object> copy = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : source.entrySet()) {
+                if (entry.getKey() != null) copy.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            Object itemId = copy.get("itemId");
+            if (itemId != null) {
+                List<String> codes = jdbc.queryForList(
+                        "SELECT code FROM items WHERE id = ?", String.class, String.valueOf(itemId));
+                if (!codes.isEmpty() && codes.get(0) != null) copy.put("code", codes.get(0));
+            }
+            out.add(copy);
+        }
+        return out;
     }
 
     public List<Map<String, Object>> listContributions(String projectId, String memberId, String status) {

@@ -65,7 +65,7 @@ public class ProjectDataService {
     private static final String PACKAGE_MANIFEST_NAME = "backup.json";
     private static final String PACKAGE_ATTACHMENT_PREFIX = "attachments/";
 
-    private static final Set<String> ITEM_TYPES = Set.of("task", "milestone", "decision");
+    private static final Set<String> ITEM_TYPES = Set.of("task", "milestone", "decision", "issue");
     private static final Set<String> ITEM_STATUSES = Set.of("draft", "todo", "doing", "review", "done", "cancelled");
     private static final Set<String> MEMBER_ROLES = Set.of("owner", "member", "viewer");
     private static final Set<String> RESOURCE_KINDS = Set.of("doc", "decision", "outcome");

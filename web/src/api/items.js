@@ -53,9 +53,21 @@ export function unblockItem(itemId, payload) {
   return http.post(endpoints.items.unblock(itemId), payload)
 }
 
-/** PATCH /api/items/:id/acceptance { acceptance: [{ id, done }] } */
+/**
+ * 勾选/取消一条验收条件（保留旧契约）。
+ * PATCH /api/items/:id/acceptance { acceptanceId | id, done: boolean }
+ */
 export function updateAcceptance(itemId, payload) {
   return http.patch(endpoints.items.acceptance(itemId), payload)
+}
+
+/**
+ * 整组保存验收条件（新增/改文/删除/排序一次原子提交）。
+ * PUT /api/items/:id/acceptance { acceptance: [{ id?, text }, ...] }
+ * 带 id 的行保留已满足状态，省略 id 的行新建；未出现在数组中的旧行会被删除。
+ */
+export function replaceAcceptance(itemId, acceptance) {
+  return http.put(endpoints.items.acceptance(itemId), { acceptance })
 }
 
 /** POST /api/items/:id/deliverables { version, name, size, notes, status? } */

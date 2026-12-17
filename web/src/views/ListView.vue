@@ -27,8 +27,8 @@ const loadError = ref('')
 let loadSeq = 0
 
 /* ---------- 选项常量 ---------- */
-const TYPE_LABEL = { task: '任务', decision: '决策', milestone: '里程碑' }
-const TYPE_KEYS = ['task', 'decision', 'milestone']
+const TYPE_LABEL = { task: '任务', issue: '问题', decision: '决策', milestone: '里程碑' }
+const TYPE_KEYS = ['task', 'issue', 'decision', 'milestone']
 const STATUS_TABS = [
   { value: '', label: '全部' },
   { value: 'todo', label: '待开始' },
@@ -692,6 +692,7 @@ async function submitBatchEdit() {
         >
           <option value="">全部类型</option>
           <option value="task">任务</option>
+          <option value="issue">问题</option>
           <option value="decision">决策</option>
           <option value="milestone">里程碑</option>
         </select>
@@ -1617,6 +1618,11 @@ async function submitBatchEdit() {
 .lv-type.type-decision {
   background: var(--st-dec-bg);
   color: var(--st-dec-fg);
+}
+
+.lv-type.type-issue {
+  background: var(--st-block-bg);
+  color: var(--type-issue);
 }
 
 .lv-type.type-milestone {

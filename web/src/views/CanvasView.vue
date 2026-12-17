@@ -32,8 +32,8 @@ const loading = ref(true)
 const loadError = ref('')
 let loadSeq = 0
 
-const TYPE_LABEL = { task: '任务', decision: '决策', milestone: '里程碑' }
-const TYPE_KEYS = ['task', 'decision', 'milestone']
+const TYPE_LABEL = { task: '任务', issue: '问题', decision: '决策', milestone: '里程碑' }
+const TYPE_KEYS = ['task', 'issue', 'decision', 'milestone']
 const STATUS_RANK = { todo: 0, doing: 1, review: 2, done: 3, draft: 4 }
 const COLOR_OPTIONS = [
   { id: 'slate', name: '石墨' },
@@ -858,6 +858,7 @@ watch(
         >
           <option value="">全部类型</option>
           <option value="task">任务</option>
+          <option value="issue">问题</option>
           <option value="decision">决策</option>
           <option value="milestone">里程碑</option>
         </select>
@@ -1031,7 +1032,7 @@ watch(
                     <Icon name="more" :size="13" />
                   </span>
                   <span class="cv-code num">{{ itemCode(node) }}</span>
-                  <span class="cv-type-tag">{{ typeLabel(itemType(node)) }}</span>
+                  <span class="cv-type-tag" :class="'is-' + itemType(node)">{{ typeLabel(itemType(node)) }}</span>
                   <span class="cv-spacer"></span>
                   <StatusPill :status="itemStatus(node)" dot />
                   <button
@@ -1634,6 +1635,11 @@ watch(
   background: var(--bg-card-2);
   color: var(--txt-3);
   white-space: nowrap;
+}
+
+.cv-type-tag.is-issue {
+  background: var(--st-block-bg);
+  color: var(--type-issue);
 }
 
 .cv-spacer {

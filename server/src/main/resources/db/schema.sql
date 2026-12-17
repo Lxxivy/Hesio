@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS items (
   -- FR-03 事项分解：直接上级事项（同一项目，单父级；顶层为 NULL）。
   parent_id        VARCHAR(64),
   title            VARCHAR(500) NOT NULL,
-  type             VARCHAR(16) NOT NULL DEFAULT 'task' CHECK (type IN ('task', 'milestone', 'decision')),
+  type             VARCHAR(16) NOT NULL DEFAULT 'task',
   status           VARCHAR(16) NOT NULL DEFAULT 'todo' CHECK (status IN ('draft', 'todo', 'doing', 'review', 'done', 'cancelled')),
   owner_id         VARCHAR(64),
   reviewer_id      VARCHAR(64),
@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS items (
   CONSTRAINT fk_items_parent FOREIGN KEY (parent_id) REFERENCES items(id) ON DELETE SET NULL,
   CONSTRAINT fk_items_owner FOREIGN KEY (owner_id) REFERENCES users(id),
   CONSTRAINT fk_items_reviewer FOREIGN KEY (reviewer_id) REFERENCES users(id),
+  CONSTRAINT chk_items_type CHECK (type IN ('task', 'milestone', 'decision', 'issue')),
   UNIQUE KEY uq_items_project_code (project_id, code),
   INDEX idx_items_project_status (project_id, status),
   INDEX idx_items_owner (owner_id),
@@ -487,7 +488,7 @@ CREATE TABLE IF NOT EXISTS ai_proposals (
   run_id               VARCHAR(64),
   title                VARCHAR(300) NOT NULL,
   description          TEXT,
-  type                 VARCHAR(16) NOT NULL DEFAULT 'task' CHECK (type IN ('task', 'milestone', 'decision')),
+  type                 VARCHAR(16) NOT NULL DEFAULT 'task',
   acceptance_json      TEXT,
   suggested_owner_name VARCHAR(200),
   suggested_owner_id   VARCHAR(64),
@@ -505,6 +506,7 @@ CREATE TABLE IF NOT EXISTS ai_proposals (
   CONSTRAINT fk_ai_proposals_discussion FOREIGN KEY (discussion_id) REFERENCES discussions(id) ON DELETE SET NULL,
   CONSTRAINT fk_ai_proposals_owner FOREIGN KEY (suggested_owner_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_ai_proposals_item FOREIGN KEY (created_item_id) REFERENCES items(id) ON DELETE SET NULL,
+  CONSTRAINT chk_ai_proposals_type CHECK (type IN ('task', 'milestone', 'decision', 'issue')),
   INDEX idx_ai_proposals_project (project_id, status, created_at),
   INDEX idx_ai_proposals_discussion (discussion_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

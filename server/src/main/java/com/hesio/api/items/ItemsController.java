@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -26,9 +27,11 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Items HTTP API — port of modules/items/routes.ts (all under /api).
@@ -42,7 +45,7 @@ public class ItemsController {
     private static final List<String> ITEM_STATUSES = List.of("draft", "todo", "doing", "review", "done");
     /** 列表/筛选可读已取消事项；写入变更（PATCH/创建）仍只允许常规状态，取消须走 /cancel。 */
     private static final List<String> ITEM_QUERY_STATUSES = List.of("draft", "todo", "doing", "review", "done", "cancelled");
-    private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
+    private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision", "issue");
     private static final List<String> DELIVERABLE_STATUSES = List.of("draft", "submitted", "accepted", "rejected");
     private static final List<String> BATCH_EDITABLE_FIELDS = List.of("ownerId", "reviewerId", "stageId", "dueDate");
     private static final int BATCH_ITEM_LIMIT = 50;
@@ -251,6 +254,49 @@ public class ItemsController {
             LinkedHashMap<String, Object> e = new LinkedHashMap<>();
             e.put("text", text);
             e.put("done", done != null ? done : false);
+            out.add(e);
+        }
+        return out;
+    }
+
+    /**
+     * PUT 验收条件整单替换的请求体校验：acceptance 必填且为 1..50 条的数组；每条必须是对象，
+     * text 去首尾空白后 1..500 字符；id 省略或 null 表示新建，否则必须是非空白字符串且请求内不能重复。
+     * 其余字段（包括客户端可能回传的 done）一律忽略，勾选状态不接受通过此接口伪造。
+     */
+    private static List<Map<String, Object>> parseAcceptanceReplace(V v, Map<String, Object> raw) {
+        List<?> arr = arrVal(v, "acceptance", raw, "acceptance", true, false);
+        if (arr == null) return new ArrayList<>();
+        if (arr.size() < 1) v.add("acceptance", "至少需要一条验收条件");
+        if (arr.size() > 50) v.add("acceptance", "Too big: expected array to have <=50 items");
+        List<Map<String, Object>> out = new ArrayList<>();
+        Set<String> seenIds = new HashSet<>();
+        for (int i = 0; i < arr.size(); i++) {
+            Object item = arr.get(i);
+            String p = "acceptance." + i;
+            if (!(item instanceof Map<?, ?> mRaw)) {
+                v.add(p, "Invalid input: expected object, received " + jsType(item));
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> m = (Map<String, Object>) mRaw;
+            String text = str(v, p + ".text", m, "text", true, false, true);
+            if (text != null) checkLen(v, p + ".text", text, 1, null, 500);
+
+            String id = null;
+            if (m.get("id") != null) {
+                id = str(v, p + ".id", m, "id", false, false, false);
+                if (id != null) {
+                    if (trimJs(id).isEmpty()) {
+                        v.add(p + ".id", "验收条件 ID 不能为空");
+                    } else if (!seenIds.add(id)) {
+                        v.add(p + ".id", "验收条件 ID 不能重复");
+                    }
+                }
+            }
+            LinkedHashMap<String, Object> e = new LinkedHashMap<>();
+            e.put("id", id);
+            e.put("text", text);
             out.add(e);
         }
         return out;
@@ -768,6 +814,25 @@ public class ItemsController {
         v.fail();
 
         return items.updateAcceptance(actor, row, effectiveId, Boolean.TRUE.equals(done), Web.ip(request));
+    }
+
+    /**
+     * 原子替换验收条件：按提交顺序保存 1..50 条；带 id 的保留原 id/勾选状态，省略 id 的新建，未出现的旧条件删除。
+     * 任一带 id 的条目不存在于当前事项时整单返回 409，不做部分修改。结构变更写一条 item 级审计，
+     * 不写 target_type='acceptance'，以免影响验收勾选人的读取。
+     */
+    @PutMapping("/items/{itemId}/acceptance")
+    public Object replaceAcceptance(@PathVariable String itemId,
+                                    @RequestBody(required = false) Map<String, Object> rawBody,
+                                    HttpServletRequest request) {
+        AuthUser actor = AuthContext.require();
+        Map<String, Object> row = items.requireItemAccess(itemId, actor.id, WRITE_ROLES);
+        Map<String, Object> raw = emptyIfNull(rawBody);
+
+        V v = new V();
+        List<Map<String, Object>> acceptance = parseAcceptanceReplace(v, raw);
+        v.fail();
+        return items.replaceAcceptance(actor, row, acceptance, Web.ip(request));
     }
 
     @PostMapping("/items/{itemId}/deliverables")

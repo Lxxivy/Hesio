@@ -348,10 +348,10 @@ public class DiscussionsController {
         if (body.containsKey("type")) {
             Object rawType = body.get("type");
             if (rawType instanceof String ts
-                    && (ts.equals("task") || ts.equals("milestone") || ts.equals("decision"))) {
+                    && (ts.equals("task") || ts.equals("milestone") || ts.equals("decision") || ts.equals("issue"))) {
                 type = ts;
             } else {
-                is.add("type", "Invalid option: expected one of \"task\"|\"milestone\"|\"decision\"");
+                is.add("type", "Invalid option: expected one of \"task\"|\"milestone\"|\"decision\"|\"issue\"");
             }
         }
 

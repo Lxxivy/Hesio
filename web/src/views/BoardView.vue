@@ -46,7 +46,7 @@ const ownerFilter = computed(() =>
   typeof route.query.owner === 'string' ? route.query.owner : '',
 )
 const typeFilter = computed(() =>
-  ['task', 'decision'].includes(route.query.type) ? route.query.type : '',
+  ['task', 'decision', 'issue'].includes(route.query.type) ? route.query.type : '',
 )
 const stageFilter = computed(() =>
   typeof route.query.stage === 'string' ? route.query.stage : '',
@@ -192,6 +192,7 @@ const columns = computed(() =>
 
 function typeLabel(item) {
   if (item?.tags?.includes('issue')) return '问题'
+  if (item?.type === 'issue') return '问题'
   if (item?.type === 'decision') return '决策'
   return '任务'
 }
@@ -376,6 +377,7 @@ async function submitCreate() {
         >
           <option value="">全部类型</option>
           <option value="task">任务</option>
+          <option value="issue">问题</option>
           <option value="decision">决策</option>
         </select>
         <select
@@ -543,6 +545,7 @@ async function submitCreate() {
               <label class="label" for="np-type">类型</label>
               <select id="np-type" v-model="create.form.type" class="field">
                 <option value="task">任务</option>
+                <option value="issue">问题</option>
                 <option value="decision">决策</option>
               </select>
             </div>

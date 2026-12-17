@@ -44,14 +44,14 @@ const projectFilter = computed(() =>
   typeof route.query.project === 'string' ? route.query.project : '',
 )
 const typeFilter = computed(() =>
-  ['task', 'decision'].includes(route.query.type) ? route.query.type : '',
+  ['task', 'decision', 'issue'].includes(route.query.type) ? route.query.type : '',
 )
 const page = computed(() => {
   const value = Number(route.query.page)
   return Number.isFinite(value) && value >= 1 ? Math.floor(value) : 1
 })
 
-const TYPE_LABEL = { task: '任务', decision: '决策', milestone: '里程碑' }
+const TYPE_LABEL = { task: '任务', issue: '问题', decision: '决策', milestone: '里程碑' }
 const TONE = {
   pending: { label: '待确认', status: 'review' },
   disputed: { label: '有异议', status: 'block' },
@@ -530,6 +530,7 @@ function feedLink(entry) {
             >
               <option value="">全部类型</option>
               <option value="task">任务</option>
+              <option value="issue">问题</option>
               <option value="decision">决策</option>
             </select>
           </div>
@@ -552,10 +553,11 @@ function feedLink(entry) {
               <router-link
                 v-for="row in pagedRows"
                 :key="row.id"
-                :to="row.items?.[0]?.itemId ? `/item/${row.items[0].itemId}` : '/contribution'"
+                :to="{ path: '/contribution', query: { project: row.projectId, contribution: row.id } }"
                 class="wrow"
+                :data-contribution-id="row.id"
               >
-                <span class="wrow-code num">{{ row.items?.[0]?.itemId || row.id }}</span>
+                <span class="wrow-code num">{{ row.items?.[0]?.code || row.items?.[0]?.itemId || row.id }}</span>
                 <div class="wrow-main">
                   <div class="wrow-title">{{ row.items?.[0]?.title || '贡献记录' }}</div>
                   <div class="wrow-meta">

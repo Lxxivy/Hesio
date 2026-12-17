@@ -50,6 +50,7 @@ public class DatabaseInitializer {
         migrateItemColumns();
         migrateItemParentFk();
         migrateItemStatusCheck();
+        migrateIssueTypeChecks();
         migrateNotificationKindChecks();
         migrateContributionColumns();
         migrateAgentDelegationChecks();
@@ -166,6 +167,53 @@ public class DatabaseInitializer {
         }
         if (!ok || !toDrop.isEmpty()) {
             log.info("migrated items.status CHECK (cancelled ok={}, dropped={})", ok, toDrop);
+        }
+    }
+
+    /**
+     * 问题事项类型：旧库 items / ai_proposals 的 type CHECK 还不包含 'issue'。
+     * schema.sql 的 CREATE TABLE IF NOT EXISTS 不会改动旧表，这里按表幂等重建具名 CHECK；新库与已迁移库直接跳过。
+     * <p>MySQL 8 的 CHECK_CLAUSE 会反斜杠转义单引号并回填反引号，比较前先去反斜杠、反引号并折叠空白，
+     * 只处理 type 列表检查，避免误删其他约束或重复 ADD 同名约束导致启动失败。</p>
+     */
+    private void migrateIssueTypeChecks() {
+        String[][] targets = {
+                {"items", "chk_items_type"},
+                {"ai_proposals", "chk_ai_proposals_type"},
+        };
+        for (String[] target : targets) {
+            String table = target[0];
+            String constraint = target[1];
+            List<Map<String, Object>> checks = jdbc.queryForList(
+                    "SELECT tc.CONSTRAINT_NAME AS name, cc.CHECK_CLAUSE AS clause"
+                            + " FROM information_schema.TABLE_CONSTRAINTS tc"
+                            + " JOIN information_schema.CHECK_CONSTRAINTS cc"
+                            + "   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                            + " WHERE tc.TABLE_SCHEMA = DATABASE() AND tc.TABLE_NAME = ?"
+                            + "   AND tc.CONSTRAINT_TYPE = 'CHECK'",
+                    table);
+            boolean issueOk = false;
+            List<String> toDrop = new ArrayList<>();
+            for (Map<String, Object> chk : checks) {
+                String normalized = String.valueOf(chk.get("clause")).replace("\\", "").replace("`", "")
+                        .replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT);
+                if (!normalized.matches(".*\\btype in\\b.*")) continue;
+                if (normalized.contains("'issue'")) {
+                    issueOk = true;
+                } else {
+                    toDrop.add(String.valueOf(chk.get("name")));
+                }
+            }
+            for (String name : toDrop) {
+                jdbc.execute("ALTER TABLE " + table + " DROP CHECK `" + name.replace("`", "``") + "`");
+            }
+            if (!issueOk) {
+                jdbc.execute("ALTER TABLE " + table + " ADD CONSTRAINT " + constraint
+                        + " CHECK (type IN ('task', 'milestone', 'decision', 'issue'))");
+            }
+            if (!issueOk || !toDrop.isEmpty()) {
+                log.info("migrated {}.type CHECK (issue ok={}, dropped={})", table, issueOk, toDrop);
+            }
         }
     }
 
