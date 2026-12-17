@@ -55,6 +55,7 @@ import { runProfileChecks } from './e2e/profile-checks.mjs';
 import { runCalendarChecks } from './e2e/calendar-checks.mjs';
 import { runBlockReleaseChecks } from './e2e/block-release-checks.mjs';
 import { runBatchEditChecks } from './e2e/batch-edit-checks.mjs';
+import { runAuditChecks } from './e2e/audit-checks.mjs';
 import { runUiChecks } from './e2e/ui-checks.mjs';
 import { runContribUiChecks } from './e2e/contrib-ui-checks.mjs';
 import { runDeliverableUiChecks } from './e2e/ui-deliverable-checks.mjs';
@@ -63,6 +64,7 @@ import { runProfileUiChecks } from './e2e/ui-profile-checks.mjs';
 import { runCalendarUiChecks } from './e2e/ui-calendar-checks.mjs';
 import { runBlockReleaseUiChecks } from './e2e/ui-block-release-checks.mjs';
 import { runBatchEditUiChecks } from './e2e/ui-batch-edit-checks.mjs';
+import { runAuditUiChecks } from './e2e/ui-audit-checks.mjs';
 
 const USAGE = [
   'Hesio 端到端验证脚本（Spring Boot + MySQL 8）',
@@ -442,6 +444,7 @@ async function main() {
     await runBlockReleaseChecks();
     // --- 第 9 轮：列表批量编辑（多事项多字段原子更新 / 校验 / 权限 / 回滚 / 审计与通知） ---
     await runBatchEditChecks();
+    await runAuditChecks();
     // --- 四条核心主流程 ---
     await runFlows();
     // --- 前端渲染 ---
@@ -463,6 +466,8 @@ async function main() {
       await runBlockReleaseUiChecks();
       // --- 第 9 轮 列表批量编辑真实浏览器全流程（多选/全选/弹层/成功刷新/409 回滚/只读） ---
       await runBatchEditUiChecks();
+      // --- 第 10 轮 审计筛选与导出真实浏览器全流程（动作标签/日期边界/本页与全量 CSV/viewer 错误态） ---
+      await runAuditUiChecks();
     } else {
       addResult('前端渲染（headless Chrome）', 'UI-00', '前端全部主路由渲染与界面检查', null, '未提供 --web-base（远程模式）或前端产物不可用，跳过浏览器渲染检查');
     }

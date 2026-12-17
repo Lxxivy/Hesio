@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import StatusPill from '@/components/StatusPill.vue'
-import { listAuditLogs } from '@/api/audit'
+import { downloadAuditCsv, listAuditLogs } from '@/api/audit'
 import { getArchiveCheck, listProjects, updateProject } from '@/api/projects'
 import { useToast } from '@/composables/useToast'
 
@@ -20,6 +20,8 @@ const ACTION_META = {
   reject: { label: '验收驳回', key: true },
   approve: { label: '审批通过', key: true },
   block: { label: '登记阻塞', key: true },
+  cancel: { label: '取消事项', key: true },
+  reopen: { label: '重开事项', key: true },
   archive: { label: '归档', key: true },
   login: { label: '登录', key: false },
   logout: { label: '登出', key: false },
@@ -42,6 +44,7 @@ const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
 const loadError = ref('')
+const exportingAll = ref(false)
 
 const ownerProjects = computed(() => projects.value.filter((p) => p.role === 'owner'))
 const activeOwnerProjects = computed(
@@ -90,10 +93,10 @@ const canConfirmArchive = computed(() => {
 })
 
 const stats = computed(() => [
-  { n: total.value, k: '操作记录' },
+  { n: total.value, k: '筛选结果' },
   { n: logs.value.length, k: '本页记录' },
   { n: `${page.value}/${pageCount.value}`, k: '页码' },
-  { n: 180, k: '日志保留（天）' },
+  { n: action.value ? actionMeta(action.value).label : '全部', k: '操作类型' },
 ])
 
 function actionMeta(value) {
@@ -107,14 +110,31 @@ function formatAt(value) {
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
-function buildQuery() {
-  const query = { page: page.value, pageSize }
+function localBoundaryIso(dateText, endOfDay) {
+  // <input type="date"> and displayed timestamps use the browser's local timezone;
+  // convert the chosen local calendar day to its exact UTC boundary for the API.
+  const boundary = new Date(`${dateText}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}`)
+  return Number.isNaN(boundary.getTime()) ? '' : boundary.toISOString()
+}
+
+function buildFilters() {
+  const query = {}
   if (projectId.value) query.project = projectId.value
   if (actorInput.value.trim()) query.actor = actorInput.value.trim()
   if (action.value) query.action = action.value
-  if (fromDate.value) query.from = `${fromDate.value}T00:00:00.000Z`
-  if (toDate.value) query.to = `${toDate.value}T23:59:59.999Z`
+  if (fromDate.value) {
+    const from = localBoundaryIso(fromDate.value, false)
+    if (from) query.from = from
+  }
+  if (toDate.value) {
+    const to = localBoundaryIso(toDate.value, true)
+    if (to) query.to = to
+  }
   return query
+}
+
+function buildQuery() {
+  return { page: page.value, pageSize, ...buildFilters() }
 }
 
 async function loadLogs() {
@@ -353,6 +373,17 @@ function goPage(next) {
   loadLogs()
 }
 
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
+
 function exportCsv() {
   if (!logs.value.length) {
     notifySuccess('当前没有可导出的审计记录')
@@ -368,18 +399,34 @@ function exportCsv() {
     l.ip || '',
     l.detail || '',
   ])
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+  // Prevent spreadsheet formula execution for user-controlled text as well as CSV quoting.
+  const esc = (v) => {
+    let s = String(v ?? '')
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`
+    return `"${s.replace(/"/g, '""')}"`
+  }
   const csv = [header, ...rows].map((line) => line.map(esc).join(',')).join('\r\n')
   const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `审计日志-${new Date().toISOString().slice(0, 10)}.csv`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+  saveBlob(blob, `审计日志-${new Date().toISOString().slice(0, 10)}.csv`)
   notifySuccess('已导出当前页审计日志')
+}
+
+async function exportAllCsv() {
+  if (exportingAll.value) return
+  if (!total.value) {
+    notifySuccess('当前没有可导出的审计记录')
+    return
+  }
+  exportingAll.value = true
+  try {
+    const { blob, filename } = await downloadAuditCsv(buildFilters())
+    saveBlob(blob, filename || 'hesio-audit.csv')
+    notifySuccess('已导出当前筛选条件下的全部审计日志')
+  } catch (error) {
+    notifyError(error?.message || '导出审计日志失败')
+  } finally {
+    exportingAll.value = false
+  }
 }
 
 onMounted(async () => {
@@ -397,14 +444,18 @@ onMounted(async () => {
           仅项目负责人与空间管理员可见 · 审计记录只追加、不可修改
         </div>
         <h1 class="page-title">操作审计与项目归档</h1>
-        <p class="page-sub">记录关键操作的时间、操作人与对象，用于追溯；项目归档后转为只读，历史内容仍可检索。</p>
+        <p class="page-sub">记录关键操作的时间、操作人与对象，用于追溯；可按操作类型、操作人与本地日期筛选并导出，项目归档后历史内容仍可检索。</p>
       </div>
       <div class="page-actions">
-        <button class="btn" :disabled="loading || !logs.length" @click="exportCsv">
+        <button class="btn" :disabled="loading || !logs.length || exportingAll" data-action="export-audit-page" @click="exportCsv">
           <Icon name="download" :size="14" />
-          导出 CSV
+          导出本页 CSV
         </button>
-        <button class="btn" :disabled="loading" @click="loadLogs">
+        <button class="btn btn--primary" :disabled="loading || exportingAll || !total" data-action="export-audit-all" @click="exportAllCsv">
+          <Icon name="download" :size="14" />
+          {{ exportingAll ? '正在导出…' : '导出全部筛选结果' }}
+        </button>
+        <button class="btn" :disabled="loading || exportingAll" @click="loadLogs">
           <Icon name="refresh" :size="14" />
           刷新
         </button>

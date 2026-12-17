@@ -101,6 +101,7 @@ export const endpoints = {
 
   search: () => '/search',
   audit: () => '/audit',
+  auditExport: () => '/audit/export',
 
   // AI 从讨论提取待审核事项（项目管理端 ai/* 路由）
   ai: {

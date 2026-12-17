@@ -1,5 +1,6 @@
 package com.hesio.api.projects;
 
+import com.hesio.api.audit.AuditLogService;
 import com.hesio.api.items.ItemsService;
 import com.hesio.common.ApiException;
 import com.hesio.common.AuthContext;
@@ -45,8 +46,6 @@ public class ProjectsController {
     private static final List<String> ITEM_STATUSES = List.of("draft", "todo", "doing", "review", "done");
     private static final List<String> ITEM_QUERY_STATUSES = List.of("draft", "todo", "doing", "review", "done", "cancelled");
     private static final List<String> ITEM_TYPES = List.of("task", "milestone", "decision");
-    private static final List<String> AUDIT_ACTIONS = List.of(
-            "create", "update", "accept", "reject", "approve", "block", "archive", "login", "logout");
     private static final Pattern PROJECT_KEY = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9-]{0,23}$");
 
     private final ProjectsService projects;
@@ -745,7 +744,7 @@ public class ProjectsController {
         projects.requireProjectRow(projectId);
 
         V v = new V();
-        String actionV = queryEnum(v, "action", action, AUDIT_ACTIONS);
+        String actionV = queryEnum(v, "action", action, AuditLogService.AUDIT_ACTIONS);
         Integer pageV = queryNum(v, "page", page, 1, 1, null);
         Integer pageSizeV = queryNum(v, "pageSize", pageSize, 20, 1, 100);
         v.fail();
