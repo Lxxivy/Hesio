@@ -4,14 +4,25 @@ import { useRoute } from 'vue-router'
 import Icon from './Icon.vue'
 import { listProjects } from '@/api/projects'
 import { useAuth } from '@/composables/useAuth'
+import { useProjectContext } from '@/composables/useProjectContext'
 
 const route = useRoute()
 const active = computed(() => route.meta.nav || '')
 const { user } = useAuth()
+const { activeProjectId, restoreForUser, selectProject, clearProject } = useProjectContext()
 
 const projects = ref([])
 const projectsLoading = ref(false)
 const projectsLoaded = ref(false)
+
+const PROJECT_FEATURES = {
+  discussions: '/discussions',
+  ai: '/ai',
+  agents: '/agents',
+  departments: '/departments',
+  members: '/members',
+}
+const PROJECT_VIEWS = new Set(['board', 'timeline', 'graph', 'list', 'canvas', 'resources'])
 
 /** 侧栏项目列表：取自当前用户参与的真实项目；接口异常时回退为空列表，不打断当前页面。 */
 async function loadProjects() {
@@ -25,6 +36,8 @@ async function loadProjects() {
   try {
     const data = await listProjects({}, { silent: true })
     projects.value = Array.isArray(data?.items) ? data.items : []
+    // 上次选中的项目若已归档为不可访问或被删除，回退到可用项目，避免地址永久指向旧项目。
+    if (activeProjectId.value && !projects.value.some((p) => p.id === activeProjectId.value)) clearProject()
   } catch (error) {
     projects.value = []
   } finally {
@@ -38,28 +51,72 @@ function onProjectsChanged() {
 }
 
 onMounted(() => {
+  restoreForUser(user.value?.id)
   loadProjects()
   window.addEventListener('hesio:projects-changed', onProjectsChanged)
 })
 onBeforeUnmount(() => window.removeEventListener('hesio:projects-changed', onProjectsChanged))
-watch(() => user.value?.id, loadProjects)
-
-/** 顶部「项目」入口跟随真实项目列表，无项目时回到工作台。 */
-const projectHome = computed(() => {
-  const first = projects.value[0]
-  return first?.id ? `/project/${first.id}/board` : '/workbench'
+watch(() => user.value?.id, (id) => {
+  restoreForUser(id)
+  loadProjects()
 })
 
-const navs = computed(() => [
-  { key: 'workbench', label: '工作台', icon: 'grid', to: '/workbench' },
-  { key: 'project', label: '项目', icon: 'folder', to: projectHome.value },
-  { key: 'discussions', label: '讨论', icon: 'chat', to: '/discussions' },
-  { key: 'ai', label: 'AI 提取', icon: 'sparkle', to: '/ai' },
-  { key: 'agents', label: 'AI 协作', icon: 'users', to: '/agents' },
-  { key: 'departments', label: '部门承接', icon: 'layers', to: '/departments' },
-  { key: 'members', label: '项目成员', icon: 'user', to: '/members' },
-  { key: 'notifications', label: '通知', icon: 'bell', to: '/search' },
-])
+/** 有上次选择时优先使用；首次进入仍沿用首个真实项目。 */
+const contextProjectId = computed(() => {
+  const activeId = activeProjectId.value
+  if (activeId && projects.value.some((p) => p.id === activeId)) return activeId
+  return projects.value[0]?.id || ''
+})
+
+/** 顶部「项目」入口跟随当前项目，无项目时回到工作台。 */
+const projectHome = computed(() => {
+  const id = contextProjectId.value
+  return id ? `/project/${id}/board` : '/workbench'
+})
+
+function featureLink(path) {
+  return contextProjectId.value ? { path, query: { project: contextProjectId.value } } : path
+}
+
+const navs = computed(() => {
+  const scoped = (path) => featureLink(path)
+  return [
+    { key: 'workbench', label: '工作台', icon: 'grid', to: '/workbench' },
+    { key: 'project', label: '项目', icon: 'folder', to: projectHome.value },
+    { key: 'discussions', label: '讨论', icon: 'chat', to: scoped('/discussions') },
+    { key: 'ai', label: 'AI 提取', icon: 'sparkle', to: scoped('/ai') },
+    { key: 'agents', label: 'AI 协作', icon: 'users', to: scoped('/agents') },
+    { key: 'departments', label: '部门承接', icon: 'layers', to: scoped('/departments') },
+    { key: 'members', label: '项目成员', icon: 'user', to: scoped('/members') },
+    { key: 'notifications', label: '通知', icon: 'bell', to: '/search' },
+  ]
+})
+
+/**
+ * 侧栏项目链接保留用户正在看的内容层级：
+ * - 项目工作区内只切项目，仍停留在看板 / 画布 / 资料等当前视图；
+ * - 讨论、AI 协作等跨项目功能只切项目参数，不跳回工作区；
+ * - 工作台用项目参数驱动筛选；切换项目只更新筛选，保留页签、类型等其它条件；
+ * - 搜索、设置等其它无项目上下文页面进入目标项目看板。
+ */
+function projectLinkFor(project) {
+  const id = String(project?.id || '')
+  if (!id) return '/workbench'
+  if (route.name === 'workbench') {
+    const query = { ...route.query, project: id }
+    delete query.page
+    return { path: '/workbench', query }
+  }
+  const view = PROJECT_VIEWS.has(route.name) ? route.name : route.name === 'resource-detail' ? 'resources' : ''
+  if (view) return { path: `/project/${id}/${view}`, query: {} }
+  const featurePath = PROJECT_FEATURES[route.name]
+  if (featurePath) {
+    const query = { ...route.query, project: id }
+    delete query.discussion
+    return { path: featurePath, query }
+  }
+  return `/project/${id}/board`
+}
 </script>
 
 <template>
@@ -89,9 +146,10 @@ const navs = computed(() => [
         <router-link
           v-for="p in projects"
           :key="p.id"
-          :to="`/project/${p.id}/board`"
+          :to="projectLinkFor(p)"
           class="proj"
-          :class="{ 'is-active': route.params.projectId === p.id }"
+          :class="{ 'is-active': activeProjectId === p.id }"
+          @click="selectProject(p.id)"
         >
           <i class="proj-dot" />
           <span class="proj-name">{{ p.name }}</span>

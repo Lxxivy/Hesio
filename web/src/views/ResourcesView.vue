@@ -244,11 +244,9 @@ watch(
       </div>
     </header>
 
-    <div class="res-tabs-row">
+    <div class="toolbar res-toolbar">
       <ProjectViewTabs />
-    </div>
 
-    <section class="res-toolbar" aria-label="资料检索与筛选">
       <div class="res-kind-filters" role="tablist" aria-label="按资料类型筛选">
         <button
           v-for="option in kindFilters"
@@ -267,6 +265,19 @@ watch(
         </button>
       </div>
 
+      <div class="res-toolbar-right">
+        <span v-if="payload" class="res-toolbar-note num">
+          {{ loading ? '刷新中…' : `当前显示 ${resources.length} 条` }}
+          <template v-if="hasFilters"> · 资料库共 {{ counts.all || 0 }} 条</template>
+        </span>
+        <button type="button" class="btn btn--sm res-refresh" :disabled="loading" @click="load">
+          <Icon name="refresh" :size="13" :class="{ 'res-spin': loading }" />
+          刷新
+        </button>
+      </div>
+    </div>
+
+    <div class="res-controls">
       <form class="res-search" role="search" @submit.prevent="applyKeyword">
         <Icon name="search" :size="14" />
         <input
@@ -285,7 +296,11 @@ watch(
         </button>
         <button type="submit" class="btn btn--sm res-search-btn" :disabled="loading">搜索</button>
       </form>
-    </section>
+      <span v-if="payload && hasFilters" class="res-summary-filter">
+        {{ kind ? `类型：${kindMeta(kind).label}` : '全部类型' }}
+        <template v-if="keyword.trim()"> · 关键词「{{ keyword.trim() }}」</template>
+      </span>
+    </div>
 
     <div v-if="loadError" class="note note--warn res-error" role="alert">
       <Icon name="alert" :size="14" />
@@ -299,21 +314,6 @@ watch(
     </div>
 
     <template v-else-if="payload">
-      <div class="res-summary-line">
-        <span class="num">
-          {{ loading ? '刷新中…' : `当前显示 ${resources.length} 条` }}
-          <template v-if="hasFilters"> · 资料库共 {{ counts.all || 0 }} 条</template>
-        </span>
-        <span v-if="hasFilters" class="res-summary-filter">
-          {{ kind ? `类型：${kindMeta(kind).label}` : '全部类型' }}
-          <template v-if="keyword.trim()"> · 关键词「{{ keyword.trim() }}」</template>
-        </span>
-        <button type="button" class="btn btn--sm btn--ghost res-refresh" :disabled="loading" @click="load">
-          <Icon name="refresh" :size="13" :class="{ 'res-spin': loading }" />
-          刷新
-        </button>
-      </div>
-
       <div v-if="resources.length" class="res-grid" aria-live="polite">
         <router-link
           v-for="r in resources"
@@ -484,16 +484,8 @@ watch(
 
 <style scoped>
 .res-page {
-  max-width: 1240px;
   width: 100%;
-  margin: 0 auto;
-}
-
-.res-tabs-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .res-readonly-tag {
@@ -513,27 +505,40 @@ watch(
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px 18px;
+  gap: 10px 12px;
   flex: 0 0 auto;
+}
+
+.res-toolbar-right {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.res-toolbar-note {
+  font-size: 11px;
+  color: var(--txt-3);
+  white-space: nowrap;
 }
 
 .res-kind-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .res-kind-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--bg-card);
+  border-radius: var(--r-md);
+  background: transparent;
   color: var(--txt-2);
   font: inherit;
   font-size: 12px;
@@ -543,13 +548,13 @@ watch(
 
 .res-kind-chip:hover {
   color: var(--txt);
-  background: var(--bg-hover);
+  border-color: var(--line-2);
 }
 
 .res-kind-chip.is-active {
   color: var(--txt);
-  border-color: var(--brand);
-  background: var(--brand-soft);
+  border-color: var(--line-2);
+  background: var(--bg-card-2);
 }
 
 .res-kind-count {
@@ -571,18 +576,26 @@ watch(
   color: var(--txt);
 }
 
+.res-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  flex: 0 0 auto;
+}
+
 .res-search {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1 1 360px;
-  max-width: 520px;
+  flex: 1 1 300px;
+  max-width: 420px;
   min-width: 260px;
-  height: 36px;
-  padding: 0 6px 0 11px;
+  height: 34px;
+  padding: 0 6px 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: var(--bg-card);
+  background: var(--bg-sunken);
   color: var(--txt-3);
 }
 
@@ -646,24 +659,16 @@ watch(
   to { transform: rotate(360deg); }
 }
 
-.res-summary-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: -8px;
+.res-summary-filter {
+  min-width: 0;
   font-size: 11.5px;
   color: var(--txt-3);
-  flex: 0 0 auto;
-}
-
-.res-summary-filter {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .res-refresh {
-  margin-left: auto;
   gap: 5px;
   color: var(--txt-2);
 }
@@ -1096,9 +1101,6 @@ watch(
 }
 
 @media (max-width: 720px) {
-  .res-page {
-    padding: 20px 16px 28px;
-  }
   .res-kind-options {
     grid-template-columns: 1fr;
   }

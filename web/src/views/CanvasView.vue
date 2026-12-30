@@ -1312,14 +1312,38 @@ watch(
 }
 
 .cv-toolbar {
-  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  flex: 0 0 auto;
 }
 
 .cv-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+
+.cv-toolbar .toolbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cv-toolbar .toolbar-note {
+  font-size: 11px;
+  color: var(--txt-3);
+  white-space: nowrap;
+}
+
+.cv-toolbar .select-chip {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  color: var(--txt-2);
 }
 
 .cv-alert {
@@ -1346,7 +1370,6 @@ watch(
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
   flex-wrap: wrap;
 }
 

@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { setUnauthorizedHandler } from '@/api/request'
 import { useAuth } from '@/composables/useAuth'
+import { useProjectContext } from '@/composables/useProjectContext'
 import { loginLocation, normalizeRedirect } from './redirect'
 
 const routes = [
@@ -21,7 +22,7 @@ const routes = [
     path: '/workbench',
     name: 'workbench',
     component: () => import('@/views/WorkbenchView.vue'),
-    meta: { title: '个人工作台', nav: 'workbench', crumb: '工作台' },
+    meta: { title: '个人工作台', nav: 'workbench', crumb: '工作台', projectScoped: true },
   },
   {
     path: '/project/:projectId/board',
@@ -63,45 +64,45 @@ const routes = [
     path: '/resources/:resourceId',
     name: 'resource-detail',
     component: () => import('@/views/ResourceDetailView.vue'),
-    meta: { title: '资料详情', nav: 'project' },
+    meta: { title: '资料详情', nav: 'project', historyEntry: 'push' },
   },
   {
     path: '/item/:itemId',
     alias: ['/items/:itemId'],
     name: 'item',
     component: () => import('@/views/ItemDetailView.vue'),
-    meta: { title: '事项详情', nav: 'project' },
+    meta: { title: '事项详情', nav: 'project', historyEntry: 'push' },
   },
   {
     path: '/discussions',
     alias: ['/discussions/:discussionId'],
     name: 'discussions',
     component: () => import('@/views/DiscussionsView.vue'),
-    meta: { title: '讨论与事项转化', nav: 'discussions', crumb: '讨论 / Hesio v1.0 内测' },
+    meta: { title: '讨论与事项转化', nav: 'discussions', crumb: '讨论 / Hesio v1.0 内测', projectScoped: true },
   },
   {
     path: '/ai',
     name: 'ai',
     component: () => import('@/views/AiView.vue'),
-    meta: { title: 'AI 任务提取', nav: 'ai', crumb: 'AI 任务提取' },
+    meta: { title: 'AI 任务提取', nav: 'ai', crumb: 'AI 任务提取', projectScoped: true },
   },
   {
     path: '/agents',
     name: 'agents',
     component: () => import('@/views/AgentsView.vue'),
-    meta: { title: 'AI 协作成员', nav: 'agents', crumb: 'AI 协作成员' },
+    meta: { title: 'AI 协作成员', nav: 'agents', crumb: 'AI 协作成员', projectScoped: true },
   },
   {
     path: '/departments',
     name: 'departments',
     component: () => import('@/views/DepartmentsView.vue'),
-    meta: { title: '部门承接与指派', nav: 'departments', crumb: '部门承接与指派' },
+    meta: { title: '部门承接与指派', nav: 'departments', crumb: '部门承接与指派', projectScoped: true },
   },
   {
     path: '/members',
     name: 'members',
     component: () => import('@/views/MembersView.vue'),
-    meta: { title: '项目成员', nav: 'members', crumb: '项目成员' },
+    meta: { title: '项目成员', nav: 'members', crumb: '项目成员', projectScoped: true },
   },
   {
     path: '/changes',
@@ -137,8 +138,25 @@ const routes = [
   { path: '/:pathMatch(.*)*', redirect: '/workbench' },
 ]
 
+const baseHistory = createWebHashHistory()
+const pushToBrowserHistory = baseHistory.push.bind(baseHistory)
+
+/**
+ * 应用内的平级页面共用一个浏览器历史条目：侧栏、项目视图、全局入口和工作区之间的
+ * 切换使用 replace，不再把工作台、看板、设置等逐一写进浏览器历史。
+ * 只有从列表等位置下钻到具体事项 / 资料 / 讨论 / 变更时才 push，保留「后退返回来源」。
+ */
+baseHistory.push = (to, data) => {
+  const target = router.resolve(to)
+  const isDrillDown =
+    target.meta.historyEntry === 'push' ||
+    (target.name === 'discussions' && Boolean(target.params.discussionId)) ||
+    (target.name === 'changes' && Boolean(target.params.changeId))
+  return isDrillDown ? pushToBrowserHistory(to, data) : baseHistory.replace(to, data)
+}
+
 const router = createRouter({
-  history: createWebHashHistory(),
+  history: baseHistory,
   routes,
   scrollBehavior: () => ({ top: 0 }),
 })
@@ -155,11 +173,28 @@ router.beforeEach(async (to) => {
 
   const loggedIn = auth.isAuthenticated.value
   const isPublic = to.name === 'login' || to.name === 'register'
+  const projectContext = useProjectContext()
+  projectContext.restoreForUser(loggedIn ? auth.user.value?.id : '')
 
   if (!loggedIn && !isPublic) return loginLocation(to.fullPath)
 
   if (loggedIn && (to.name === 'login' || to.name === 'register')) {
     return normalizeRedirect(to.query.redirect) || { name: 'workbench' }
+  }
+
+  // 跨项目功能共用上次选中的项目；显式地址参数优先，由页面校验其有效性。
+  if (
+    loggedIn &&
+    to.meta.projectScoped &&
+    projectContext.activeProjectId.value &&
+    !(typeof to.query.project === 'string' && to.query.project)
+  ) {
+    return {
+      path: to.path,
+      query: { ...to.query, project: projectContext.activeProjectId.value },
+      hash: to.hash,
+      replace: true,
+    }
   }
 
   return true
@@ -176,6 +211,9 @@ setUnauthorizedHandler(async () => {
 
 router.afterEach((to) => {
   document.title = to.meta.title ? `${to.meta.title} · Hesio` : 'Hesio'
+  if (typeof to.params.projectId === 'string' && to.params.projectId) {
+    useProjectContext().selectProject(to.params.projectId)
+  }
 })
 
 export default router

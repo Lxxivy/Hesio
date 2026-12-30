@@ -561,7 +561,8 @@ const emptyText = computed(() => {
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
   flex: 0 0 auto;
 }
 

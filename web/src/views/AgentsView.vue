@@ -27,9 +27,11 @@ import {
   returnDelegation,
 } from '@/api/agents'
 import { notifyError, notifySuccess } from '@/composables/useToast'
+import { useProjectContext } from '@/composables/useProjectContext'
 
 const route = useRoute()
 const router = useRouter()
+const { selectProject } = useProjectContext()
 
 const MAX_CAPABILITIES = 8
 const CAPABILITY_MAX = 40
@@ -225,6 +227,7 @@ function resetForProject() {
 
 watch(projectId, (id, old) => {
   if (!id || id === old) return
+  selectProject(id)
   resetForProject()
   syncQuery()
   loadProjectData()

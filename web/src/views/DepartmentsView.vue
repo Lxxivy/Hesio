@@ -27,9 +27,11 @@ import {
   revokeDepartmentAssignment,
 } from '@/api/departments'
 import { notifyError, notifySuccess } from '@/composables/useToast'
+import { useProjectContext } from '@/composables/useProjectContext'
 
 const route = useRoute()
 const router = useRouter()
+const { selectProject } = useProjectContext()
 
 const STATUS = {
   todo: '待开始', doing: '进行中', review: '待验收', done: '已完成', cancelled: '已取消',
@@ -170,6 +172,7 @@ function resetProjectData() {
 
 watch(projectId, (id, old) => {
   if (!id || id === old) return
+  selectProject(id)
   resetProjectData()
   syncQuery()
   loadProjectData()

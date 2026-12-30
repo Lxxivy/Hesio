@@ -26,11 +26,13 @@ import {
 } from '@/api/projects'
 import { useAuth } from '@/composables/useAuth'
 import { notifyError, notifySuccess } from '@/composables/useToast'
+import { useProjectContext } from '@/composables/useProjectContext'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
 const me = computed(() => auth.user.value)
+const { selectProject } = useProjectContext()
 
 const ROLE_ORDER = ['owner', 'member', 'viewer']
 const ROLE_META = {
@@ -140,6 +142,7 @@ function resetForProject() {
 
 watch(projectId, (id, old) => {
   if (!id || id === old) return
+  selectProject(id)
   resetForProject()
   syncQuery()
   loadProjectData()

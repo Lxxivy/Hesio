@@ -14,6 +14,7 @@ import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
 import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useToast } from '@/composables/useToast'
+import { useProjectContext } from '@/composables/useProjectContext'
 import { getProject, listProjects } from '@/api/projects'
 import { listDiscussions } from '@/api/discussions'
 import {
@@ -32,6 +33,7 @@ import {
 const route = useRoute()
 const router = useRouter()
 const { notifySuccess } = useToast()
+const { selectProject } = useProjectContext()
 
 const TABS = [
   { key: 'pending', label: '待审核' },
@@ -355,6 +357,7 @@ function syncQuery() {
 
 watch(projectId, (id, old) => {
   if (!id || id === old) return
+  selectProject(id)
   resetForProject()
   syncQuery()
   loadProject()

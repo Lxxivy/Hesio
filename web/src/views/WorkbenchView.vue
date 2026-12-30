@@ -7,6 +7,7 @@ import PersonAvatar from '@/components/PersonAvatar.vue'
 import PanelBox from '@/components/PanelBox.vue'
 import ArchivedNotice from '@/components/ArchivedNotice.vue'
 import { useAuth } from '@/composables/useAuth'
+import { useProjectContext } from '@/composables/useProjectContext'
 import { auditApi, contributionsApi, itemsApi, projectsApi } from '@/api'
 
 /**
@@ -21,6 +22,7 @@ const TABS = ['todo', 'confirm', 'review', 'block']
 const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
+const { selectProject, clearProject } = useProjectContext()
 
 const me = computed(() => auth.user.value)
 
@@ -95,25 +97,33 @@ async function fetchAllItems(query) {
   return collected
 }
 
+let loadSequence = 0
+
 async function load() {
   const user = me.value
   if (!user) return
+  const sequence = ++loadSequence
+  const requestedProject = projectFilter.value
   state.loading = true
   state.error = ''
   state.feedError = ''
   try {
     const projectData = await projectsApi.listProjects()
+    if (sequence !== loadSequence) return
     const projects = Array.isArray(projectData?.items) ? projectData.items : []
     state.projects = projects
-    if (projectFilter.value && !projects.some((p) => p.id === projectFilter.value)) {
+    if (requestedProject && !projects.some((p) => p.id === requestedProject)) {
       throw new Error('项目不存在，或你不在该项目中')
     }
-    const scopeProjects = projectFilter.value
-      ? projects.filter((p) => p.id === projectFilter.value)
+    // 工作台筛选与侧栏“当前项目”保持同一份选择。
+    if (requestedProject) selectProject(requestedProject)
+    else clearProject()
+    const scopeProjects = requestedProject
+      ? projects.filter((p) => p.id === requestedProject)
       : projects
 
     const myQuery = { ownerId: user.id }
-    if (projectFilter.value) myQuery.project = projectFilter.value
+    if (requestedProject) myQuery.project = requestedProject
     if (typeFilter.value) myQuery.type = typeFilter.value
 
     const [myItems, reviewGroups, confirmGroups, milestoneGroups] = await Promise.all([
@@ -134,6 +144,7 @@ async function load() {
         ),
       ),
     ])
+    if (sequence !== loadSequence) return
 
     state.myItems = myItems
     state.reviewItems = reviewGroups
@@ -156,8 +167,10 @@ async function load() {
           project: feedProject.id,
           pageSize: 6,
         })
+        if (sequence !== loadSequence) return
         state.feed = Array.isArray(audit?.items) ? audit.items : []
       } catch (error) {
+        if (sequence !== loadSequence) return
         state.feedError =
           error?.status === 403
             ? '仅项目 owner 可查看审计动态'
@@ -165,6 +178,7 @@ async function load() {
       }
     }
   } catch (error) {
+    if (sequence !== loadSequence) return
     state.error = error?.message || '工作台加载失败'
     state.myItems = []
     state.reviewItems = []
@@ -172,8 +186,15 @@ async function load() {
     state.milestones = []
     state.feed = []
   } finally {
-    state.loading = false
+    if (sequence === loadSequence) state.loading = false
   }
+}
+
+function changeProjectFilter(projectId) {
+  const id = String(projectId || '')
+  if (id) selectProject(id)
+  else clearProject()
+  setQuery({ project: id || null, page: null })
 }
 
 watch(
@@ -515,7 +536,7 @@ function feedLink(entry) {
               class="select"
               :value="projectFilter"
               aria-label="按项目筛选"
-              @change="setQuery({ project: $event.target.value || null, page: null })"
+              @change="changeProjectFilter($event.target.value)"
             >
               <option value="">全部项目</option>
               <option v-for="p in state.projects" :key="p.id" :value="p.id">

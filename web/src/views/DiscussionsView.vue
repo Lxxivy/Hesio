@@ -15,11 +15,13 @@ import {
 import { getProject, listProjects } from '@/api/projects'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
+import { useProjectContext } from '@/composables/useProjectContext'
 
 const route = useRoute()
 const router = useRouter()
 const { user } = useAuth()
 const { notifyError, notifySuccess } = useToast()
+const { selectProject } = useProjectContext()
 
 const projects = ref([])
 const projectId = ref('')
@@ -101,7 +103,10 @@ async function loadProjects() {
     }
     const exists = projects.value.some((p) => p.id === targetProject)
     projectId.value = exists ? targetProject : projects.value[0]?.id || ''
-    if (projectId.value) await loadProject()
+    if (projectId.value) {
+      selectProject(projectId.value)
+      await loadProject()
+    }
   } catch (error) {
     notifyError(error)
   } finally {
@@ -110,11 +115,13 @@ async function loadProjects() {
 }
 
 async function loadProject() {
-  if (!projectId.value) return
+  const pid = projectId.value
+  if (!pid) return
   try {
-    project.value = await getProject(projectId.value)
+    const data = await getProject(pid)
+    if (pid === projectId.value) project.value = data
   } catch (error) {
-    project.value = null
+    if (pid === projectId.value) project.value = null
     notifyError(error)
   }
 }
@@ -174,6 +181,7 @@ function selectDiscussion(id) {
 }
 
 async function onProjectChange() {
+  selectProject(projectId.value)
   activeId.value = ''
   detail.value = null
   await router.replace({
@@ -370,6 +378,21 @@ async function openLegacyDiscussion(id) {
 // 已在本页时再打开旧地址（同一组件实例复用，onMounted 不会重跑）。
 watch(() => route.params.discussionId, (id) => {
   if (typeof id === 'string' && id) openLegacyDiscussion(id)
+})
+
+// 已在本页时从侧栏切换项目：服务端列表尚未加载时等 onMounted 处理，
+// 已加载则只刷新项目资料与讨论，不整页重载。
+watch(() => route.query.project, async (q) => {
+  if (typeof q !== 'string' || !q || !projects.value.length) return
+  const match = projects.value.find((p) => p.id === q || p.key === q)
+  if (!match || match.id === projectId.value) return
+  projectId.value = match.id
+  selectProject(match.id)
+  activeId.value = ''
+  detail.value = null
+  await loadProject()
+  if (projectId.value !== match.id) return
+  await loadList()
 })
 </script>
 
