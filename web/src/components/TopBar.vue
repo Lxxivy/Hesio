@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import HelpDialog from './HelpDialog.vue'
+import GlobalSearch from './GlobalSearch.vue'
 import { useAuth } from '@/composables/useAuth'
 import { useNotificationRealtime } from '@/composables/useNotificationStream'
 
@@ -67,6 +68,8 @@ function onNotificationsChanged(event) {
 
 const menuOpen = ref(false)
 const helpOpen = ref(false)
+const globalSearchOpen = ref(false)
+const globalSearchRef = ref(null)
 const loggingOut = ref(false)
 const meWrap = ref(null)
 
@@ -114,8 +117,9 @@ function goNotifications() {
 
 function openSearch() {
   menuOpen.value = false
-  if (route.path === '/search') window.dispatchEvent(new Event('hesio:focus-search'))
-  else router.push({ path: '/search', query: { focus: '1' } })
+  helpOpen.value = false
+  if (globalSearchOpen.value) globalSearchRef.value?.focusInput()
+  else globalSearchOpen.value = true
 }
 
 function onKeydown(event) {
@@ -152,6 +156,7 @@ onBeforeUnmount(() => {
 
 watch(() => route.fullPath, () => {
   menuOpen.value = false
+  globalSearchOpen.value = false
 })
 </script>
 
@@ -164,11 +169,19 @@ watch(() => route.fullPath, () => {
       </template>
     </div>
 
-    <router-link to="/search" class="search" title="搜索事项、资料、决策（Ctrl / ⌘ + K）">
+    <button
+      type="button"
+      class="search"
+      title="搜索事项、讨论、变更、资料、成员（Ctrl / ⌘ + K）"
+      aria-label="全局搜索"
+      aria-haspopup="dialog"
+      :aria-expanded="globalSearchOpen"
+      @click="openSearch"
+    >
       <Icon name="search" :size="14" />
-      <span class="search-ph">搜索事项、资料、决策</span>
+      <span class="search-ph">搜索事项、讨论、变更、资料、成员</span>
       <span class="keycap">{{ isMac ? '⌘ K' : 'Ctrl K' }}</span>
-    </router-link>
+    </button>
 
     <div class="tb-right">
       <button
@@ -244,6 +257,7 @@ watch(() => route.fullPath, () => {
     </div>
 
     <HelpDialog :open="helpOpen" @close="helpOpen = false" @goto-settings="gotoFromHelp" />
+    <GlobalSearch ref="globalSearchRef" :open="globalSearchOpen" @close="globalSearchOpen = false" />
   </header>
 </template>
 
@@ -290,6 +304,8 @@ watch(() => route.fullPath, () => {
   border: 1px solid var(--line);
   background: var(--bg-sunken);
   color: var(--txt-3);
+  font: inherit;
+  cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease);
 }
 
@@ -297,10 +313,20 @@ watch(() => route.fullPath, () => {
   border-color: var(--line-2);
 }
 
+.search:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-color: var(--line-2);
+}
+
 .search-ph {
   flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tb-right {
@@ -519,5 +545,45 @@ watch(() => route.fullPath, () => {
   height: 1px;
   margin: 6px 4px;
   background: var(--line);
+}
+
+/* 手机与窄窗口：搜索收成图标按钮、账号收成头像，保证顶栏入口不被挤出视口。 */
+@media (max-width: 760px) {
+  .topbar {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .crumb {
+    display: none;
+  }
+
+  .search {
+    justify-content: center;
+    flex: 0 0 32px;
+    width: 32px;
+    margin-left: 0;
+    padding: 0;
+  }
+
+  .search-ph,
+  .search .keycap {
+    display: none;
+  }
+
+  .tb-right {
+    gap: 2px;
+  }
+
+  .me {
+    gap: 0;
+    margin-left: 0;
+    padding: 0 4px;
+  }
+
+  .me-txt,
+  .me-caret {
+    display: none;
+  }
 }
 </style>

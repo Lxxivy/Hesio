@@ -854,8 +854,8 @@ export async function runUiChecks() {
       c.note(`页面内退出 ${logoutRes?.status} → 重新加载 /workbench 被守卫重定向到 ${probe1?.hash}（h1=「${probe1?.h1s?.[0] ?? ''}」，退出后 /auth/me=${meAfterLogout?.status}）；重新登录 ${relogin?.status} → 访问 /contribution：hash=${probe2?.hash}，h1=「${probe2?.h1s?.[0] ?? ''}」，API：${apiBrief2.slice(0, 220)}；预期 401 守卫探针 ${col1.authProbe401} 次`);
     });
 
-    // --- 设置页与顶栏入口：主题切换、帮助弹窗、头像菜单、Ctrl+K 搜索 ---
-    await runCheck(G, 'UI-SETTINGS', '设置页与顶栏入口：5 套主题即时切换并同步 URL；帮助弹窗可开可关；头像菜单可进设置；Ctrl+K 聚焦搜索', async (c) => {
+    // --- 设置页与顶栏入口：主题切换、帮助弹窗、头像菜单、就地全局搜索 ---
+    await runCheck(G, 'UI-SETTINGS', '设置页与顶栏入口：5 套主题即时切换并同步 URL；帮助弹窗可开可关；头像菜单可进设置；点击搜索栏或 Ctrl+K 就地打开搜索并聚焦', async (c) => {
       if (!loginSucceeded) {
         c.fail(`前置页面登录未成功，无法验证设置页：${loginFailure}`);
         return;
@@ -905,18 +905,40 @@ export async function runUiChecks() {
       const afterMenu = await readProbe();
       c.ok(String(afterMenu?.hash ?? '').includes('#/settings'), `点击「外观与主题」应进入设置页：hash=${afterMenu?.hash ?? '?'}`);
 
-      // Ctrl+K 从设置页跳到搜索页并聚焦搜索框
+      // Ctrl+K 在设置页就地打开全局搜索浮层并聚焦输入框，不离开当前页面
       await evalJs(cdp, "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))");
-      const kWait = await waitForProbe(cdp, (p) => p.path === '#/search' && p.h1s.length >= 1, { timeoutMs: 10_000, intervalMs: 120 });
-      await delay(600);
-      const afterK = await readProbe();
-      c.ok(Boolean(kWait.ok) && afterK?.path === '#/search', `Ctrl+K 未跳转到搜索页：hash=${afterK?.hash ?? '?'}`);
-      const focused = await evalJs(cdp, "({ cls: String(document.activeElement?.className ?? ''), tag: String(document.activeElement?.tagName ?? '') })");
-      c.ok(focused?.tag === 'INPUT' && String(focused?.cls).includes('sb-input'), `Ctrl+K 后搜索框未获焦：${JSON.stringify(focused)}`);
+      let gsAfterK = null;
+      for (let i = 0; i < 40; i += 1) {
+        gsAfterK = await evalJs(cdp, "({ open: Boolean(document.querySelector('.gs-panel')), path: location.hash.split('?')[0], cls: String(document.activeElement?.className ?? ''), tag: String(document.activeElement?.tagName ?? '') })");
+        if (gsAfterK?.open && gsAfterK?.tag === 'INPUT' && gsAfterK?.cls.includes('gs-input')) break;
+        await delay(100);
+      }
+      c.ok(Boolean(gsAfterK?.open), 'Ctrl+K 未打开全局搜索浮层');
+      c.eq(gsAfterK?.path, '#/settings', `Ctrl+K 不应离开当前页面：hash=${gsAfterK?.path ?? '?'}`);
+      c.ok(gsAfterK?.tag === 'INPUT' && String(gsAfterK?.cls).includes('gs-input'), `Ctrl+K 后全局搜索输入框未获焦：${JSON.stringify(gsAfterK)}`);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await delay(300);
+      const gsAfterEsc = await evalJs(cdp, "({ open: Boolean(document.querySelector('.gs-panel')), path: location.hash.split('?')[0] })");
+      c.ok(!gsAfterEsc?.open && gsAfterEsc?.path === '#/settings', `Esc 应仅关闭搜索浮层并留在设置页：${JSON.stringify(gsAfterEsc)}`);
+
+      // 鼠标点击顶部搜索栏：与快捷键相同，就地打开并自动聚焦
+      await evalJs(cdp, "document.querySelector('.topbar button.search')?.click()");
+      let gsAfterClick = null;
+      for (let i = 0; i < 40; i += 1) {
+        gsAfterClick = await evalJs(cdp, "({ open: Boolean(document.querySelector('.gs-panel')), path: location.hash.split('?')[0], cls: String(document.activeElement?.className ?? ''), tag: String(document.activeElement?.tagName ?? '') })");
+        if (gsAfterClick?.open && gsAfterClick?.tag === 'INPUT' && gsAfterClick?.cls.includes('gs-input')) break;
+        await delay(100);
+      }
+      c.ok(Boolean(gsAfterClick?.open), '点击顶栏搜索栏未打开全局搜索浮层');
+      c.eq(gsAfterClick?.path, '#/settings', `点击顶栏搜索栏不应跳转到通知页：hash=${gsAfterClick?.path ?? '?'}`);
+      c.ok(gsAfterClick?.tag === 'INPUT' && String(gsAfterClick?.cls).includes('gs-input'), `点击顶栏搜索栏后输入框未获焦：${JSON.stringify(gsAfterClick)}`);
+      await evalJs(cdp, "document.querySelector('.gs-close')?.click()");
+      await delay(250);
 
       const failures = [...new Set([...collectorFailures(collector), ...(await readWindowErrors()).filter(Boolean).map((text) => `DOM 错误事件：${text}`)])];
       c.eq(failures.length, 0, `设置页与顶栏交互运行时错误：${failures.slice(0, 6).join(' | ')}`);
-      c.note(`主题卡片 ${themes?.length ?? 0} 张；纸张→theme=${picked?.theme}、attr=${picked?.attr}、bg=${picked?.bg}、active=${picked?.active}、search=${picked?.search}；恢复默认→${restored?.theme}；帮助弹窗 ${helpText.length} 字，Esc 已关闭；头像菜单项 ${JSON.stringify(menu)} → hash=${afterMenu?.hash}；Ctrl+K → ${afterK?.hash}，焦点 ${focused?.tag}.${focused?.cls}`);
+      c.note(`主题卡片 ${themes?.length ?? 0} 张；纸张→theme=${picked?.theme}、attr=${picked?.attr}、bg=${picked?.bg}、active=${picked?.active}、search=${picked?.search}；恢复默认→${restored?.theme}；帮助弹窗 ${helpText.length} 字，Esc 已关闭；头像菜单项 ${JSON.stringify(menu)} → hash=${afterMenu?.hash}；Ctrl+K 就地打开浮层 ${JSON.stringify(gsAfterK)}，Esc 关闭后 ${JSON.stringify(gsAfterEsc)}；点击搜索栏 ${JSON.stringify(gsAfterClick)}`);
     });
   } catch (error) {
     addResult(G, 'UI-ENV', 'headless Chrome 启动与 CDP 连接', false, `${String(error?.message ?? error)}\n${String(error?.stack ?? '').split('\n').slice(1, 4).join('\n')}`);

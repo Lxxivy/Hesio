@@ -133,6 +133,8 @@ function projectLinkFor(project) {
         :to="n.to"
         class="nav-item"
         :class="{ 'is-active': active === n.key }"
+        :aria-label="n.label"
+        :title="n.label"
       >
         <Icon :name="n.icon" :size="16" />
         <span>{{ n.label }}</span>
@@ -149,6 +151,8 @@ function projectLinkFor(project) {
           :to="projectLinkFor(p)"
           class="proj"
           :class="{ 'is-active': activeProjectId === p.id }"
+          :aria-label="p.name"
+          :title="p.name"
           @click="selectProject(p.id)"
         >
           <i class="proj-dot" />
@@ -327,6 +331,58 @@ function projectLinkFor(project) {
 .foot-link:hover {
   background: var(--bg-card);
   color: var(--txt-2);
+}
+
+/* 窄屏保留图标导航，把横向空间让给内容区。 */
+@media (max-width: 760px) {
+  .sidebar {
+    align-items: center;
+    width: 56px;
+    flex-basis: 56px;
+    padding: 0 8px;
+  }
+
+  .brand {
+    justify-content: center;
+    padding-left: 0;
+  }
+
+  .brand-name,
+  .nav-item > span,
+  .nav-count,
+  .nav-caption,
+  .proj-name,
+  .proj-empty {
+    display: none;
+  }
+
+  .nav {
+    align-items: center;
+    width: 100%;
+  }
+
+  .nav-item {
+    justify-content: center;
+    gap: 0;
+    width: 36px;
+    padding: 0;
+  }
+
+  .nav-item.is-active::before {
+    left: -8px;
+  }
+
+  .nav-group {
+    align-items: center;
+    width: 100%;
+  }
+
+  .proj {
+    justify-content: center;
+    gap: 0;
+    width: 36px;
+    padding: 0;
+  }
 }
 
 </style>
