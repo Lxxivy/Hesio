@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PersonAvatar from '@/components/PersonAvatar.vue'
@@ -16,6 +16,7 @@ import { getProject, listProjects } from '@/api/projects'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 import { useProjectContext } from '@/composables/useProjectContext'
+import { useDiscussionStream } from '@/composables/useDiscussionStream'
 
 const route = useRoute()
 const router = useRouter()
@@ -41,6 +42,19 @@ const draft = ref('')
 const sending = ref(false)
 const sendError = ref('')
 const inputRef = ref(null)
+
+// 实时流只是“尽早到达”的旁路：REST 列表/详情仍是权威快照，事件按消息 id 去重后再合并。
+// 保留本次页面会话已见过的消息，REST 请求若早于某条新消息取快照，响应回来时也能补齐。
+const recentMessages = new Map()
+const latestMessages = new Map()
+let listRequestSeq = 0
+let detailRequestSeq = 0
+let pendingListRefresh = false
+let pendingDetailResync = false
+let quietRefreshing = false
+let listRefreshTimer = null
+let fallbackTimer = null
+let disposed = false
 
 const createOpen = ref(false)
 const createForm = ref({ title: '', body: '' })
@@ -81,6 +95,100 @@ function lastPreview(d) {
   const msg = lastMessage(d)
   if (msg) return { by: personName(msg.author), text: msg.body || '' }
   return { by: personName(d.author), text: d.topic || d.title || '' }
+}
+
+function validMessage(message) {
+  return !!message && typeof message === 'object'
+    && typeof message.id === 'string' && message.id
+    && typeof message.discussionId === 'string' && message.discussionId
+}
+
+/** 记住已见过的消息（用于去重、列表预览，以及补偿稍早的 REST 快照）。 */
+function rememberMessage(message) {
+  if (!validMessage(message)) return false
+  const discussionId = message.discussionId
+  let known = recentMessages.get(discussionId)
+  if (!known) {
+    if (recentMessages.size >= 200) recentMessages.delete(recentMessages.keys().next().value)
+    known = new Map()
+    recentMessages.set(discussionId, known)
+  }
+  if (!known.has(message.id)) {
+    known.set(message.id, message)
+    if (known.size > 500) known.delete(known.keys().next().value)
+  }
+  const previous = latestMessages.get(discussionId)
+  if (!previous || String(message.createdAt || '') >= String(previous.createdAt || '')) {
+    latestMessages.set(discussionId, message)
+  }
+  return true
+}
+
+/** 把已经通过实时流或发送响应看到的、而某次 REST 快照里尚未包含的消息补回详情。 */
+function mergeBufferedMessages(discussion) {
+  if (!discussion || typeof discussion.id !== 'string') return discussion
+  const buffered = recentMessages.get(discussion.id)
+  if (!buffered || !buffered.size) return discussion
+  const existing = Array.isArray(discussion.messages) ? discussion.messages : []
+  const knownIds = new Set(existing.map((item) => item?.id).filter(Boolean))
+  const missing = [...buffered.values()]
+    .filter((item) => !knownIds.has(item.id))
+    .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
+  if (!missing.length) return discussion
+  const latestAdded = missing[missing.length - 1]
+  const timestamps = [discussion.updatedAt, latestAdded.createdAt].filter(Boolean).sort()
+  return {
+    ...discussion,
+    messages: [...existing, ...missing],
+    messageCount: Math.max(Number(discussion.messageCount) || 0, existing.length + missing.length),
+    updatedAt: timestamps.length ? timestamps[timestamps.length - 1] : discussion.updatedAt,
+  }
+}
+
+/** REST 摘要成功后，保留本页已通过实时通道看到的最后一条消息作为会话预览。 */
+function decorateThread(thread, previous) {
+  if (!thread) return thread
+  const preview = thread.lastMessage || latestMessages.get(thread.id) || previous?.lastMessage || null
+  return preview ? { ...thread, lastMessage: preview } : thread
+}
+
+/** 实时消息先合并进当前打开的详情；无论详情是否打开，都记住以便列表预览和后续取数使用。 */
+function applyLiveMessage(message) {
+  if (!rememberMessage(message)) return
+  const current = detail.value
+  if (!current || current.id !== message.discussionId) return
+  const messages = Array.isArray(current.messages) ? current.messages : []
+  if (messages.some((item) => item?.id === message.id)) return
+  const nextMessages = [...messages, message]
+  const timestamps = [current.updatedAt, message.createdAt].filter(Boolean).sort()
+  detail.value = {
+    ...current,
+    messages: nextMessages,
+    messageCount: Math.max((Number(current.messageCount) || 0) + 1, nextMessages.length),
+    updatedAt: timestamps.length ? timestamps[timestamps.length - 1] : current.updatedAt,
+  }
+}
+
+function scheduleListRefresh() {
+  if (listRefreshTimer) clearTimeout(listRefreshTimer)
+  listRefreshTimer = setTimeout(() => {
+    listRefreshTimer = null
+    void refreshListQuietly()
+  }, 80)
+}
+
+/** 服务端只把事件推给项目成员；客户端仍按当前项目筛选，切走后的旧事件不会污染当前列表。 */
+function handleDiscussionEvent(payload) {
+  if (!payload || payload.type !== 'discussion' || payload.projectId !== projectId.value) return
+  if (payload.action === 'created') {
+    if (typeof payload.discussionId === 'string' && payload.discussionId) scheduleListRefresh()
+    return
+  }
+  if (payload.action !== 'updated') return
+  const message = payload.message
+  if (!validMessage(message) || message.discussionId !== payload.discussionId) return
+  applyLiveMessage(message)
+  scheduleListRefresh()
 }
 
 async function loadProjects() {
@@ -127,16 +235,28 @@ async function loadProject() {
 }
 
 async function loadList(options = {}) {
+  const pid = projectId.value
+  const seq = ++listRequestSeq
+  quietRefreshing = false
+  pendingListRefresh = false
+  pendingDetailResync = false
+  if (listRefreshTimer) {
+    clearTimeout(listRefreshTimer)
+    listRefreshTimer = null
+  }
   if (!projectId.value) {
     discussions.value = []
     detail.value = null
+    listLoading.value = false
     return
   }
   listLoading.value = true
   listError.value = ''
   try {
-    const data = await listDiscussions({ project: projectId.value, pageSize: 100 })
-    discussions.value = data?.items || []
+    const data = await listDiscussions({ project: pid, pageSize: 100 })
+    if (seq !== listRequestSeq || pid !== projectId.value) return
+    const previous = new Map(discussions.value.map((item) => [item.id, item]))
+    discussions.value = (data?.items || []).map((item) => decorateThread(item, previous.get(item.id)))
     if (!options.keepActive) {
       const queryId = typeof route.query.discussion === 'string'
         ? route.query.discussion
@@ -147,26 +267,44 @@ async function loadList(options = {}) {
       activeId.value = preferred?.id || ''
     }
     if (activeId.value) await loadDetail(activeId.value)
-    else detail.value = null
+    else {
+      detailRequestSeq += 1
+      detail.value = null
+      detailLoading.value = false
+    }
   } catch (error) {
+    if (seq !== listRequestSeq || pid !== projectId.value) return
     listError.value = error?.message || '讨论加载失败'
     notifyError(error)
   } finally {
-    listLoading.value = false
+    if (seq === listRequestSeq) {
+      listLoading.value = false
+      if (!disposed && pendingListRefresh) {
+        const shouldResyncDetail = pendingDetailResync
+        pendingListRefresh = false
+        pendingDetailResync = false
+        if (shouldResyncDetail) void resyncDiscussionState()
+        else scheduleListRefresh()
+      }
+    }
   }
 }
 
 async function loadDetail(id) {
+  const seq = ++detailRequestSeq
   detailLoading.value = true
   detailError.value = ''
   try {
-    detail.value = await getDiscussion(id)
+    const data = await getDiscussion(id)
+    if (seq !== detailRequestSeq || id !== activeId.value) return
+    detail.value = mergeBufferedMessages(data)
   } catch (error) {
+    if (seq !== detailRequestSeq || id !== activeId.value) return
     detail.value = null
     detailError.value = error?.message || '讨论详情加载失败'
     notifyError(error)
   } finally {
-    detailLoading.value = false
+    if (seq === detailRequestSeq) detailLoading.value = false
   }
 }
 
@@ -201,11 +339,8 @@ async function submitMessage() {
   draft.value = ''
   try {
     const message = await sendMessage(detail.value.id, { body })
-    if (message) {
-      detail.value.messages = [...(detail.value.messages || []), message]
-      detail.value.messageCount = (detail.value.messageCount || 0) + 1
-      detail.value.updatedAt = message.createdAt || detail.value.updatedAt
-    }
+    // 发送响应与 SSE 推送可能任意先后到达：统一按消息 id 去重合并。
+    if (message) applyLiveMessage(message)
     await refreshListQuietly()
     notifySuccess('已发送')
   } catch (error) {
@@ -218,11 +353,33 @@ async function submitMessage() {
 }
 
 async function refreshListQuietly() {
+  const pid = projectId.value
+  if (!pid) return
+  if (listLoading.value || projectLoading.value || quietRefreshing) {
+    pendingListRefresh = true
+    return
+  }
+  quietRefreshing = true
+  pendingListRefresh = false
+  const seq = ++listRequestSeq
   try {
-    const data = await listDiscussions({ project: projectId.value, pageSize: 100 })
-    discussions.value = data?.items || []
+    const data = await listDiscussions({ project: pid, pageSize: 100 })
+    if (seq !== listRequestSeq || pid !== projectId.value) return
+    const previous = new Map(discussions.value.map((item) => [item.id, item]))
+    discussions.value = (data?.items || []).map((item) => decorateThread(item, previous.get(item.id)))
   } catch (error) {
-    // 列表刷新失败不影响已发送的消息
+    // 静默刷新失败不影响已发送/已收到的详情消息；下次实时事件或重连会再次对账。
+  } finally {
+    if (seq === listRequestSeq) {
+      quietRefreshing = false
+      if (!disposed && pendingListRefresh) {
+        const shouldResyncDetail = pendingDetailResync
+        pendingListRefresh = false
+        pendingDetailResync = false
+        if (shouldResyncDetail) void resyncDiscussionState()
+        else scheduleListRefresh()
+      }
+    }
   }
 }
 
@@ -330,7 +487,7 @@ async function submitConvert() {
       dueDate: convertForm.value.dueDate || undefined,
     })
     convertOpen.value = false
-    if (result?.discussion) detail.value = result.discussion
+    if (result?.discussion) detail.value = mergeBufferedMessages(result.discussion)
     else if (detail.value) detail.value.convertedItemId = result?.item?.id || detail.value.convertedItemId
     notifySuccess(`已转为事项 ${result?.item?.code || ''}`)
     await refreshListQuietly()
@@ -361,11 +518,57 @@ async function canonicalizeLegacyDiscussion(id) {
   }
 }
 
+const discussionStream = useDiscussionStream({
+  onEvent: handleDiscussionEvent,
+  onSync: resyncDiscussionState,
+})
+
+/**
+ * 用 REST 权威快照对账：每次 SSE ready、网络恢复、页面重新可见、或降级轮询时调用。
+ * 先补列表和预览，再补当前详情；期间到达的实时事件仍会立即合并，不会被稍早的响应覆盖。
+ */
+async function resyncDiscussionState() {
+  const pid = projectId.value
+  if (!pid || disposed) return
+  if (listLoading.value || projectLoading.value) {
+    pendingListRefresh = true
+    pendingDetailResync = true
+    return
+  }
+  await refreshListQuietly()
+  if (disposed || pid !== projectId.value) return
+  if (activeId.value) await loadDetail(activeId.value)
+}
+
+function pollDiscussionState() {
+  if (disposed || document.visibilityState === 'hidden') return
+  // SSE 正常在线时完全由事件驱动；仅在连接不可用/重连期间用低频 REST 轮询兜底。
+  if (discussionStream.state.value !== 'live') void resyncDiscussionState()
+}
+
+onBeforeUnmount(() => {
+  disposed = true
+  if (listRefreshTimer) {
+    clearTimeout(listRefreshTimer)
+    listRefreshTimer = null
+  }
+  if (fallbackTimer) {
+    clearInterval(fallbackTimer)
+    fallbackTimer = null
+  }
+  recentMessages.clear()
+  latestMessages.clear()
+})
+
 onMounted(async () => {
   await loadProjects()
   await loadList()
   const legacyId = typeof route.params.discussionId === 'string' ? route.params.discussionId : ''
   if (legacyId) await canonicalizeLegacyDiscussion(legacyId)
+  if (!disposed) {
+    discussionStream.start()
+    fallbackTimer = setInterval(pollDiscussionState, 5000)
+  }
 })
 
 async function openLegacyDiscussion(id) {

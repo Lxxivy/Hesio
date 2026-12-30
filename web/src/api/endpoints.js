@@ -65,6 +65,7 @@ export const endpoints = {
   discussions: {
     list: () => '/discussions',
     create: () => '/discussions',
+    events: () => '/discussions/events',
     detail: (discussionId) => `/discussions/${seg(discussionId)}`,
     messages: (discussionId) => `/discussions/${seg(discussionId)}/messages`,
     convert: (discussionId) => `/discussions/${seg(discussionId)}/convert`,

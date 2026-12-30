@@ -4,6 +4,19 @@
  */
 import { http } from './request'
 import { endpoints } from './endpoints'
+import { API_BASE } from './mode'
+
+/**
+ * 讨论实时流（SSE）的完整 URL，规则与 http 请求一致。
+ * 凭据只通过 HttpOnly Cookie（EventSource withCredentials）携带，不放进 URL。
+ */
+export function buildDiscussionEventsUrl() {
+  const path = endpoints.discussions.events()
+  if (/^https?:\/\//i.test(path)) return path
+  const base = String(API_BASE || '').replace(/\/+$/, '')
+  const normalized = path.startsWith('/') ? path : `/${path}`
+  return `${base}${normalized}`
+}
 
 export function listDiscussions(query = {}, options = {}) {
   return http.get(endpoints.discussions.list(), query, options)

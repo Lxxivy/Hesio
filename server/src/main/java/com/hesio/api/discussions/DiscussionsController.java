@@ -9,7 +9,10 @@ import com.hesio.common.Maps;
 import com.hesio.common.ProjectAccess;
 import com.hesio.common.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -17,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -37,10 +41,13 @@ public class DiscussionsController {
 
     private final DiscussionsService discussions;
     private final ProjectAccessService access;
+    private final DiscussionEventHub eventHub;
 
-    public DiscussionsController(DiscussionsService discussions, ProjectAccessService access) {
+    public DiscussionsController(DiscussionsService discussions, ProjectAccessService access,
+                                 DiscussionEventHub eventHub) {
         this.discussions = discussions;
         this.access = access;
+        this.eventHub = eventHub;
     }
 
     // ------------------------------------------------------------------ endpoints
@@ -52,6 +59,24 @@ public class DiscussionsController {
         ProjectAccess pa = access.requireProjectAccess((String) query.get("project"), actor, READ_ROLES);
         return discussions.listDiscussions(Json.str(pa.project().get("id")), (String) query.get("q"),
                 (Integer) query.get("page"), (Integer) query.get("pageSize"));
+    }
+
+    /**
+     * 当前登录用户的讨论实时事件流。只订阅自己的频道；收到的事件按项目成员关系在服务端过滤。
+     * 命名事件 ready 为连接首帧，discussion 的 data 为
+     * {"type":"discussion","action":"created|updated","projectId":...,"discussionId":...,
+     *  "discussion":新讨论详情,"message":新增消息}。
+     */
+    @GetMapping(value = "/discussions/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter events(HttpServletResponse response) {
+        AuthUser actor = AuthContext.require();
+        // 鉴权、开关与连接上限均在返回 emitter 前处理，错误走全局 JSON 处理而不是半截 SSE。
+        SseEmitter emitter = eventHub.open(actor.id);
+        response.setContentType("text/event-stream;charset=UTF-8");
+        response.setCharacterEncoding("UTF-8");
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-transform");
+        response.setHeader("X-Accel-Buffering", "no");
+        return emitter;
     }
 
     @PostMapping("/discussions")

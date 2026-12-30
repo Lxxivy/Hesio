@@ -54,6 +54,13 @@ hesio:
       timeout-ms: ${HESIO_NOTIFICATIONS_SSE_TIMEOUT_MS:0}
       # 每个用户最大同时 SSE 连接数；超过时 GET /api/notifications/events 返回 JSON 429（code=too_many_event_streams）。
       max-connections-per-user: ${HESIO_NOTIFICATIONS_SSE_MAX_CONNECTIONS_PER_USER:32}
+  discussions:
+    # 讨论实时消息流（GET /api/discussions/events，SSE）。单实例内存广播，不保存历史；重连后由客户端拉取对账。
+    sse:
+      enabled: ${HESIO_DISCUSSIONS_SSE_ENABLED:true}
+      heartbeat-ms: ${HESIO_DISCUSSIONS_SSE_HEARTBEAT_MS:5000}
+      timeout-ms: ${HESIO_DISCUSSIONS_SSE_TIMEOUT_MS:0}
+      max-connections-per-user: ${HESIO_DISCUSSIONS_SSE_MAX_CONNECTIONS_PER_USER:32}
   ai:
     # 用于加密「自定义 API Key」的密钥（AES-256-GCM；生产环境请用环境变量覆盖）。
     secret: ${HESIO_AI_SECRET:hesio-dev-ai-secret}

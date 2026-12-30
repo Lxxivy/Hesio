@@ -9,6 +9,7 @@ import com.hesio.common.AuditService;
 import com.hesio.common.AuthUser;
 import com.hesio.common.Ids;
 import com.hesio.common.Json;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,13 +44,15 @@ public class DiscussionsService {
     private final AuditService audit;
     private final ItemsService items;
     private final NotificationsService notifications;
+    private final ApplicationEventPublisher events;
 
     public DiscussionsService(JdbcTemplate jdbc, AuditService audit, ItemsService items,
-                              NotificationsService notifications) {
+                              NotificationsService notifications, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.audit = audit;
         this.items = items;
         this.notifications = notifications;
+        this.events = events;
     }
 
     // ------------------------------------------------------------------ DTO mapping
@@ -185,7 +188,10 @@ public class DiscussionsService {
                 .project(Json.str(project.get("id")))
                 .detail("发起讨论「" + title + "」"));
 
-        return getDiscussion(id);
+        Map<String, Object> created = getDiscussion(id);
+        // 事务提交后由监听器推送给当前项目成员；刚创建时客户端尚未打开详情，只通知列表刷新。
+        events.publishEvent(DiscussionChangeEvent.created(Json.str(project.get("id")), id, created));
+        return created;
     }
 
     @Transactional
@@ -219,7 +225,10 @@ public class DiscussionsService {
 
         List<Map<String, Object>> rows = jdbc.queryForList(MESSAGE_SELECT + " WHERE m.id = ?", messageId);
         if (rows.isEmpty()) throw new IllegalStateException("message disappeared after insert");
-        return toMessage(rows.get(0));
+        Map<String, Object> message = toMessage(rows.get(0));
+        // 自己的页面与同账号的其它标签页也会收到；客户端按消息 id 去重。
+        events.publishEvent(DiscussionChangeEvent.updated(projectId, discussionId, message));
+        return message;
     }
 
     /** Notify project members named in @短名 / @姓名 mentions. */
@@ -284,15 +293,21 @@ public class DiscussionsService {
                 created.get("id"), now, discussionId);
 
         int maxSeq = maxSeq(discussionId);
+        String systemMessageId = Ids.newId("msg");
         jdbc.update("INSERT INTO messages (id, discussion_id, author_id, body, kind, seq, created_at)"
                         + " VALUES (?, ?, ?, ?, 'system', ?, ?)",
-                Ids.newId("msg"), discussionId, actor.id,
+                systemMessageId, discussionId, actor.id,
                 "已转化为事项 " + created.get("code") + "：" + created.get("title"), maxSeq + 1, now);
 
         audit.record(AuditEntry.of(actor.id, actor.name, "update", discussionTitle)
                 .target("discussion", discussionId, discussionTitle)
                 .project(Json.str(project.get("id")))
                 .detail("讨论转化为事项 " + created.get("code")));
+
+        List<Map<String, Object>> systemRows = jdbc.queryForList(MESSAGE_SELECT + " WHERE m.id = ?", systemMessageId);
+        if (systemRows.isEmpty()) throw new IllegalStateException("system message disappeared after insert");
+        events.publishEvent(DiscussionChangeEvent.updated(Json.str(project.get("id")), discussionId,
+                toMessage(systemRows.get(0))));
 
         LinkedHashMap<String, Object> result = new LinkedHashMap<>();
         result.put("item", created);
