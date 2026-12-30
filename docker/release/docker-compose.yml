@@ -1,0 +1,76 @@
+# Offline runtime for recipients. It uses only the three prebuilt images in
+# images/hesio-images-1.0.0.tar.gz; building from source uses /docker-compose.yml.
+name: hesio
+
+services:
+  mysql:
+    image: mysql:8.0.43
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-hesio_root_dev}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-hesio}
+      MYSQL_USER: ${MYSQL_USER:-hesio}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-hesio_dev}
+      TZ: ${TZ:-Asia/Shanghai}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --log-bin-trust-function-creators=1
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h 127.0.0.1 -uroot -p"$$MYSQL_ROOT_PASSWORD" --silent
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  server:
+    image: hesio-server:1.0.0
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      PORT: 3001
+      HESIO_DB_URL: "jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-hesio}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false"
+      HESIO_DB_USER: ${MYSQL_USER:-hesio}
+      HESIO_DB_PASSWORD: ${MYSQL_PASSWORD:-hesio_dev}
+      HESIO_FILES_DIR: /opt/hesio/data/files
+      HESIO_SEED: ${HESIO_SEED:-false}
+      HESIO_COOKIE_SECURE: ${HESIO_COOKIE_SECURE:-false}
+      HESIO_SESSION_TTL_DAYS: ${HESIO_SESSION_TTL_DAYS:-7}
+      HESIO_NOTIFICATIONS_SSE_ENABLED: ${HESIO_NOTIFICATIONS_SSE_ENABLED:-true}
+      HESIO_NOTIFICATIONS_SSE_HEARTBEAT_MS: ${HESIO_NOTIFICATIONS_SSE_HEARTBEAT_MS:-5000}
+      HESIO_NOTIFICATIONS_SSE_TIMEOUT_MS: ${HESIO_NOTIFICATIONS_SSE_TIMEOUT_MS:-0}
+      HESIO_NOTIFICATIONS_SSE_MAX_CONNECTIONS_PER_USER: ${HESIO_NOTIFICATIONS_SSE_MAX_CONNECTIONS_PER_USER:-32}
+      HESIO_AI_SECRET: ${HESIO_AI_SECRET:-hesio-dev-ai-secret}
+      HESIO_AI_OFFICIAL_BASE_URL: ${HESIO_AI_OFFICIAL_BASE_URL:-https://api.deepseek.com/v1}
+      HESIO_AI_OFFICIAL_API_KEY: ${HESIO_AI_OFFICIAL_API_KEY:-}
+      HESIO_AI_OFFICIAL_MODEL: ${HESIO_AI_OFFICIAL_MODEL:-deepseek-chat}
+      HESIO_AI_DEMO_CHECKOUT: ${HESIO_AI_DEMO_CHECKOUT:-true}
+      HESIO_AI_SCHEDULER: ${HESIO_AI_SCHEDULER:-true}
+      HESIO_AI_TICK_MS: ${HESIO_AI_TICK_MS:-60000}
+      HESIO_AI_INITIAL_DELAY_MS: ${HESIO_AI_INITIAL_DELAY_MS:-20000}
+      JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - hesio_files:/opt/hesio/data/files
+
+  web:
+    image: hesio-web:1.0.0
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "${HESIO_HTTP_PORT:-18080}:80"
+
+volumes:
+  mysql_data:
+  hesio_files:

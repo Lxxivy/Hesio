@@ -40,6 +40,7 @@ server/build/
 # ---- 本地开发与部署工具（仅本机使用，不入库） ----
 /docs/skills/
 /deploy/
+/release/
 /tools/
 /.agent-teams/
 /.legacy/
@@ -56,3 +57,4 @@ server/build/
 *.key
 id_rsa*
 id_ed25519*
+.env

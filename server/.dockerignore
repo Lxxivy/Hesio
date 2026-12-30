@@ -1,0 +1,7 @@
+# The server build context only needs the host-built executable JAR.
+*
+!build/
+build/*
+!build/libs/
+build/libs/*
+!build/libs/hesio-server-1.0.0.jar

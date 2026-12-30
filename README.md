@@ -15,6 +15,37 @@ pnpm run dev     # 确保本地 MySQL 就绪 → Spring Boot(:3001) + Vite(:5175
 
 打开 <http://127.0.0.1:5175>。
 
+## Docker 部署（推荐发给组员）
+
+不需要安装 Java、Node.js、MySQL 或下载源码。只需要一台 **x86_64** 电脑，并已启动 Docker Desktop（Windows/macOS），或 Docker Engine + Compose v2（Linux）。运行包已经包含前端、Java 服务端和 MySQL 8.0 三个镜像，可以离线导入。
+
+### 方式一：下载离线运行包
+
+1. 打开 [GitHub Releases · Hesio v1.0.0](https://github.com/Lxxivy/Hesio/releases/tag/v1.0.0)，下载 `hesio-docker-1.0.0.zip` 和校验文件 `hesio-docker-1.0.0.zip.sha256`。
+2. 将 ZIP **完整解压**到普通目录（不要只解压其中一部分，也不要直接在压缩预览中运行）。可用 PowerShell 校验下载的 ZIP：`(Get-FileHash .\hesio-docker-1.0.0.zip -Algorithm SHA256).Hash`，结果应与校验文件中的值一致（忽略大小写）；Linux 可执行 `sha256sum -c hesio-docker-1.0.0.zip.sha256`。
+3. 进入解压后的 `hesio-docker-1.0.0` 目录。Windows 双击 `start.bat`；Linux/macOS 在终端执行：
+
+   ```bash
+   chmod +x start.sh stop.sh
+   ./start.sh
+   ```
+
+   首次启动会自动导入离线镜像并等待三个服务健康，完成后访问 <http://localhost:18080/>。首次使用是空库，请在登录页点击「注册新账号」创建自己的账号；团队共用同一套服务时，成员分别注册即可。
+4. 停止服务用 `stop.bat` 或 `./stop.sh`，项目和附件保存在 Docker 命名卷中，普通停止或重启不会丢失。**只有确定要清空全部数据时才执行 `docker compose down -v`。**
+
+端口被占用时，将解压目录里的 `.env.example` 复制为 `.env`，修改 `HESIO_HTTP_PORT` 后重新运行启动脚本；数据库密码、可选 AI 配置及排错见 [DOCKER.md](DOCKER.md)。离线包内也附有中文 `README.md`。
+
+### 方式二：从源码构建运行
+
+```bash
+pnpm install --frozen-lockfile
+pnpm run build
+docker compose build
+docker compose up -d --wait
+```
+
+源码仓库的 Compose 会构建 `hesio-server:1.0.0` 与 `hesio-web:1.0.0`，并启动 MySQL；修改源码后需要先执行 `pnpm run build` 再重建镜像。容器职责、环境变量、数据卷与重新打包命令详见 [DOCKER.md](DOCKER.md)。
+
 `pnpm run dev` 依次做三件事：
 
 1. `scripts/dev-mysql.mjs`：若 `127.0.0.1:3307` 未监听，就用 MySQL 自带的 `mysqld.exe` 在项目内 `.runtime/mysql/data` 起一个**独立的开发实例**（不触碰系统里的 MySQL80 / 3306 服务），并幂等创建 `hesio`、`hesio_test` 两个库与 `hesio / hesio_dev` 账号；
@@ -386,6 +417,12 @@ AI 相关接口见 `docs/design/api-contract.md` 第 9 节（`/api/projects/:pro
 - **配置与部署**：`server/src/main/resources/application.yml` 的 `hesio.notifications.sse` 可配置 `enabled`（`HESIO_NOTIFICATIONS_SSE_ENABLED`，默认 `true`）、`heartbeat-ms`（`HESIO_NOTIFICATIONS_SSE_HEARTBEAT_MS`，默认 `5000`）、`timeout-ms`（`HESIO_NOTIFICATIONS_SSE_TIMEOUT_MS`，默认 `0`）和 `max-connections-per-user`（`HESIO_NOTIFICATIONS_SSE_MAX_CONNECTIONS_PER_USER`，默认 `32`）。响应带 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`；生产 Nginx 的反向代理需保留流式转发（关闭对 SSE 的缓冲，见 `docs/design/deploy.md`），E2E 的静态代理对 SSE 采用独立无总超时流式通道，普通 API 仍保留 20 秒超时。
 - **界面**：`web/src/composables/useNotificationStream.js` 以模块级单连接和引用计数供 `TopBar` 与 `SearchView` 共享同一条 `EventSource`（带 Cookie，登出/最后一个消费者卸载时关闭）；按 `ready`/`notification` 更新未读、列表记录和已读/未读状态，并在 `ready`、浏览器恢复在线或页面重新可见时通过 REST 重同步。连接中断采用 2 秒 → 5 秒 → 10 秒退避重连；断网、心跳/首帧超时、`EventSource` 不可用或服务端禁用时仍可点击“刷新通知”手动对账。通知面板显示连接状态，viewer 仍可读自己的通知；订阅保存的既有权限与规则未变。
 - **验证与边界**：`scripts/e2e/notification-stream-checks.mjs` 的 `SSE-01`～`SSE-04` 覆盖认证、首帧权威未读、跨用户隔离、提交后推送、已读/未读/全部已读与幂等不重发、并发上限/第 33 条 429 与断开释放重连、心跳注释保活；`scripts/e2e/ui-notification-stream-checks.mjs` 的 `UI-SSE` 用真实无头 Chrome 验证两处共享唯一连接、跨端新通知即时到达、已读跳转和列表/角标同步、断网重连补账、仅阻断 SSE 时降级提示与 REST 手动刷新后恢复实时。两项已注册 `verify-e2e`，全量 `node scripts/verify-e2e.mjs --local` 为 **189/189 PASS（FAIL 0 / SKIP 0）**，证据见 `docs/design/verification.md`；接口与界面细节分别见 `docs/design/api-contract.md` §35 与 `docs/design/Hesio-UI原型设计说明.md` §9.27。本功能仅提供在线单向通知，不提供离线/邮件/短信推送、跨实例总线、事件持久化重放或业务数据变更的通用订阅；`SSE` 只是当前单实例内的实时加速，不是消息队列或推送服务；进入页面加载和手动刷新对账仍然可用。
+
+### 浏览器历史与页内导航
+
+- **平级切换只保留一个应用条目**：`web/src/router/index.js` 在路由历史层统一分流。工作台切换项目或筛选、侧栏功能入口、六个项目视图、全局搜索与通知面板、设置及工作区之间的切换覆盖当前历史条目，不在浏览器历史中逐页堆积。URL 仍随页面和项目上下文同步更新，刷新、收藏和复制地址不受影响。
+- **下钻保留后退返回来源**：从列表真正进入事项详情（`/item/:itemId`）或资料详情（`/resources/:resourceId`）仍新增一条历史记录，浏览器后退可回到来源列表，前进可重新打开同一详情；旧式讨论、变更详情路径也按详情处理。平级页面的链接、程序式 `router.push` 与菜单导航共用同一策略，不需要各页面分别记忆。
+- **验收**：真实无头 Chrome 完成工作台/项目上下文回归 **55/55 PASS**；浏览器历史专项 **39/39 PASS**，覆盖 17 次平级切换不增加中间条目、历史标题更新、事项详情新增记录以及后退恢复列表、前进恢复详情，过程无运行时异常。
 
 ## 文档
 

@@ -1,0 +1,5 @@
+# The web build context only needs the host-built static site and nginx config.
+*
+!dist/
+!dist/**
+!nginx.docker.conf
