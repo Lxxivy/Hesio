@@ -106,7 +106,9 @@ DOCKER.md                   Docker 使用、配置与排错
 | [API 契约](docs/design/api-contract.md) | 接口、字段、错误码、权限与兼容边界 |
 | [UI 原型设计说明](docs/design/Hesio-UI原型设计说明.md) | 页面结构、交互规则与界面约定 |
 | [验证报告](docs/design/verification.md) | 自动化与真实浏览器验证结果 |
-| [测试文档](docs/testing/) | 系统测试说明、测试报告（Word / PDF） |
+| [测试用例文档](docs/testing/Hesio测试用例文档v1.0.docx) | 按模板 04 编写的 78 条完整用例，逐条一页（[PDF](docs/testing/Hesio测试用例文档v1.0.pdf)） |
+| [系统测试报告](docs/testing/Hesio系统测试报告v1.0.docx) | 八个正式测试项的执行结果、证据与结论（[PDF](docs/testing/Hesio系统测试报告v1.0.pdf)） |
+| [测试执行记录工作簿](docs/testing/Hesio测试执行记录工作簿v1.0.xlsx) | 与测试用例、报告配套的逐项执行台账 |
 | [Docker 指南](DOCKER.md) | 离线包、镜像构建、配置、数据卷与排错 |
 | [部署手册](docs/design/deploy.md) | 单机部署、反向代理与运维 |
 
