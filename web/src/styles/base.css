@@ -43,7 +43,8 @@ button {
   cursor: pointer;
 }
 
-input,
+/* 仅重置文本类输入控件；复选框和单选框需要保留浏览器原生外观与可访问状态。 */
+input:not([type="checkbox"]):not([type="radio"]),
 textarea,
 select {
   font: inherit;

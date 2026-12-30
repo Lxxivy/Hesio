@@ -399,9 +399,12 @@ async function submit() {
 }
 
 .remember input {
+  flex: 0 0 auto;
   width: 14px;
   height: 14px;
+  margin: 0;
   accent-color: var(--brand);
+  cursor: pointer;
 }
 
 .form-error {

@@ -1568,7 +1568,7 @@ async function submitBatchEdit() {
   margin: 0;
   vertical-align: middle;
   cursor: pointer;
-  /* base.css 对所有 input 重置了 appearance，复选框须显式恢复原生控件外观，否则勾选框不可见 */
+  /* 显式保留原生复选框外观，确保全选、半选与禁用状态一致。 */
   appearance: auto;
   -webkit-appearance: auto;
   accent-color: var(--brand);
