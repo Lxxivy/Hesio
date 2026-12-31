@@ -25,12 +25,17 @@ public class AiSettingsService {
     public static final int DEFAULT_INTERVAL_MINUTES = 30;
     public static final List<Integer> INTERVAL_OPTIONS = List.of(15, 30, 60, 120, 360, 1440);
 
-    public record ResolvedProvider(String provider, String baseUrl, String model, String apiKey) {}
+    public record ResolvedProvider(String provider, String baseUrl, String model, String apiKey, boolean personal) {
+        public ResolvedProvider(String provider, String baseUrl, String model, String apiKey) {
+            this(provider, baseUrl, model, apiKey, false);
+        }
+    }
 
     private final JdbcTemplate jdbc;
     private final AuditService audit;
     private final AiCrypto crypto;
     private final AiClient client;
+    private final UserAiKeysService userKeys;
 
     @Value("${hesio.ai.official.base-url:https://api.deepseek.com/v1}")
     private String officialBaseUrl;
@@ -41,11 +46,13 @@ public class AiSettingsService {
     @Value("${hesio.ai.official.model:deepseek-chat}")
     private String officialModel;
 
-    public AiSettingsService(JdbcTemplate jdbc, AuditService audit, AiCrypto crypto, AiClient client) {
+    public AiSettingsService(JdbcTemplate jdbc, AuditService audit, AiCrypto crypto, AiClient client,
+                             UserAiKeysService userKeys) {
         this.jdbc = jdbc;
         this.audit = audit;
         this.crypto = crypto;
         this.client = client;
+        this.userKeys = userKeys;
     }
 
     public String officialBaseUrl() {
@@ -78,13 +85,30 @@ public class AiSettingsService {
         String provider = hasRow ? Json.str(row.get("provider")) : "official";
         boolean autoEnabled = hasRow && Json.bool(row.get("auto_enabled"));
         int interval = hasRow ? Json.integer(row.get("interval_minutes"), DEFAULT_INTERVAL_MINUTES) : DEFAULT_INTERVAL_MINUTES;
-        String baseUrl = hasRow ? Json.str(row.get("base_url")) : null;
-        String model = hasRow ? Json.str(row.get("model")) : null;
-        String keyPlain = hasRow ? crypto.decrypt(Json.str(row.get("api_key_enc"))) : null;
+        String personalKeyId = hasRow ? trimToNull(row.get("user_ai_key_id")) : null;
+        Map<String, Object> personalKey = personalKeyId == null ? null : userKeys.findRow(personalKeyId);
+        boolean usesPersonal = "custom".equals(provider) && personalKeyId != null;
+        String baseUrl;
+        String model;
+        String keyPlain;
+        if (usesPersonal) {
+            baseUrl = personalKey == null ? null : trimToNull(personalKey.get("base_url"));
+            model = personalKey == null ? null : trimToNull(personalKey.get("model"));
+            keyPlain = userKeys.decrypt(personalKey);
+        } else {
+            baseUrl = hasRow ? Json.str(row.get("base_url")) : null;
+            model = hasRow ? Json.str(row.get("model")) : null;
+            keyPlain = hasRow ? crypto.decrypt(Json.str(row.get("api_key_enc"))) : null;
+        }
+        String keySource = usesPersonal ? "personal" : ("custom".equals(provider) ? "custom" : "official");
 
         LinkedHashMap<String, Object> m = new LinkedHashMap<>();
         m.put("projectId", projectId);
         m.put("provider", provider == null ? "official" : provider);
+        m.put("keySource", keySource);
+        m.put("personalKeyId", usesPersonal ? personalKeyId : null);
+        m.put("personalKeyName", usesPersonal && personalKey != null ? personalKey.get("name") : null);
+        m.put("personalKeyAvailable", usesPersonal && personalKey != null);
         m.put("autoEnabled", autoEnabled);
         m.put("intervalMinutes", interval);
         m.put("baseUrl", baseUrl == null ? "" : baseUrl);
@@ -114,6 +138,14 @@ public class AiSettingsService {
     public ResolvedProvider resolveProvider(Map<String, Object> settingsRow) {
         String provider = settingsRow == null ? "official" : Json.str(settingsRow.get("provider"));
         if ("custom".equals(provider)) {
+            String personalKeyId = settingsRow == null ? null : trimToNull(settingsRow.get("user_ai_key_id"));
+            if (personalKeyId != null) {
+                Map<String, Object> key = userKeys.findRow(personalKeyId);
+                if (key == null) return new ResolvedProvider("custom", null, null, null, true);
+                String keyUrl = trimToNull(key.get("base_url"));
+                return new ResolvedProvider("custom", keyUrl == null ? null : UserAiKeysService.stripSlash(keyUrl),
+                        trimToNull(key.get("model")), userKeys.decrypt(key), true);
+            }
             String baseUrl = trimToNull(settingsRow.get("base_url"));
             return new ResolvedProvider("custom", baseUrl == null ? null : stripSlash(baseUrl),
                     trimToNull(settingsRow.get("model")),
@@ -127,10 +159,13 @@ public class AiSettingsService {
     }
 
     public static String notConfiguredMessage(ResolvedProvider p) {
+        if (p != null && p.personal()) {
+            return "所选个人 API 密钥不可用或已删除，请项目负责人在 AI 设置中重新选择或更新密钥";
+        }
         if (p != null && "custom".equals(p.provider())) {
             return "自定义 API 配置不完整，请在 AI 设置中补全 Base URL、模型与 API Key";
         }
-        return "官方 AI 尚未配置，请联系管理员设置 HESIO_AI_OFFICIAL_API_KEY，或改用自定义 API";
+        return "官方 AI 尚未配置，请联系管理员设置 HESIO_AI_OFFICIAL_API_KEY，或改用个人密钥/自定义 API";
     }
 
     public Map<String, Object> saveSettings(Map<String, Object> project, AuthUser actor, Map<String, Object> body, String ip) {
@@ -145,11 +180,15 @@ public class AiSettingsService {
         String model = row == null ? null : Json.str(row.get("model"));
         String enc = row == null ? null : Json.str(row.get("api_key_enc"));
         String plain = crypto.decrypt(enc);
+        String personalKeyId = row == null ? null : trimToNull(row.get("user_ai_key_id"));
 
+        String requestedProvider = null;
         if (body.containsKey("provider")) {
             String p = body.get("provider") == null ? null : String.valueOf(body.get("provider")).trim();
-            if (!"official".equals(p) && !"custom".equals(p)) throw ApiException.badRequest("provider 只能是 official 或 custom");
-            provider = p;
+            if (!"official".equals(p) && !"custom".equals(p) && !"personal".equals(p)) {
+                throw ApiException.badRequest("provider 只能是 official、personal 或 custom");
+            }
+            requestedProvider = p;
         }
         if (body.containsKey("autoEnabled")) {
             Object v = body.get("autoEnabled");
@@ -191,7 +230,39 @@ public class AiSettingsService {
             }
         }
         if (baseUrl != null) baseUrl = stripSlash(baseUrl);
-        if ("custom".equals(provider)) {
+
+        // provider=personal 是面向界面的逻辑来源；落库仍用 CHECK 允许的 custom，
+        // 并通过 user_ai_key_id 指向个人密钥库中的一行。旧的官方/自定义配置完全兼容。
+        boolean choosePersonal = "personal".equals(requestedProvider);
+        String chosenKeyId = null;
+        if (choosePersonal || body.containsKey("personalKeyId")) {
+            Object rawKey = body.get("personalKeyId");
+            chosenKeyId = rawKey == null ? null : trimToNull(rawKey);
+            if (chosenKeyId == null && choosePersonal && !body.containsKey("personalKeyId")) {
+                chosenKeyId = personalKeyId; // 显式 personal 且未传 ID 时沿用已保存绑定
+            }
+            if (chosenKeyId != null) choosePersonal = true;
+            else if (choosePersonal) throw ApiException.badRequest("请选择要使用的个人 API 密钥");
+            else if (requestedProvider == null) throw ApiException.badRequest("请选择个人 API 密钥，或切换为官方 AI / 自定义 API");
+        }
+        if (choosePersonal) {
+            if (chosenKeyId == null) throw ApiException.badRequest("请选择要使用的个人 API 密钥");
+            if (!userKeys.isOwnedBy(actor.id, chosenKeyId)) {
+                throw ApiException.badRequest("所选个人 API 密钥不存在或不属于当前账号，请重新选择");
+            }
+            provider = "custom";
+            personalKeyId = chosenKeyId;
+            // 绑定个人密钥后不再保留项目级明文/旧密文，避免切换来源时误用旧凭据。
+            baseUrl = null;
+            model = null;
+            plain = null;
+            enc = null;
+        } else if (requestedProvider != null) {
+            provider = requestedProvider;
+            personalKeyId = null;
+        }
+        boolean usesPersonal = "custom".equals(provider) && personalKeyId != null;
+        if ("custom".equals(provider) && !usesPersonal) {
             if (baseUrl == null || baseUrl.isEmpty()) throw ApiException.badRequest("请填写自定义 API 的 Base URL");
             if (model == null || model.isEmpty()) throw ApiException.badRequest("请填写自定义 API 的模型名称");
             if (plain == null || plain.isEmpty()) throw ApiException.badRequest("请填写自定义 API 的 API Key");
@@ -201,12 +272,12 @@ public class AiSettingsService {
         String storedBase = baseUrl == null ? null : (baseUrl.length() > 500 ? baseUrl.substring(0, 500) : baseUrl);
         if (row == null) {
             jdbc.update("INSERT INTO ai_settings (project_id, provider, auto_enabled, interval_minutes, base_url, model, api_key_enc, "
-                            + "updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    projectId, provider, autoEnabled ? 1 : 0, interval, storedBase, model, enc, actor.id, now, now);
+                            + "user_ai_key_id, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    projectId, provider, autoEnabled ? 1 : 0, interval, storedBase, model, enc, personalKeyId, actor.id, now, now);
         } else {
             jdbc.update("UPDATE ai_settings SET provider = ?, auto_enabled = ?, interval_minutes = ?, base_url = ?, model = ?, "
-                            + "api_key_enc = ?, updated_by = ?, updated_at = ? WHERE project_id = ?",
-                    provider, autoEnabled ? 1 : 0, interval, storedBase, model, enc, actor.id, now, projectId);
+                            + "api_key_enc = ?, user_ai_key_id = ?, updated_by = ?, updated_at = ? WHERE project_id = ?",
+                    provider, autoEnabled ? 1 : 0, interval, storedBase, model, enc, personalKeyId, actor.id, now, projectId);
         }
 
         Map<String, Object> after = getSettingsDto(projectId);
@@ -227,11 +298,31 @@ public class AiSettingsService {
         Map<String, Object> row = settingsRow(projectId);
         ResolvedProvider saved = resolveProvider(row);
 
-        String provider = body.get("provider") == null ? saved.provider() : String.valueOf(body.get("provider")).trim();
-        if (!"official".equals(provider) && !"custom".equals(provider)) throw ApiException.badRequest("provider 只能是 official 或 custom");
-
+        String requested = trimToNull(body.get("provider"));
+        if (requested != null && !"official".equals(requested) && !"custom".equals(requested) && !"personal".equals(requested)) {
+            throw ApiException.badRequest("provider 只能是 official、personal 或 custom");
+        }
+        String bodyKeyId = trimToNull(body.get("personalKeyId"));
+        boolean personalRequest = "personal".equals(requested)
+                || (bodyKeyId != null && (requested == null || "custom".equals(requested)))
+                || (requested == null && saved.personal());
         ResolvedProvider cfg;
-        if ("custom".equals(provider)) {
+        if (personalRequest) {
+            String selected = bodyKeyId;
+            if (selected == null && (requested == null || "personal".equals(requested)) && row != null) {
+                selected = trimToNull(row.get("user_ai_key_id"));
+            }
+            if (selected == null) throw ApiException.badRequest("请选择要测试的个人 API 密钥");
+            if (!userKeys.isOwnedBy(actor.id, selected)) {
+                throw ApiException.badRequest("所选个人 API 密钥不存在或不属于当前账号，请重新选择");
+            }
+            Map<String, Object> key = userKeys.findRow(selected);
+            if (key == null) throw ApiException.badRequest("所选个人 API 密钥不存在或已被删除，请重新选择");
+            String baseUrl = trimToNull(key.get("base_url"));
+            cfg = new ResolvedProvider("custom", baseUrl == null ? null : stripSlash(baseUrl),
+                    trimToNull(key.get("model")), userKeys.decrypt(key), true);
+            if (!isConfigured(cfg)) throw ApiException.badRequest("所选个人 API 密钥不完整或无法解密，请更新密钥后再测试");
+        } else if ("custom".equals(requested == null ? saved.provider() : requested)) {
             String baseUrl = trimToNull(body.get("baseUrl"));
             if (baseUrl == null) baseUrl = row == null ? null : trimToNull(row.get("base_url"));
             String model = trimToNull(body.get("model"));
@@ -255,6 +346,7 @@ public class AiSettingsService {
             LinkedHashMap<String, Object> out = new LinkedHashMap<>();
             out.put("ok", true);
             out.put("provider", cfg.provider());
+            out.put("keySource", cfg.personal() ? "personal" : cfg.provider());
             out.put("model", cfg.model());
             out.put("latencyMs", (int) Math.min(Integer.MAX_VALUE, System.currentTimeMillis() - started));
             out.put("reply", res.content.trim().length() > 40 ? res.content.trim().substring(0, 40) : res.content.trim());

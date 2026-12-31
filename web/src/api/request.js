@@ -137,12 +137,14 @@ async function httpRequest(path, options) {
  * @param {any} [options.body] 请求体（FormData 或可 JSON 序列化对象）
  * @param {boolean} [options.authRedirect=true] 401 时是否自动跳登录
  * @param {boolean} [options.silent=false] 是否抑制全局错误条
+ * @param {boolean} [options.loading=true] 是否计入全站顶部加载条（后台静默刷新传 false）
  * @returns {Promise<any>}
  */
 export async function request(path, options = {}) {
-  const opts = { method: 'GET', authRedirect: true, silent: false, ...options }
+  const opts = { method: 'GET', authRedirect: true, silent: false, loading: true, ...options }
+  const trackLoading = opts.loading !== false
 
-  if (typeof hooks.onRequestStart === 'function') hooks.onRequestStart()
+  if (trackLoading && typeof hooks.onRequestStart === 'function') hooks.onRequestStart()
   try {
     return await httpRequest(path, opts)
   } catch (error) {
@@ -156,7 +158,7 @@ export async function request(path, options = {}) {
     if (!opts.silent && typeof hooks.onError === 'function') hooks.onError(apiError)
     throw apiError
   } finally {
-    if (typeof hooks.onRequestEnd === 'function') hooks.onRequestEnd()
+    if (trackLoading && typeof hooks.onRequestEnd === 'function') hooks.onRequestEnd()
   }
 }
 

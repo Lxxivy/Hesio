@@ -17,6 +17,7 @@ import { useToast } from '@/composables/useToast'
 import { useProjectContext } from '@/composables/useProjectContext'
 import { getProject, listProjects } from '@/api/projects'
 import { listDiscussions } from '@/api/discussions'
+import { listAiKeys } from '@/api/aiKeys'
 import {
   approveProposal,
   extractDiscussion,
@@ -81,6 +82,7 @@ function intervalLabel(minutes) {
   return `每 ${m} 分钟`
 }
 function providerLabel(p) {
+  if (p === 'personal') return '个人密钥'
   return p === 'custom' ? '自定义 API' : '官方 AI'
 }
 function runStatusLabel(status) {
@@ -132,6 +134,7 @@ const members = computed(() => (Array.isArray(project.value?.members) ? project.
 // ---------------- 设置表单 ----------------
 const settingsForm = reactive({
   provider: 'official',
+  personalKeyId: '',
   autoEnabled: false,
   intervalMinutes: 30,
   baseUrl: '',
@@ -141,9 +144,16 @@ const settingsForm = reactive({
 const savingSettings = ref(false)
 const testing = ref(false)
 const testResult = ref(null)
+const aiKeys = ref([])
+const aiKeysLoading = ref(false)
+const aiKeysError = ref('')
+const selectedPersonalKey = computed(() => aiKeys.value.find((k) => k.id === settingsForm.personalKeyId) || null)
 
 function applySettingsToForm(st) {
-  settingsForm.provider = st?.provider === 'custom' ? 'custom' : 'official'
+  settingsForm.provider = st?.keySource === 'personal' || st?.personalKeyId
+    ? 'personal'
+    : (st?.provider === 'custom' ? 'custom' : 'official')
+  settingsForm.personalKeyId = st?.keySource === 'personal' ? (st.personalKeyId || '') : ''
   settingsForm.autoEnabled = !!st?.autoEnabled
   settingsForm.intervalMinutes = Number(st?.intervalMinutes) || 30
   settingsForm.baseUrl = st?.baseUrl || ''
@@ -225,19 +235,27 @@ function toggleReject(p) {
 
 // ---------------- 提示 ----------------
 const extractHint = computed(() => {
-  const provider = settings.value?.provider === 'custom' ? '自定义 API' : '官方 AI'
+  const st = settings.value
+  const provider = st?.keySource === 'personal'
+    ? `你的个人密钥「${st.personalKeyName || '已绑定'}」`
+    : (st?.provider === 'custom' ? '自定义 API' : '官方 AI')
   return `使用${provider}分析所选讨论的最近消息。提取出的任务、问题、里程碑或决策先生成待审核建议，由负责人确认后才创建正式事项。`
 })
 
 const providerBlocked = computed(() => {
   const st = settings.value
   if (!st) return ''
+  if (st.keySource === 'personal') {
+    if (!st.personalKeyId) return '尚未选择个人 API 密钥，请负责人在 AI 设置中选择并保存。'
+    if (st.personalKeyAvailable === false) return '所选个人 API 密钥不可用或已删除，请重新选择或更新密钥。'
+    return ''
+  }
   if (st.provider === 'official') {
-    if (st.official && st.official.configured === false) return '官方 AI 尚未配置，请联系管理员或改用自定义 API。'
+    if (st.official && st.official.configured === false) return '官方 AI 尚未配置，请联系管理员或改用个人密钥／自定义 API。'
     if (wallet.value && Number(wallet.value.credits) <= 0) {
       return wallet.value.plan === 'pro'
-        ? '官方额度已用完，下期续期后恢复，或改用自定义 API。'
-        : '官方额度已用完，可开通专业版或改用自定义 API。'
+        ? '官方额度已用完，下期续期后恢复，或改用个人密钥／自定义 API。'
+        : '官方额度已用完，可开通专业版或改用个人密钥／自定义 API。'
     }
   }
   return ''
@@ -250,10 +268,24 @@ let loadSeq = 0
 
 async function loadWallet() {
   try {
-    wallet.value = await getAiWallet({ silent: true })
+    wallet.value = await getAiWallet({ silent: true, loading: false })
     walletError.value = ''
   } catch (e) {
     walletError.value = e?.message || '读取官方额度失败'
+  }
+}
+
+async function loadPersonalKeys() {
+  if (!isOwner.value || aiKeysLoading.value) return
+  aiKeysLoading.value = true
+  aiKeysError.value = ''
+  try {
+    const res = await listAiKeys({ silent: true, loading: false })
+    aiKeys.value = Array.isArray(res?.items) ? res.items : []
+  } catch (e) {
+    aiKeysError.value = e?.message || '个人 AI 密钥加载失败'
+  } finally {
+    aiKeysLoading.value = false
   }
 }
 
@@ -294,6 +326,7 @@ function resetForProject() {
   extractError.value = ''
   lastRun.value = null
   testResult.value = null
+  aiKeysError.value = ''
 }
 
 async function loadProject() {
@@ -304,11 +337,11 @@ async function loadProject() {
   pageError.value = ''
   try {
     const [detail, st, prop, run, ds] = await Promise.all([
-      getProject(pid, { silent: true }),
-      getAiSettings(pid, { silent: true }),
-      listAiProposals(pid, {}, { silent: true }),
-      listAiRuns(pid, { limit: 30 }, { silent: true }),
-      listDiscussions({ project: pid, pageSize: 100 }, { silent: true }),
+      getProject(pid, { silent: true, loading: false }),
+      getAiSettings(pid, { silent: true, loading: false }),
+      listAiProposals(pid, {}, { silent: true, loading: false }),
+      listAiRuns(pid, { limit: 30 }, { silent: true, loading: false }),
+      listDiscussions({ project: pid, pageSize: 100 }, { silent: true, loading: false }),
     ])
     if (seq !== loadSeq) return
     project.value = detail
@@ -318,6 +351,7 @@ async function loadProject() {
     runs.value = Array.isArray(run?.items) ? run.items : []
     discussions.value = Array.isArray(ds?.items) ? ds.items : []
     ensureSelectedDiscussion()
+    if (detail?.role === 'owner') loadPersonalKeys()
   } catch (e) {
     if (seq !== loadSeq) return
     pageError.value = e?.message || '加载 AI 提取数据失败'
@@ -332,9 +366,9 @@ async function refreshAll() {
   if (!pid) return
   try {
     const [prop, run, st] = await Promise.all([
-      listAiProposals(pid, {}, { silent: true }),
-      listAiRuns(pid, { limit: 30 }, { silent: true }),
-      getAiSettings(pid, { silent: true }),
+      listAiProposals(pid, {}, { silent: true, loading: false }),
+      listAiRuns(pid, { limit: 30 }, { silent: true, loading: false }),
+      getAiSettings(pid, { silent: true, loading: false }),
     ])
     if (pid !== projectId.value) return
     applyProposals(prop)
@@ -343,7 +377,7 @@ async function refreshAll() {
   } catch {
     // 静默刷新失败不打断当前操作，页面保留上一份数据
   }
-  loadWallet()
+  await loadWallet()
 }
 
 // ---------------- 同步 URL ----------------
@@ -382,7 +416,7 @@ async function runExtraction() {
   extractError.value = ''
   lastRun.value = null
   try {
-    const res = await extractDiscussion(projectId.value, selectedDiscussionId.value, { silent: true })
+    const res = await extractDiscussion(projectId.value, selectedDiscussionId.value, { silent: true, loading: false })
     lastRun.value = res?.run || null
     const n = Array.isArray(res?.proposals) ? res.proposals.length : 0
     if (n > 0) {
@@ -423,7 +457,7 @@ async function submitApprove() {
       dueDate: review.dueDate || null,
       acceptance: review.acceptance.split('\n').map((s) => s.trim()).filter(Boolean),
     }
-    const res = await approveProposal(review.id, payload, { silent: true })
+    const res = await approveProposal(review.id, payload, { silent: true, loading: false })
     const code = res?.item?.code || ''
     const itemTitle = res?.item?.title || title
     closeEditor()
@@ -443,7 +477,7 @@ async function submitReject() {
   try {
     const reason = review.rejectReason.trim()
     const payload = reason ? { reason } : {}
-    await rejectProposal(review.id, payload, { silent: true })
+    await rejectProposal(review.id, payload, { silent: true, loading: false })
     closeEditor()
     notifySuccess('已驳回这条建议')
     await refreshAll()
@@ -477,10 +511,16 @@ async function saveSettings() {
       testResult.value = { ok: false, text: '请填写自定义 API 的 API Key' }
       return
     }
+  } else if (provider === 'personal') {
+    if (!settingsForm.personalKeyId) {
+      testResult.value = { ok: false, text: '请选择一把已保存的个人 API 密钥' }
+      return
+    }
+    payload.personalKeyId = settingsForm.personalKeyId
   }
   savingSettings.value = true
   try {
-    const res = await saveAiSettings(projectId.value, payload, { silent: true })
+    const res = await saveAiSettings(projectId.value, payload, { silent: true, loading: false })
     if (res && typeof res === 'object') {
       settings.value = res
       applySettingsToForm(res)
@@ -504,8 +544,14 @@ async function testConnection() {
       body.model = settingsForm.model.trim()
       const key = settingsForm.apiKey.trim()
       if (key) body.apiKey = key
+    } else if (settingsForm.provider === 'personal') {
+      if (!settingsForm.personalKeyId) {
+        testResult.value = { ok: false, text: '请选择一把已保存的个人 API 密钥' }
+        return
+      }
+      body.personalKeyId = settingsForm.personalKeyId
     }
-    const res = await testAiProvider(projectId.value, body, { silent: true })
+    const res = await testAiProvider(projectId.value, body, { silent: true, loading: false })
     testResult.value = { ok: true, text: `连接成功 · ${res?.model || ''} · ${res?.latencyMs ?? 0} ms` }
   } catch (e) {
     testResult.value = { ok: false, text: e?.message || '连接测试失败' }
@@ -524,7 +570,7 @@ async function subscribe() {
   subscribing.value = true
   subscribeError.value = ''
   try {
-    const w = await subscribeAiPro('pro', { silent: true })
+    const w = await subscribeAiPro('pro', { silent: true, loading: false })
     if (w && typeof w === 'object') wallet.value = w
     confirmSubscribe.value = false
     notifySuccess('已开通专业版（演示环境模拟支付）')
@@ -558,7 +604,7 @@ onMounted(async () => {
   tab.value = paramToTab(route.query.tab)
   loadWallet()
   try {
-    const list = await listProjects({}, { silent: true })
+    const list = await listProjects({}, { silent: true, loading: false })
     projects.value = Array.isArray(list?.items) ? list.items : []
   } catch (e) {
     pageError.value = e?.message || '加载项目列表失败'
@@ -864,7 +910,7 @@ onMounted(async () => {
                 <span class="credit-total">每期 {{ wallet.monthlyCredits }} 次</span>
               </div>
               <p class="wallet-sub">
-                每分析一次讨论消耗 1 次官方额度，由项目负责人账户扣除；改用自定义 API 不消耗官方额度。
+                使用官方 AI 时，每分析一次讨论消耗 1 次官方额度，由项目负责人账户扣除；切换个人密钥或自定义 API 不消耗官方额度。
               </p>
 
               <template v-if="wallet.plan !== 'pro'">
@@ -933,6 +979,12 @@ onMounted(async () => {
               :disabled="!canManage"
                     @click="settingsForm.provider = 'custom'"
                   >自定义 API</button>
+                  <button
+                    type="button"
+                    :class="{ 'is-active': settingsForm.provider === 'personal' }"
+                    :disabled="!canManage"
+                    @click="settingsForm.provider = 'personal'"
+                  >个人密钥</button>
                 </div>
               </div>
 
@@ -946,11 +998,11 @@ onMounted(async () => {
                   </span>
                 </div>
                 <p v-if="settings.official && settings.official.configured === false" class="set-hint">
-                  服务端未设置 HESIO_AI_OFFICIAL_API_KEY，官方 AI 暂不可用，请改用自定义 API 或联系管理员。
+                  服务端未设置 HESIO_AI_OFFICIAL_API_KEY，官方 AI 暂不可用，请改用个人密钥、自定义 API 或联系管理员。
                 </p>
               </div>
 
-              <template v-else>
+              <template v-else-if="settingsForm.provider === 'custom'">
                 <div class="set-field">
                   <label class="label" for="ai-base">Base URL</label>
                   <input
@@ -995,6 +1047,62 @@ onMounted(async () => {
                   </p>
                 </div>
               </template>
+
+              <div v-else class="official-box personal-box">
+                <div class="set-field">
+                  <label class="label" for="ai-personal-key">个人 API 密钥</label>
+                  <div class="personal-key-row">
+                    <select
+                      id="ai-personal-key"
+                      v-model="settingsForm.personalKeyId"
+                      class="field"
+                      :disabled="!canManage || aiKeysLoading"
+                    >
+                      <option value="">{{ aiKeysLoading ? '正在读取密钥…' : '请选择已保存的个人密钥' }}</option>
+                      <option
+                        v-if="settingsForm.personalKeyId && !aiKeys.some((k) => k.id === settingsForm.personalKeyId)"
+                        :value="settingsForm.personalKeyId"
+                      >
+                        {{ settings.personalKeyName || '当前已绑定的密钥' }}{{ settings.personalKeyAvailable === false ? '（不可用）' : '' }}
+                      </option>
+                      <option v-for="k in aiKeys" :key="k.id" :value="k.id">
+                        {{ k.name }} · {{ k.model }}
+                      </option>
+                    </select>
+                    <router-link
+                      :to="{ path: '/settings', query: { section: 'ai-keys' } }"
+                      target="_blank"
+                      rel="noopener"
+                      class="btn btn--sm personal-manage-link"
+                    >管理密钥</router-link>
+                  </div>
+                  <p v-if="aiKeysError" class="set-hint personal-key-error">
+                    {{ aiKeysError }}
+                    <button type="button" class="personal-key-retry" @click="loadPersonalKeys">重试</button>
+                  </p>
+                  <p v-else-if="canManage && !aiKeysLoading && !aiKeys.length" class="set-hint">
+                    你还没有个人 API 密钥，<router-link :to="{ path: '/settings', query: { section: 'ai-keys' } }" target="_blank" rel="noopener">前往「设置 → 个人 AI 密钥」添加</router-link>。
+                  </p>
+                </div>
+
+                <template v-if="settingsForm.personalKeyId">
+                  <div class="kv"><span class="kv-k">密钥</span><span class="kv-v">{{ selectedPersonalKey?.name || settings.personalKeyName || '当前已绑定' }}</span></div>
+                  <div class="kv"><span class="kv-k">模型</span><span class="kv-v">{{ selectedPersonalKey?.model || settings.model || '—' }}</span></div>
+                  <div class="kv"><span class="kv-k">接口</span><span class="kv-v mono">{{ selectedPersonalKey?.baseUrl || settings.baseUrl || '—' }}</span></div>
+                  <p v-if="selectedPersonalKey" class="set-hint">
+                    密钥仅显示掩码 {{ selectedPersonalKey.apiKeyMasked }}；使用它分析不消耗官方额度，计费由该密钥所属服务商结算。
+                  </p>
+                  <p v-else-if="canManage && !aiKeysLoading && !aiKeysError && aiKeys.length" class="set-hint personal-key-error">
+                    原绑定的密钥已不在你的密钥库中，请重新选择并保存。
+                  </p>
+                </template>
+                <p v-else-if="!canManage || (!aiKeysLoading && aiKeys.length)" class="set-hint">
+                  选择一个属于你的 API 密钥后，项目将使用该密钥的服务、模型与额度；不再共享项目级自定义 API 配置。
+                </p>
+                <p v-if="canManage" class="set-hint">
+                  每位成员可添加多把密钥，分别用于不同成员或项目；切换密钥后请点击下方「保存设置」。
+                </p>
+              </div>
 
               <div class="set-sep"></div>
 
@@ -1759,6 +1867,52 @@ onMounted(async () => {
 .official-box .set-hint {
   margin-top: 2px;
   padding-bottom: 2px;
+}
+.personal-box {
+  gap: 1px;
+  padding-top: 10px;
+}
+.personal-box .set-field {
+  padding-bottom: 6px;
+}
+.personal-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.personal-key-row .field {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  font-size: 12.5px;
+}
+.personal-key-row .field:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.personal-manage-link {
+  flex: 0 0 auto;
+  height: 36px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.personal-key-error {
+  color: var(--warn-fg);
+  overflow-wrap: anywhere;
+}
+.personal-box .set-hint a {
+  color: var(--brand);
+}
+.personal-key-retry {
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
 }
 .kv-v.is-warn {
   color: var(--warn-fg);

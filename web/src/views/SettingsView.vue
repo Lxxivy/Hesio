@@ -20,6 +20,7 @@ import {
   restoreProjectBackupPackage,
 } from '@/api/data'
 import { changePassword, listSessions, revokeSession } from '@/api/auth'
+import { createAiKey, deleteAiKey, listAiKeys, updateAiKey } from '@/api/aiKeys'
 
 const route = useRoute()
 const router = useRouter()
@@ -66,6 +67,149 @@ const passwordBusy = ref(false)
 const passwordError = ref('')
 const passwordForm = ref({ currentPassword: '', newPassword: '', confirmPassword: '' })
 const passwordErrors = ref({})
+
+// ----- 个人 AI 密钥库：仅当前账号可见，可保存多个 OpenAI 兼容服务 -----
+const aiKeys = ref([])
+const aiKeysLoading = ref(false)
+const aiKeysError = ref('')
+const aiKeyActionError = ref('')
+const aiKeyDialogOpen = ref(false)
+const aiKeyDialogMode = ref('create')
+const aiKeySaving = ref(false)
+const aiKeyDialogError = ref('')
+const aiKeyErrors = ref({})
+const aiKeyDeleteId = ref('')
+const aiKeyDeleting = ref(false)
+const aiKeyForm = ref(emptyAiKeyForm())
+
+function emptyAiKeyForm() {
+  return { id: '', name: '', baseUrl: '', model: '', apiKey: '' }
+}
+
+function resetAiKeyDialog() {
+  aiKeyForm.value = emptyAiKeyForm()
+  aiKeyErrors.value = {}
+  aiKeyDialogError.value = ''
+  aiKeyDeleteId.value = ''
+}
+
+async function loadAiKeys(options = {}) {
+  const quiet = options.quiet === true
+  if (!quiet) aiKeysLoading.value = true
+  aiKeysError.value = ''
+  try {
+    const data = await listAiKeys({ silent: quiet || aiKeys.value.length > 0, loading: false })
+    aiKeys.value = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    aiKeysError.value = error?.message || '个人 AI 密钥加载失败，请稍后重试'
+  } finally {
+    aiKeysLoading.value = false
+  }
+}
+
+function openCreateAiKey() {
+  resetAiKeyDialog()
+  aiKeyDialogMode.value = 'create'
+  aiKeyDialogOpen.value = true
+}
+
+function openEditAiKey(key) {
+  resetAiKeyDialog()
+  aiKeyDialogMode.value = 'edit'
+  aiKeyForm.value = {
+    id: key.id,
+    name: key.name || '',
+    baseUrl: key.baseUrl || '',
+    model: key.model || '',
+    apiKey: '',
+  }
+  aiKeyDialogOpen.value = true
+}
+
+function closeAiKeyDialog() {
+  if (aiKeySaving.value) return
+  aiKeyDialogOpen.value = false
+  resetAiKeyDialog()
+}
+
+function validateAiKeyForm() {
+  const form = aiKeyForm.value
+  const errors = {}
+  const name = String(form.name || '').trim()
+  const baseUrl = String(form.baseUrl || '').trim()
+  const model = String(form.model || '').trim()
+  const apiKey = String(form.apiKey || '').trim()
+  if (!name) errors.name = '请填写密钥名称'
+  else if (name.length > 80) errors.name = '密钥名称不能超过 80 个字符'
+  if (!baseUrl) errors.baseUrl = '请填写 API 地址'
+  else {
+    try {
+      const parsed = new URL(baseUrl)
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('protocol')
+      if (baseUrl.length > 500) throw new Error('length')
+    } catch {
+      errors.baseUrl = '请输入以 http:// 或 https:// 开头的有效 API 地址'
+    }
+  }
+  if (!model) errors.model = '请填写默认模型'
+  else if (model.length > 200) errors.model = '模型名称不能超过 200 个字符'
+  if (aiKeyDialogMode.value === 'create' && !apiKey) errors.apiKey = '请填写 API Key'
+  else if (apiKey.length > 500) errors.apiKey = 'API Key 不能超过 500 个字符'
+  aiKeyErrors.value = errors
+  return {
+    valid: Object.keys(errors).length === 0,
+    name,
+    baseUrl: baseUrl.replace(/\/+$/, ''),
+    model,
+    apiKey,
+  }
+}
+
+async function submitAiKey() {
+  if (aiKeySaving.value) return
+  const checked = validateAiKeyForm()
+  if (!checked.valid) return
+  const payload = { name: checked.name, baseUrl: checked.baseUrl, model: checked.model }
+  if (checked.apiKey) payload.apiKey = checked.apiKey
+  aiKeySaving.value = true
+  aiKeyDialogError.value = ''
+  try {
+    if (aiKeyDialogMode.value === 'edit') {
+      await updateAiKey(aiKeyForm.value.id, payload)
+      notifySuccess(`已更新密钥「${checked.name}」`)
+    } else {
+      await createAiKey(payload)
+      notifySuccess(`已保存密钥「${checked.name}」，可在 AI 设置或 AI 成员中绑定使用`)
+    }
+    aiKeyDialogOpen.value = false
+    resetAiKeyDialog()
+    await loadAiKeys({ quiet: true })
+  } catch (error) {
+    if (error?.code === 'ai_key_name_exists') {
+      aiKeyErrors.value = { ...aiKeyErrors.value, name: '已有同名密钥，请换一个名称' }
+    } else {
+      aiKeyDialogError.value = error?.message || '保存失败，请稍后重试'
+    }
+  } finally {
+    aiKeySaving.value = false
+  }
+}
+
+async function confirmDeleteAiKey(key) {
+  if (aiKeyDeleting.value) return
+  aiKeyDeleting.value = true
+  aiKeyActionError.value = ''
+  try {
+    await deleteAiKey(key.id)
+    aiKeyDeleteId.value = ''
+    notifySuccess(`已删除密钥「${key.name}」`)
+    await loadAiKeys({ quiet: true })
+  } catch (error) {
+    aiKeyActionError.value = error?.message || '删除失败，请稍后重试'
+  } finally {
+    aiKeyDeleting.value = false
+  }
+}
 
 function deviceLabel(agent) {
   const raw = String(agent || '').trim()
@@ -505,7 +649,9 @@ function scrollToSection() {
         ? document.getElementById('settings-appearance')
         : section === 'data'
           ? document.getElementById('settings-data')
-          : null
+          : section === 'ai-keys'
+            ? document.getElementById('settings-ai-keys')
+            : null
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
@@ -522,6 +668,7 @@ onMounted(async () => {
   }
   await loadDataProjects()
   await loadSecuritySessions()
+  await loadAiKeys()
 })
 </script>
 
@@ -762,6 +909,257 @@ onMounted(async () => {
           </ul>
         </div>
       </section>
+
+      <!-- 个人 AI 密钥库：AI 设置与 AI 成员从当前账号的密钥中选用 -->
+      <section id="settings-ai-keys" class="panel ai-keys-panel">
+        <header class="panel-head ai-keys-head">
+          <div class="ap-title ai-keys-title">
+            <h3 class="panel-title">个人 AI 密钥</h3>
+            <span class="ap-now">仅当前账号可见 · 可添加多个</span>
+          </div>
+          <div class="ai-keys-head-actions">
+            <span v-if="aiKeys.length" class="panel-note">已保存 {{ aiKeys.length }} 个</span>
+            <button
+              type="button"
+              class="btn btn--sm btn--primary ai-key-add"
+              :disabled="aiKeysLoading"
+              @click="openCreateAiKey"
+            >
+              <Icon name="plus" :size="14" />
+              添加密钥
+            </button>
+          </div>
+        </header>
+
+        <div class="panel-body ai-keys-body">
+          <p v-if="aiKeysError" class="ai-key-alert" role="alert">
+            <span>{{ aiKeysError }}</span>
+            <button type="button" class="ai-key-link" @click="loadAiKeys()">重新加载</button>
+          </p>
+          <p v-if="aiKeyActionError" class="ai-key-alert" role="alert">{{ aiKeyActionError }}</p>
+
+          <div v-if="aiKeysLoading && !aiKeys.length" class="ai-key-state">
+            <Icon name="refresh" :size="15" />
+            正在载入你的密钥…
+          </div>
+          <div v-else-if="!aiKeys.length && !aiKeysError" class="ai-key-state ai-key-empty">
+            <span class="ai-key-empty-icon"><Icon name="lock" :size="20" /></span>
+            <div>
+              <b>还没有个人 AI 密钥</b>
+              <p>添加一个或多个 OpenAI 兼容服务的密钥，之后在 AI 设置和 AI 成员中按需选用。</p>
+              <button type="button" class="btn btn--sm ai-key-empty-add" @click="openCreateAiKey">
+                <Icon name="plus" :size="14" />
+                添加第一个密钥
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="ai-key-grid">
+            <article
+              v-for="key in aiKeys"
+              :key="key.id"
+              class="ai-key-card"
+              :data-key-id="key.id"
+            >
+              <header class="ai-key-card-head">
+                <span class="ai-key-icon"><Icon name="lock" :size="16" /></span>
+                <div class="ai-key-name-wrap">
+                  <b class="ai-key-name">{{ key.name }}</b>
+                  <code class="ai-key-mask">{{ key.apiKeyMasked || '—' }}</code>
+                </div>
+              </header>
+
+              <dl class="ai-key-facts">
+                <div>
+                  <dt>API 地址</dt>
+                  <dd class="ai-key-url" :title="key.baseUrl">{{ key.baseUrl }}</dd>
+                </div>
+                <div>
+                  <dt>默认模型</dt>
+                  <dd><span class="ai-key-model">{{ key.model }}</span></dd>
+                </div>
+                <div>
+                  <dt>最近更新</dt>
+                  <dd>{{ formatSessionTime(key.updatedAt || key.createdAt) }}</dd>
+                </div>
+              </dl>
+
+              <div v-if="aiKeyDeleteId === key.id" class="ai-key-confirm" role="alertdialog" :aria-label="`删除密钥 ${key.name}`">
+                <p>删除后无法恢复；如果仍被 AI 设置或 AI 成员使用，需要先更换绑定。</p>
+                <div class="ai-key-confirm-actions">
+                  <button
+                    type="button"
+                    class="btn btn--sm ai-key-delete-danger"
+                    :disabled="aiKeyDeleting"
+                    @click="confirmDeleteAiKey(key)"
+                  >
+                    {{ aiKeyDeleting ? '正在删除…' : '确认删除' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost"
+                    :disabled="aiKeyDeleting"
+                    @click="aiKeyDeleteId = ''"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+              <footer v-else class="ai-key-card-foot">
+                <button
+                  type="button"
+                  class="btn btn--sm btn--ghost ai-key-edit"
+                  @click="openEditAiKey(key)"
+                >
+                  <Icon name="edit" :size="13" />
+                  编辑
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--sm btn--ghost ai-key-delete"
+                  :disabled="aiKeyDeleting"
+                  @click="aiKeyDeleteId = key.id; aiKeyActionError = ''"
+                >
+                  删除
+                </button>
+              </footer>
+            </article>
+          </div>
+        </div>
+
+        <footer class="panel-foot">
+          <Icon name="info" :size="13" />
+          <span>
+            密钥会加密保存在服务端，列表只显示掩码，不会回显明文。使用个人密钥调用 AI 时由你的服务账户结算，不消耗 Hesio 官方 AI 额度；员工账号不能进入此页管理人类成员的密钥。
+          </span>
+        </footer>
+      </section>
+
+      <Teleport to="body">
+        <div
+          v-if="aiKeyDialogOpen"
+          class="sec-dialog-backdrop"
+          @click.self="closeAiKeyDialog"
+        >
+          <section
+            class="sec-dialog ai-key-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ai-key-dialog-title"
+            @keydown.esc="closeAiKeyDialog"
+          >
+            <header class="sec-dialog-head">
+              <div class="sec-dialog-title">
+                <span class="sec-dialog-icon"><Icon name="lock" :size="18" /></span>
+                <div>
+                  <h3 id="ai-key-dialog-title">{{ aiKeyDialogMode === 'edit' ? '编辑 AI 密钥' : '添加 AI 密钥' }}</h3>
+                  <p>{{ aiKeyDialogMode === 'edit' ? '修改名称、地址或模型；不填写新 Key 则保留原密钥。' : '保存后可在 AI 设置或 AI 成员里选用这一项。' }}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="sec-dialog-close"
+                aria-label="关闭"
+                :disabled="aiKeySaving"
+                @click="closeAiKeyDialog"
+              >
+                <Icon name="x" :size="16" />
+              </button>
+            </header>
+
+            <form class="sec-form" novalidate @submit.prevent="submitAiKey">
+              <label class="sec-field" for="ai-key-name">
+                <span class="sec-label">密钥名称</span>
+                <input
+                  id="ai-key-name"
+                  v-model="aiKeyForm.name"
+                  class="sec-input"
+                  :class="{ 'has-error': aiKeyErrors.name }"
+                  type="text"
+                  maxlength="80"
+                  autocomplete="off"
+                  placeholder="例如：DeepSeek 工作账号 / 备用额度"
+                  :disabled="aiKeySaving"
+                />
+                <span v-if="aiKeyErrors.name" class="sec-field-error">{{ aiKeyErrors.name }}</span>
+              </label>
+
+              <label class="sec-field" for="ai-key-base-url">
+                <span class="sec-label">API 地址</span>
+                <input
+                  id="ai-key-base-url"
+                  v-model="aiKeyForm.baseUrl"
+                  class="sec-input"
+                  :class="{ 'has-error': aiKeyErrors.baseUrl }"
+                  type="url"
+                  maxlength="500"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="https://api.deepseek.com/v1"
+                  :disabled="aiKeySaving"
+                />
+                <span v-if="aiKeyErrors.baseUrl" class="sec-field-error">{{ aiKeyErrors.baseUrl }}</span>
+                <span v-else class="sec-hint">支持 OpenAI 兼容协议的服务地址；DeepSeek 可填写 https://api.deepseek.com/v1</span>
+              </label>
+
+              <label class="sec-field" for="ai-key-model">
+                <span class="sec-label">默认模型</span>
+                <input
+                  id="ai-key-model"
+                  v-model="aiKeyForm.model"
+                  class="sec-input"
+                  :class="{ 'has-error': aiKeyErrors.model }"
+                  type="text"
+                  maxlength="200"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="例如：deepseek-chat"
+                  :disabled="aiKeySaving"
+                />
+                <span v-if="aiKeyErrors.model" class="sec-field-error">{{ aiKeyErrors.model }}</span>
+                <span v-else class="sec-hint">在 AI 设置中可临时改用其他模型；AI 成员未单独指定时使用这里填写的默认模型。</span>
+              </label>
+
+              <label class="sec-field" for="ai-key-secret">
+                <span class="sec-label">API Key</span>
+                <input
+                  id="ai-key-secret"
+                  v-model="aiKeyForm.apiKey"
+                  class="sec-input"
+                  :class="{ 'has-error': aiKeyErrors.apiKey }"
+                  type="password"
+                  maxlength="500"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                  :placeholder="aiKeyDialogMode === 'edit' ? '留空则保留原密钥' : '粘贴服务商提供的 API Key'"
+                  :disabled="aiKeySaving"
+                />
+                <span v-if="aiKeyErrors.apiKey" class="sec-field-error">{{ aiKeyErrors.apiKey }}</span>
+                <span v-else class="sec-hint">
+                  {{ aiKeyDialogMode === 'edit' ? '出于安全考虑不回显明文；只有需要更换密钥时才填写。' : '只加密保存在服务端，保存后只显示掩码。' }}
+                </span>
+              </label>
+
+              <p v-if="aiKeyDialogError" class="sec-form-error" role="alert">{{ aiKeyDialogError }}</p>
+
+              <div class="sec-dialog-foot">
+                <button
+                  type="button"
+                  class="btn btn--sm btn--ghost"
+                  :disabled="aiKeySaving"
+                  @click="closeAiKeyDialog"
+                >
+                  取消
+                </button>
+                <button type="submit" class="btn btn--sm btn--primary ai-key-submit" :disabled="aiKeySaving">
+                  <Icon v-if="!aiKeySaving" name="check" :size="14" />
+                  {{ aiKeySaving ? '正在保存…' : aiKeyDialogMode === 'edit' ? '保存修改' : '保存密钥' }}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </Teleport>
 
       <div class="cols">
         <!-- 账号 -->
@@ -2101,6 +2499,307 @@ kbd {
   margin-top: 2px;
 }
 
+/* ----- 个人 AI 密钥库 ----- */
+.ai-keys-panel {
+  scroll-margin-top: 4px;
+}
+
+.ai-keys-head {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+
+.ai-keys-title {
+  flex-wrap: wrap;
+}
+
+.ai-keys-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ai-keys-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ai-keys-state,
+.ai-key-alert {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-md, 8px);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ai-key-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.ai-key-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ai-keys-body > .ai-key-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 26px 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-sunken);
+  color: var(--txt-3);
+  text-align: left;
+}
+
+.ai-key-empty {
+  justify-content: flex-start !important;
+  gap: 14px !important;
+  padding: 20px 22px !important;
+}
+
+.ai-key-empty-icon {
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.ai-key-empty b {
+  display: block;
+  color: var(--txt);
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.ai-key-empty p {
+  margin: 0 0 11px;
+  color: var(--txt-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.ai-key-empty-add {
+  color: var(--brand);
+}
+
+.ai-key-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ai-key-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-sunken);
+  overflow: hidden;
+  transition: border-color var(--dur-fast, 0.15s) ease;
+}
+
+.ai-key-card:hover {
+  border-color: var(--line-2, var(--brand));
+}
+
+.ai-key-card-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 15px 11px;
+  min-width: 0;
+}
+
+.ai-key-icon {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.ai-key-name-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ai-key-name {
+  max-width: 100%;
+  color: var(--txt);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ai-key-mask {
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg-card);
+  color: var(--txt-2, var(--txt-3));
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ai-key-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 3px 15px 12px;
+}
+
+.ai-key-facts > div {
+  display: grid;
+  grid-template-columns: 66px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ai-key-facts dt {
+  margin: 0;
+  color: var(--txt-3);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.ai-key-facts dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--txt-2, var(--txt));
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.ai-key-url {
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+  font-size: 11px !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-key-model {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--bg-card-2, var(--bg-card));
+  color: var(--txt);
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.ai-key-card-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: auto;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-card-2, var(--bg-card));
+}
+
+.ai-key-card-foot .btn {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.ai-key-delete:hover:not(:disabled) {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.ai-key-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 12px;
+  border-top: 1px solid var(--warn-line);
+  background: var(--warn-bg);
+}
+
+.ai-key-confirm p {
+  margin: 0;
+  color: var(--warn-fg);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.ai-key-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ai-key-delete-danger {
+  border-color: var(--warn-line);
+  background: var(--warn-fg);
+  color: var(--bg-card);
+}
+
+.ai-key-delete-danger:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.ai-key-dialog {
+  width: min(510px, 100%);
+}
+
+.ai-key-dialog .sec-input {
+  font-family: inherit;
+}
+
+.ai-key-dialog #ai-key-base-url,
+.ai-key-dialog #ai-key-model,
+.ai-key-dialog #ai-key-secret {
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+  font-size: 12px;
+}
+
 @media (max-width: 640px) {
   .data-select {
     min-width: 0;
@@ -2137,6 +2836,20 @@ kbd {
   .sec-form {
     padding-left: 16px;
     padding-right: 16px;
+  }
+  .ai-key-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ai-keys-head-actions {
+    width: 100%;
+  }
+  .ai-key-add {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .ai-key-empty {
+    align-items: flex-start;
+    padding: 16px !important;
   }
 }
 </style>

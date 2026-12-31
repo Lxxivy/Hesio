@@ -30,6 +30,21 @@ CREATE TABLE IF NOT EXISTS sessions (
   INDEX idx_sessions_expires (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+-- 个人 AI 密钥库：每个用户可保存多条命名的 OpenAI 兼容密钥。
+-- 密文由应用层用 AES-256-GCM 封装；API 只返回掩码，不保存/回显明文。
+CREATE TABLE IF NOT EXISTS user_ai_keys (
+  id            VARCHAR(64) PRIMARY KEY,
+  user_id       VARCHAR(64) NOT NULL,
+  name          VARCHAR(80) NOT NULL,
+  base_url      VARCHAR(500) NOT NULL,
+  model         VARCHAR(200) NOT NULL,
+  api_key_enc   TEXT NOT NULL,
+  created_at    VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  updated_at    VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
+  CONSTRAINT fk_user_ai_keys_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_user_ai_keys_user_name (user_id, name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE IF NOT EXISTS projects (
   id            VARCHAR(64) PRIMARY KEY,
   project_key   VARCHAR(32) NOT NULL UNIQUE,
@@ -349,12 +364,14 @@ CREATE TABLE IF NOT EXISTS project_agents (
   capabilities     TEXT,
   tools            VARCHAR(500),
   access_scope     VARCHAR(32) NOT NULL DEFAULT 'project' CHECK (access_scope IN ('project', 'analysis', 'readonly')),
+  user_ai_key_id   VARCHAR(64) NULL,
   created_by       VARCHAR(64),
   created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
   updated_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
   PRIMARY KEY (project_id, user_id),
   CONSTRAINT fk_project_agents_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-  CONSTRAINT fk_project_agents_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  CONSTRAINT fk_project_agents_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_project_agents_ai_key FOREIGN KEY (user_ai_key_id) REFERENCES user_ai_keys(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- ---------------------------------------------------------------------------
@@ -451,13 +468,15 @@ CREATE TABLE IF NOT EXISTS ai_settings (
   base_url         VARCHAR(500),
   model            VARCHAR(200),
   api_key_enc      TEXT,
+  user_ai_key_id   VARCHAR(64) NULL,
   last_run_at      VARCHAR(32),
   last_run_status  VARCHAR(16),
   last_error       VARCHAR(1000),
   updated_by       VARCHAR(64),
   created_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
   updated_at       VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ')),
-  CONSTRAINT fk_ai_settings_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  CONSTRAINT fk_ai_settings_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_ai_settings_ai_key FOREIGN KEY (user_ai_key_id) REFERENCES user_ai_keys(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS ai_runs (

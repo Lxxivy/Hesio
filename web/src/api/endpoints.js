@@ -116,6 +116,8 @@ export const endpoints = {
     reject: (proposalId) => `/ai/proposals/${seg(proposalId)}/reject`,
     wallet: () => '/ai/wallet',
     subscribe: () => '/ai/wallet/subscribe',
+    userKeys: () => '/me/ai-keys',
+    userKey: (keyId) => `/me/ai-keys/${seg(keyId)}`,
   },
 
   delegations: {

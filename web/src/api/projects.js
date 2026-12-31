@@ -61,8 +61,8 @@ export function removeProjectMember(projectId, userId) {
  * GET /api/projects/:id/items → { total, items, page, pageSize }。
  * 与全局 listItems({ projectId }) 等价，视图二选一即可。
  */
-export function listProjectItems(projectId, query = {}) {
-  return http.get(endpoints.projects.items(projectId), query)
+export function listProjectItems(projectId, query = {}, options = {}) {
+  return http.get(endpoints.projects.items(projectId), query, options)
 }
 
 /** GET /api/projects/:id/audit-logs（owner）→ 分页。 */

@@ -9,6 +9,7 @@ import com.hesio.common.AuditService;
 import com.hesio.common.AuthUser;
 import com.hesio.common.Ids;
 import com.hesio.common.Json;
+import com.hesio.api.ai.UserAiKeysService;
 import com.hesio.common.Serializers;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -44,11 +45,13 @@ public class AgentsService {
     private static final String AGENT_SELECT =
             "SELECT u.id, u.username, u.name, u.short_name, u.email, u.type, u.title, u.avatar_color,"
                     + " u.created_at, pa.role_title, pa.responsibilities, pa.capabilities, pa.tools,"
-                    + " pa.access_scope, pa.created_by, pa.created_at AS profile_created_at,"
+                    + " pa.access_scope, pa.user_ai_key_id, pa.created_by, pa.created_at AS profile_created_at,"
+                    + " k.name AS ai_key_name, k.model AS ai_key_model,"
                     + " pa.updated_at AS profile_updated_at"
                     + " FROM users u"
                     + " JOIN project_members pm ON pm.user_id = u.id"
                     + " LEFT JOIN project_agents pa ON pa.project_id = pm.project_id AND pa.user_id = u.id"
+                    + " LEFT JOIN user_ai_keys k ON k.id = pa.user_ai_key_id"
                     + " WHERE pm.project_id = ? AND u.type = 'agent'";
 
     private static final String[] AVATAR_COLORS = {"#6B8AFF", "#22C55E", "#F59E0B", "#A78BFA", "#EC4899", "#14B8A6"};
@@ -74,13 +77,15 @@ public class AgentsService {
     private final ItemsService items;
     private final NotificationsService notifications;
     private final AuditService audit;
+    private final UserAiKeysService userAiKeys;
 
     public AgentsService(JdbcTemplate jdbc, ItemsService items, NotificationsService notifications,
-                         AuditService audit) {
+                         AuditService audit, UserAiKeysService userAiKeys) {
         this.jdbc = jdbc;
         this.items = items;
         this.notifications = notifications;
         this.audit = audit;
+        this.userAiKeys = userAiKeys;
     }
 
     private static Map<String, Object> catalogItem(String id, String name, String description) {
@@ -199,6 +204,9 @@ public class AgentsService {
         dto.put("capabilities", parseStringList(row.get("capabilities")));
         dto.put("tools", parseStringList(row.get("tools")));
         dto.put("accessScope", row.get("access_scope") == null ? "project" : String.valueOf(row.get("access_scope")));
+        dto.put("apiKeyId", row.get("user_ai_key_id"));
+        dto.put("apiKeyName", row.get("ai_key_name"));
+        dto.put("apiKeyModel", row.get("ai_key_model"));
         dto.put("configured", row.get("profile_created_at") != null);
         dto.put("updatedAt", row.get("profile_updated_at"));
         Map<String, Object> st = new LinkedHashMap<>();
@@ -252,6 +260,7 @@ public class AgentsService {
         List<String> capabilities = new ArrayList<>();
         List<String> tools = new ArrayList<>();
         String accessScope = "project";
+        String apiKeyId = null;
 
         ProfileFields copy() {
             ProfileFields f = new ProfileFields();
@@ -261,6 +270,7 @@ public class AgentsService {
             f.capabilities = new ArrayList<>(capabilities);
             f.tools = new ArrayList<>(tools);
             f.accessScope = accessScope;
+            f.apiKeyId = apiKeyId;
             return f;
         }
     }
@@ -372,6 +382,17 @@ public class AgentsService {
                 f.accessScope = s;
             }
         }
+        if (create || input.containsKey("apiKeyId")) {
+            Object raw = input.get("apiKeyId");
+            if (raw == null) {
+                f.apiKeyId = null;
+            } else if (!(raw instanceof String s)) {
+                issues.add(issue("apiKeyId", "个人 API 密钥必须是字符串"));
+            } else {
+                String v = s.trim();
+                f.apiKeyId = v.isEmpty() ? null : v;
+            }
+        }
         return f;
     }
 
@@ -379,6 +400,9 @@ public class AgentsService {
     public Map<String, Object> createAgent(AuthUser actor, String projectId, Map<String, Object> input, String ip) {
         List<Map<String, Object>> issues = new ArrayList<>();
         ProfileFields f = readProfile(input, new ProfileFields(), true, issues);
+        if (f.apiKeyId != null && !userAiKeys.isOwnedBy(actor.id, f.apiKeyId)) {
+            issues.add(issue("apiKeyId", "所选个人 API 密钥不存在或不属于当前账号"));
+        }
         // 同一项目内不允许同名 AI 成员，避免负责人在委派下拉/成员卡/通知里无法区分
         if (issues.isEmpty() && nameTaken(projectId, f.name, null)) {
             issues.add(issue("name", "项目内已存在同名 AI 成员「" + f.name + "」，请换一个名称"));
@@ -399,9 +423,9 @@ public class AgentsService {
         jdbc.update("INSERT INTO project_members (project_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)",
                 projectId, id, now);
         jdbc.update("INSERT INTO project_agents (project_id, user_id, role_title, responsibilities, capabilities,"
-                        + " tools, access_scope, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + " tools, access_scope, user_ai_key_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 projectId, id, f.roleTitle, f.responsibilities, writeList(f.capabilities), writeList(f.tools),
-                f.accessScope, actor.id, now, now);
+                f.accessScope, f.apiKeyId, actor.id, now, now);
 
         audit.record(AuditEntry.of(actor.id, actor.name, "create", "新增 AI 协作成员：" + f.name)
                 .target("project_agent", id, f.name)
@@ -423,9 +447,13 @@ public class AgentsService {
         base.capabilities = parseStringList(row.get("capabilities"));
         base.tools = parseStringList(row.get("tools"));
         base.accessScope = row.get("access_scope") == null ? "project" : text(row.get("access_scope"));
+        base.apiKeyId = row.get("user_ai_key_id") == null ? null : text(row.get("user_ai_key_id"));
 
         List<Map<String, Object>> issues = new ArrayList<>();
         ProfileFields f = readProfile(input, base, false, issues);
+        if (f.apiKeyId != null && !userAiKeys.isOwnedBy(actor.id, f.apiKeyId)) {
+            issues.add(issue("apiKeyId", "所选个人 API 密钥不存在或不属于当前账号"));
+        }
         if (issues.isEmpty() && nameTaken(projectId, f.name, userId)) {
             issues.add(issue("name", "项目内已存在同名 AI 成员「" + f.name + "」，请换一个名称"));
         }
@@ -435,12 +463,13 @@ public class AgentsService {
         jdbc.update("UPDATE users SET name = ?, short_name = ?, title = ?, updated_at = ? WHERE id = ?",
                 f.name, shortNameOf(f.name), f.roleTitle, now, userId);
         jdbc.update("INSERT INTO project_agents (project_id, user_id, role_title, responsibilities, capabilities,"
-                        + " tools, access_scope, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                        + " tools, access_scope, user_ai_key_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                         + " ON DUPLICATE KEY UPDATE role_title = VALUES(role_title), responsibilities = VALUES(responsibilities),"
                         + " capabilities = VALUES(capabilities), tools = VALUES(tools), access_scope = VALUES(access_scope),"
+                        + " user_ai_key_id = VALUES(user_ai_key_id),"
                         + " updated_at = VALUES(updated_at)",
                 projectId, userId, f.roleTitle, f.responsibilities, writeList(f.capabilities), writeList(f.tools),
-                f.accessScope, actor.id, now, now);
+                f.accessScope, f.apiKeyId, actor.id, now, now);
 
         audit.record(AuditEntry.of(actor.id, actor.name, "update", "更新 AI 协作成员：" + f.name)
                 .target("project_agent", userId, f.name)

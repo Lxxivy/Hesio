@@ -56,6 +56,7 @@ public class DatabaseInitializer {
         migrateAgentDelegationChecks();
         migrateAuditActionCheck();
         migrateDepartmentAssignmentColumns();
+        migrateUserAiKeyColumns();
         createTriggers();
         if (seedEnabled) seedIfEmpty();
     }
@@ -455,6 +456,37 @@ public class DatabaseInitializer {
             jdbc.execute("ALTER TABLE department_assignments ADD CONSTRAINT " + name
                     + " FOREIGN KEY (" + column + ") REFERENCES users(id)");
             log.info("migrated department_assignments: added foreign key {}", name);
+        }
+    }
+
+    /**
+     * 个人 AI 密钥库与项目 AI / AI 员工的可选绑定。新库 schema.sql 已包含；
+     * 旧库先幂等补列（保留已有官方与自定义 API 设置），再补 ON DELETE SET NULL 外键。
+     */
+    private void migrateUserAiKeyColumns() {
+        for (String table : new String[]{"project_agents", "ai_settings"}) {
+            Integer exists = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                            + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'user_ai_key_id'",
+                    Integer.class, table);
+            if (exists == null || exists == 0) {
+                jdbc.execute("ALTER TABLE " + table + " ADD COLUMN user_ai_key_id VARCHAR(64) NULL");
+                log.info("migrated {}: added user_ai_key_id column", table);
+            }
+        }
+        ensureUserAiKeyForeignKey("fk_project_agents_ai_key", "project_agents");
+        ensureUserAiKeyForeignKey("fk_ai_settings_ai_key", "ai_settings");
+    }
+
+    private void ensureUserAiKeyForeignKey(String name, String table) {
+        Integer exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS"
+                        + " WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ?",
+                Integer.class, table, name);
+        if (exists == null || exists == 0) {
+            jdbc.execute("ALTER TABLE " + table + " ADD CONSTRAINT " + name
+                    + " FOREIGN KEY (user_ai_key_id) REFERENCES user_ai_keys(id) ON DELETE SET NULL");
+            log.info("migrated {}: added foreign key {}", table, name);
         }
     }
 

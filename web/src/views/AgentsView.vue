@@ -26,6 +26,7 @@ import {
   acceptDelegation,
   returnDelegation,
 } from '@/api/agents'
+import { listAiKeys } from '@/api/aiKeys'
 import { notifyError, notifySuccess } from '@/composables/useToast'
 import { useProjectContext } from '@/composables/useProjectContext'
 
@@ -73,6 +74,9 @@ const delegations = ref([])
 const itemsById = ref({})
 const catalog = ref({ tools: [], accessScopes: [] })
 const catalogError = ref('')
+const aiKeys = ref([])
+const aiKeysLoading = ref(false)
+const aiKeysError = ref('')
 const detailLoading = ref(false)
 const detailError = ref('')
 const statusFilter = ref('all')
@@ -174,13 +178,27 @@ function syncQuery() {
 async function loadCatalog() {
   catalogError.value = ''
   try {
-    const res = await getAgentCatalog()
+    const res = await getAgentCatalog({ silent: true, loading: false })
     catalog.value = {
       tools: Array.isArray(res?.tools) ? res.tools : [],
       accessScopes: Array.isArray(res?.accessScopes) ? res.accessScopes : [],
     }
   } catch (e) {
     catalogError.value = e?.message || '加载工具与访问权限目录失败'
+  }
+}
+
+async function loadAiKeys() {
+  if (!isOwner.value || aiKeysLoading.value) return
+  aiKeysLoading.value = true
+  aiKeysError.value = ''
+  try {
+    const res = await listAiKeys({ silent: true, loading: false })
+    aiKeys.value = Array.isArray(res?.items) ? res.items : []
+  } catch (e) {
+    aiKeysError.value = e?.message || '个人 AI 密钥加载失败'
+  } finally {
+    aiKeysLoading.value = false
   }
 }
 
@@ -191,10 +209,10 @@ async function loadProjectData() {
   detailError.value = ''
   try {
     const [proj, agentsRes, delegationsRes, itemsRes] = await Promise.all([
-      getProject(pid, { silent: true }),
-      listProjectAgents(pid),
-      listProjectDelegations(pid),
-      listProjectItems(pid).catch(() => ({ items: [] })),
+      getProject(pid, { silent: true, loading: false }),
+      listProjectAgents(pid, { silent: true, loading: false }),
+      listProjectDelegations(pid, { silent: true, loading: false }),
+      listProjectItems(pid, undefined, { silent: true, loading: false }).catch(() => ({ items: [] })),
     ])
     if (pid !== projectId.value) return
     project.value = proj || null
@@ -205,6 +223,7 @@ async function loadProjectData() {
     for (const it of itemList) if (it && it.id) map[it.id] = it
     itemsById.value = map
     if (!catalog.value.tools.length && !catalogError.value) loadCatalog()
+    if (proj?.role === 'owner' && proj?.status !== 'archived') loadAiKeys()
   } catch (e) {
     if (pid !== projectId.value) return
     detailError.value = e?.message || '加载 AI 协作成员失败'
@@ -249,6 +268,7 @@ const form = reactive({
   responsibilities: '',
   capabilityText: '',
   toolIds: [],
+  apiKeyId: '',
   accessScope: 'project',
   saving: false,
   error: '',
@@ -270,6 +290,7 @@ const scopeOptions = computed(() => {
   return list
 })
 const toolOptions = computed(() => (Array.isArray(catalog.value.tools) ? catalog.value.tools : []))
+const selectedMemberKey = computed(() => aiKeys.value.find((k) => k.id === form.apiKeyId) || null)
 
 function clearFormErrors() {
   form.error = ''
@@ -283,6 +304,7 @@ function resetFormFields() {
   form.responsibilities = ''
   form.capabilityText = ''
   form.toolIds = []
+  form.apiKeyId = ''
   form.accessScope = 'project'
 }
 function closeForm() {
@@ -295,6 +317,7 @@ function openCreate() {
   clearFormErrors()
   form.mode = 'create'
   form.open = true
+  loadAiKeys()
 }
 function openEdit(agent) {
   if (!isOwner.value || !agent) return
@@ -307,8 +330,10 @@ function openEdit(agent) {
   form.responsibilities = agent.responsibilities || ''
   form.capabilityText = Array.isArray(agent.capabilities) ? agent.capabilities.join('，') : ''
   form.toolIds = Array.isArray(agent.tools) ? [...agent.tools] : []
+  form.apiKeyId = agent.apiKeyId || ''
   form.accessScope = agent.accessScope || 'project'
   form.open = true
+  loadAiKeys()
 }
 function toggleTool(id) {
   const idx = form.toolIds.indexOf(id)
@@ -347,6 +372,7 @@ async function saveMember() {
     responsibilities: form.responsibilities.trim(),
     capabilities: parsedCapabilities.value,
     tools: [...form.toolIds],
+    apiKeyId: form.apiKeyId || null,
     accessScope: form.accessScope,
   }
   form.saving = true
@@ -610,6 +636,13 @@ onMounted(async () => {
                       <span class="badge state-badge" :class="a.configured ? 'is-set' : 'is-default'">
                         {{ a.configured ? '已配置' : '默认配置' }}
                       </span>
+                      <span
+                        v-if="a.apiKeyId"
+                        class="badge member-key-badge"
+                        :title="`使用个人 AI 密钥：${a.apiKeyName || '已绑定'}；模型 ${a.apiKeyModel || '默认'}，不消耗官方额度`"
+                      >
+                        <Icon name="lock" :size="11" />个人密钥 · {{ a.apiKeyName || '已绑定' }}
+                      </span>
                     </div>
                   </div>
                 </header>
@@ -847,6 +880,45 @@ onMounted(async () => {
               </div>
               <p v-else class="f-hint">暂无可选工具（工具目录尚未加载成功，可稍后重试或先不选择）。</p>
               <span v-if="form.fieldErrors.tools" class="f-err">{{ form.fieldErrors.tools }}</span>
+            </div>
+
+            <div class="f-field f-span member-key-field">
+              <label class="label" for="agent-api-key">调用密钥（可选）</label>
+              <select
+                id="agent-api-key"
+                v-model="form.apiKeyId"
+                class="field member-key-select"
+                :class="{ 'is-invalid': form.fieldErrors.apiKeyId }"
+                :disabled="form.saving"
+              >
+                <option value="">不绑定个人密钥（使用官方 AI 额度）</option>
+                <option
+                  v-if="form.apiKeyId && !aiKeys.some((k) => k.id === form.apiKeyId)"
+                  :value="form.apiKeyId"
+                >
+                  当前已绑定的密钥（{{ aiKeysLoading ? '正在核对…' : '列表暂不可用' }}）
+                </option>
+                <option v-for="k in aiKeys" :key="k.id" :value="k.id">
+                  {{ k.name }} · {{ k.model }}
+                </option>
+              </select>
+              <span v-if="selectedMemberKey" class="f-hint member-key-hint">
+                将使用你的「{{ selectedMemberKey.name }}」调用 {{ selectedMemberKey.model }}（{{ selectedMemberKey.baseUrl }}），不消耗官方 AI 额度；密钥仅显示掩码 {{ selectedMemberKey.apiKeyMasked }}。
+              </span>
+              <span v-else class="f-hint member-key-hint">
+                选择你个人的密钥后，这位 AI 成员执行任务时使用该服务的模型与额度；不绑定则走官方 AI 设置。
+              </span>
+              <span v-if="aiKeysError" class="f-err member-key-error">
+                {{ aiKeysError }}
+                <button type="button" class="member-key-retry" @click="loadAiKeys">重试</button>
+              </span>
+              <span v-else-if="!aiKeysLoading" class="f-hint member-key-manage">
+                还没有可用密钥或需要管理多个密钥？
+                <router-link :to="{ path: '/settings', query: { section: 'ai-keys' } }" target="_blank" rel="noopener">
+                  前往「设置 → 个人 AI 密钥」
+                </router-link>
+              </span>
+              <span v-if="form.fieldErrors.apiKeyId" class="f-err">{{ form.fieldErrors.apiKeyId }}</span>
             </div>
 
             <div class="f-field f-span">
@@ -1164,6 +1236,13 @@ onMounted(async () => {
 .state-badge.is-default {
   color: var(--st-draft-fg);
   background: var(--st-draft-bg);
+}
+.member-key-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--brand);
+  background: var(--brand-soft);
 }
 
 .ac-section {
@@ -1609,6 +1688,41 @@ onMounted(async () => {
 }
 .f-hint.is-warn {
   color: var(--warn-fg);
+}
+.member-key-field {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+}
+.member-key-select {
+  cursor: pointer;
+}
+.member-key-select:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.member-key-hint {
+  overflow-wrap: anywhere;
+}
+.member-key-manage a {
+  color: var(--brand);
+  text-decoration: none;
+  font-weight: 600;
+}
+.member-key-manage a:hover {
+  text-decoration: underline;
+}
+.member-key-retry {
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
 }
 .f-err {
   font-size: 11.5px;
