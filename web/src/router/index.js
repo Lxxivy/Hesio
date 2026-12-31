@@ -210,7 +210,8 @@ setUnauthorizedHandler(async () => {
 })
 
 router.afterEach((to) => {
-  document.title = to.meta.title ? `${to.meta.title} · Hesio` : 'Hesio'
+  // 标签页始终使用统一的 Hesio 品牌标题；路由的 meta.title 仍用于应用内定位，
+  // 不再改写浏览器标题，避免同一应用的历史记录看起来像不同站点。
   if (typeof to.params.projectId === 'string' && to.params.projectId) {
     useProjectContext().selectProject(to.params.projectId)
   }
